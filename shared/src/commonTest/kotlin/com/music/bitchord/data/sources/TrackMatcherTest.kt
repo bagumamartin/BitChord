@@ -398,4 +398,93 @@ class TrackMatcherTest {
         assertNull(TrackMatcher.secondsOf("0:00"))
         assertNull(TrackMatcher.secondsOf("not a time"))
     }
+
+    // ── Titles outside the Latin alphabet ───────────────────────────────────
+    //
+    // The matcher used to keep only `a–z0–9`, so every Japanese, Korean, Chinese,
+    // Cyrillic … character was erased. A title written entirely in them became an
+    // empty query and no source was ever asked — the track stayed on YouTube with
+    // nothing in the log to say why.
+
+    @Test
+    fun searchesForATitleWrittenOnlyInJapanese() {
+        assertEquals(
+            listOf("ただ君に晴れ ヨルシカ", "ただ君に晴れ"),
+            TrackMatcher.queries(TrackMatcher.Target("ただ君に晴れ", "ヨルシカ")),
+        )
+        assertEquals(listOf("茜 yorushika", "茜"), TrackMatcher.queries(TrackMatcher.Target("茜", "Yorushika")))
+    }
+
+    @Test
+    fun searchesForTitlesInOtherScripts() {
+        assertTrue(TrackMatcher.queries(TrackMatcher.Target("밤양갱", "BIBI")).first().startsWith("밤양갱"))
+        assertTrue(TrackMatcher.queries(TrackMatcher.Target("Кукла колдуна", "Король и Шут")).isNotEmpty())
+    }
+
+    @Test
+    fun matchesAJapaneseTitleToTheSameRecording() {
+        val target = TrackMatcher.Target("ただ君に晴れ", "ヨルシカ", 198)
+        assertNotNull(TrackMatcher.score(song("ただ君に晴れ", "ヨルシカ", "3:18"), target))
+    }
+
+    @Test
+    fun refusesADifferentJapaneseTitle() {
+        // Both used to reduce to an empty core; now they are told apart.
+        val target = TrackMatcher.Target("ただ君に晴れ", "ヨルシカ", 198)
+        assertNull(TrackMatcher.score(song("春泥棒", "ヨルシカ", "3:18"), target))
+    }
+
+    @Test
+    fun refusesACoverByADifferentJapaneseArtist() {
+        // Before, both credits read as empty and so could not disagree.
+        val target = TrackMatcher.Target("Lemon", "米津玄師", 256)
+        assertNull(TrackMatcher.score(song("Lemon", "あいみょん", "4:10"), target))
+    }
+
+    @Test
+    fun aCreditInAnotherScriptIsNotADifferentArtist() {
+        // "米津玄師" and "Kenshi Yonezu" are one person; no comparison of letters
+        // can see that, so it must not veto — exactly as before CJK was kept.
+        val target = TrackMatcher.Target("Lemon", "米津玄師", 256)
+        assertNotNull(TrackMatcher.score(song("Lemon", "Kenshi Yonezu", "4:16"), target))
+    }
+
+    @Test
+    fun aTitlePrintedInTwoScriptsAsksForEachHalf() {
+        val queries = TrackMatcher.queries(TrackMatcher.Target("又三郎 - Matasaburo", "Yorushika"))
+        assertTrue("matasaburo" in queries, "the romaji half on its own: $queries")
+        assertTrue("又三郎" in queries, "the kanji half on its own: $queries")
+    }
+
+    @Test
+    fun aTitlePrintedInTwoScriptsMatchesEitherHalf() {
+        val target = TrackMatcher.Target("又三郎 - Matasaburo", "Yorushika", 229)
+        assertNotNull(TrackMatcher.score(song("Matasaburo", "Yorushika", "3:49"), target), "filed in romaji")
+        assertNotNull(TrackMatcher.score(song("又三郎", "ヨルシカ", "3:49"), target), "filed in kanji")
+        assertNull(TrackMatcher.score(song("春泥棒", "Yorushika", "3:49"), target), "a different song")
+    }
+
+    @Test
+    fun aDashedVersionNoteIsNotTreatedAsASecondScript() {
+        // Both halves are Latin: an ordinary aside, not a transliteration pair.
+        val queries = TrackMatcher.queries(TrackMatcher.Target("Bohemian Rhapsody - Live", "Queen"))
+        assertEquals(2, queries.size, "no extra half-title queries: $queries")
+        assertTrue("live" !in queries, "$queries")
+    }
+
+    @Test
+    fun accentsAndFullWidthLettersFoldToPlainLatin() {
+        val cafe = TrackMatcher.Target("Café del Mar", "Energy 52", 300)
+        assertNotNull(TrackMatcher.score(song("Cafe Del Mar", "Energy 52", "5:00"), cafe))
+        val lisa = TrackMatcher.Target("紅蓮華", "ＬｉＳＡ", 239)
+        assertNotNull(TrackMatcher.score(song("紅蓮華", "LiSA", "3:59"), lisa))
+    }
+
+    @Test
+    fun anIdeographicSpaceSeparatesWords() {
+        assertEquals(
+            listOf("ヨルシカ 又三郎"),
+            TrackMatcher.queries(TrackMatcher.Target("ヨルシカ　又三郎", "")),
+        )
+    }
 }
