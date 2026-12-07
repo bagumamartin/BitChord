@@ -74,18 +74,27 @@ object TrackMatcher {
      * Two queries, not one: the second drops the artist, for the catalogues that
      * credit a track to the composer or the film rather than the singer and would
      * otherwise score every result down.
+     *
+     * A title printed in two scripts (`又三郎 - Matasaburo`) also asks for each
+     * half on its own, without the artist: a catalogue files the track under one
+     * script or the other, and the two together match neither.
      */
     fun queries(target: Target): List<String> {
-        val title = searchableTitle(target.title, target.artist)
+        val parts = parseTitle(target.title, target.artist)
+        val title = searchable(parts.words, parts.versions)
         if (title.isBlank()) return emptyList()
         val artist = primaryArtist(target.artist)
-        if (artist.isBlank()) return listOf(title)
-        return listOf("$title $artist", title)
+        val out = if (artist.isBlank()) mutableListOf(title) else mutableListOf("$title $artist", title)
+        parts.scriptHalves.forEach { half -> out += searchable(half, parts.versions) }
+        return out.filter { it.isNotBlank() }.distinct()
     }
 
     /** The title with the packaging taken off, version markers kept. */
     internal fun searchableTitle(title: String, artist: String = ""): String =
-        parseTitle(title, artist).let { (it.words + it.versions).joinToString(" ") }
+        parseTitle(title, artist).let { searchable(it.words, it.versions) }
+
+    private fun searchable(words: List<String>, versions: Set<String>): String =
+        (words + versions).joinToString(" ")
 
     /** The first credited artist — who a catalogue is most likely to file the track under. */
     internal fun primaryArtist(artist: String): String =
@@ -151,7 +160,7 @@ object TrackMatcher {
     private fun sameOfficialTitleAndArtist(candidate: Song, target: Target): Boolean {
         val wanted = parseTitle(target.title, target.artist)
         val got = parseTitle(candidate.title, candidate.artist)
-        return wanted.core.isNotEmpty() && wanted.core == got.core &&
+        return sameTitle(wanted, got) &&
             wanted.versions == got.versions && sharesArtist(target.artist, candidate.artist)
     }
 
@@ -192,8 +201,7 @@ object TrackMatcher {
     fun score(candidate: Song, target: Target): Int? {
         val wanted = parseTitle(target.title, target.artist)
         val got = parseTitle(candidate.title, candidate.artist)
-        if (wanted.core.isEmpty() || got.core.isEmpty()) return null
-        if (wanted.core != got.core) return null
+        if (!sameTitle(wanted, got)) return null
         // Direction matters both ways round: asking for the album cut must not land
         // on the live take, and asking for the live take must not land on the album
         // cut.
@@ -320,7 +328,20 @@ object TrackMatcher {
         val versions: Set<String>,
         /** Words dropped with the packaging. A hint for scoring, never a veto. */
         val context: Set<String>,
-    )
+        /**
+         * The two halves of a title printed in two scripts — `又三郎 - Matasaburo` —
+         * each as its own words. Empty for every other title.
+         *
+         * Japanese releases are routinely filed under one script in one catalogue
+         * and the other script in the next, so either half alone is the title as
+         * far as identity goes: it is searched for on its own and matched on its own.
+         */
+        val scriptHalves: List<List<String>> = emptyList(),
+    ) {
+        /** [core] and the core of each [scriptHalves] entry: any of them is this title. */
+        val cores: Set<String>
+            get() = setOf(core) + scriptHalves.map { coreOf(it) }
+    }
 
     internal fun parseTitle(raw: String, artist: String = ""): TitleParts {
         // A plain set rather than a sorted one: upstream used `sortedSetOf` here,
@@ -340,6 +361,19 @@ object TrackMatcher {
                 " "
             }
         }
+        // A title and its transliteration or translation either side of a dash:
+        // `又三郎 - Matasaburo`. Recorded before the dash pass below runs them
+        // together, and only when one half is entirely Latin and the other has no
+        // Latin letters at all — `Song - 2011 Remaster` and `Café - Live` are not this.
+        val scriptHalves = text.split(DASH)
+            .map { half -> wordsOf(half) }
+            .filter { it.isNotEmpty() && !isArtistName(it.joinToString(" "), artist) }
+            .takeIf { halves ->
+                halves.size == 2 &&
+                    halves.map { scriptOf(coreOf(it)) }.toSet() == setOf(Script.LATIN, Script.OTHER)
+            }
+            .orEmpty()
+
         // Dash-separated asides: `Song - 2011 Remaster`, `Artist - Title`.
         repeat(DASH_PASSES) {
             text = DASH.replace(text) { match: MatchResult ->
@@ -360,23 +394,36 @@ object TrackMatcher {
         val trailing = TRAILING_NOISE
         while (true) {
             val words = text.trim().split(WORD_SPLIT).filter { it.isNotEmpty() }
-            val last = words.lastOrNull()?.replace(NON_ALNUM, "") ?: break
+            val last = words.lastOrNull()?.let(::alnum) ?: break
             if (words.size <= 1 || last !in trailing) break
             text = words.dropLast(1).joinToString(" ")
         }
 
-        val words = text.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
-            .filter { it.isNotEmpty() && it !in NOISE_WORDS }
-        // "Jack and Jill" and "Jack & Jill" are one title.
-        val core = words.filter { it !in JOINING_WORDS }.joinToString("")
+        val words = wordsOf(text)
 
         return TitleParts(
             words = words,
-            core = core,
+            core = coreOf(words),
             versions = versions.toSet(),
             context = context,
+            scriptHalves = scriptHalves,
         )
+    }
+
+    /** The title words of [text]: letters and digits only, packaging words dropped. */
+    private fun wordsOf(text: String): List<String> = text.split(WORD_SPLIT)
+        .map(::alnum)
+        .filter { it.isNotEmpty() && it !in NOISE_WORDS }
+
+    /** "Jack and Jill" and "Jack & Jill" are one title. */
+    private fun coreOf(words: List<String>): String =
+        words.filter { it !in JOINING_WORDS }.joinToString("")
+
+    /** Whether two titles share a core — the whole title, or one script's half of it. */
+    private fun sameTitle(wanted: TitleParts, got: TitleParts): Boolean {
+        if (wanted.core.isEmpty() || got.core.isEmpty()) return false
+        val theirs = got.cores
+        return wanted.cores.any { it.isNotEmpty() && it in theirs }
     }
 
     /**
@@ -391,7 +438,7 @@ object TrackMatcher {
      */
     private fun classify(segment: String, versions: MutableSet<String>, context: MutableSet<String>) {
         val words = segment.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::alnum)
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return
         if (words.joinToString("") in NEUTRAL_SEGMENTS) return
@@ -400,16 +447,17 @@ object TrackMatcher {
             versions += marks
             return
         }
-        context += words.filter { it.length > 2 && it !in NOISE_WORDS }
+        // The length gate is for Latin glue words; one kanji can be a whole word.
+        context += words.filter { (it.length > 2 || scriptOf(it) == Script.OTHER) && it !in NOISE_WORDS }
     }
 
     /** Whether [text] is nothing but (part of) [artist] — the "Artist - Title" upload shape. */
     private fun isArtistName(text: String, artist: String): Boolean {
         if (artist.isBlank()) return false
-        val words = text.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") }.filter { it.isNotEmpty() }
+        val words = text.split(WORD_SPLIT).map(::alnum).filter { it.isNotEmpty() }
         if (words.isEmpty()) return false
         val credited = artist.lowercase().split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::alnum)
             .filter { it.isNotEmpty() }
             .toSet()
         return words.all { it in credited }
@@ -434,7 +482,11 @@ object TrackMatcher {
         val want = artistNames(wanted)
         val have = artistNames(got)
         if (want.isEmpty() || have.isEmpty()) return 0
-        if (!sharesArtist(wanted, got)) return null
+        // "ヨルシカ" and "Yorushika" are one artist that no letter-by-letter
+        // comparison can see. A credit in one script against a credit in the other
+        // is no evidence either way — the zero a missing credit scores, which is
+        // exactly what the non-Latin side scored before its letters were kept.
+        if (!sharesArtist(wanted, got)) return if (differentScripts(want, have)) 0 else null
         return if (want == have) ARTIST_EXACT else ARTIST_SHARED
     }
 
@@ -452,8 +504,10 @@ object TrackMatcher {
         .split(ARTIST_SEPARATORS)
         .map { name ->
             name.split(WORD_SPLIT)
-                .map { it.replace(NON_ALNUM, "") }
-                .filter { it.length > 1 }
+                .map(::alnum)
+                // Single letters go ("A. R. Rahman"), but not a one-character
+                // name in a script whose characters are whole words.
+                .filter { it.length > 1 || scriptOf(it) == Script.OTHER }
         }
         .filter { it.isNotEmpty() }
         .toSet()
@@ -522,7 +576,7 @@ object TrackMatcher {
         if (text.isEmpty()) return null
         repeat(BRACKET_PASSES) { text = BRACKETED.replace(text, " ") }
         val words = text.split(WORD_SPLIT)
-            .map { it.replace(NON_ALNUM, "") }
+            .map(::alnum)
             .filter { it.isNotEmpty() && it !in ALBUM_NOISE_WORDS }
         return words.joinToString("").takeIf { it.isNotEmpty() }
     }
@@ -593,10 +647,10 @@ object TrackMatcher {
     private const val DASH_PASSES = 3
 
     private val BRACKETED = Regex("""[(\[]([^()\[\]]*)[)\]]""")
-    private val DASH = Regex("""\s+[-–—|]+\s+""")
+    private val DASH = Regex("""[\s　]+[-–—|－]+[\s　]+""")
     private val FEATURING = Regex("""\b(feat|ft|featuring|with)\b.*""")
-    private val WORD_SPLIT = Regex("""[\s.·]+""")
-    private val NON_ALNUM = Regex("""[^a-z0-9]""")
+    // U+3000 is the ideographic space Japanese titles use; `\s` does not match it.
+    private val WORD_SPLIT = Regex("""[\s　.·]+""")
     private val ARTIST_SEPARATORS =
         Regex("""\s*(?:[,&/;·|]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*""")
 
@@ -652,4 +706,71 @@ object TrackMatcher {
 
     /** Dropped from the core so that "Jack and Jill" and "Jack & Jill" are one title. */
     private val JOINING_WORDS = setOf("and")
+
+    // ── Characters ──────────────────────────────────────────────────────────
+
+    /**
+     * [word] reduced to what identity is compared on: its letters and digits, in
+     * any script.
+     *
+     * Upstream keeps `\p{L}\p{N}` and folds accents with `java.text.Normalizer`;
+     * common Kotlin has neither a Unicode regex class this port can rely on nor a
+     * normalizer, so this keeps [Char.isLetterOrDigit] — which is Unicode-aware on
+     * every target — and folds by table. Keeping only `a–z0–9` here, as this port
+     * used to, erased every Japanese, Korean, Chinese, Cyrillic, … character: a
+     * title written in them became an empty query and no source was ever asked.
+     */
+    private fun alnum(word: String): String = buildString(word.length) {
+        for (c in word) if (c.isLetterOrDigit()) append(fold(c))
+    }
+
+    /** Full-width ASCII to ASCII (`ＬｉＳＡ` → `lisa`), accented Latin to plain. */
+    private fun fold(c: Char): Char = when (c) {
+        in '！'..'～' -> (c.code - 0xFEE0).toChar().lowercaseChar()
+        else -> LATIN_FOLD[c] ?: c
+    }
+
+    private val LATIN_FOLD: Map<Char, Char> = buildMap {
+        fun plain(to: Char, accented: String) = accented.forEach { put(it, to) }
+        plain('a', "àáâãäåāăą")
+        plain('c', "çćĉċč")
+        plain('d', "ďđ")
+        plain('e', "èéêëēĕėęě")
+        plain('g', "ĝğġģ")
+        plain('h', "ĥħ")
+        plain('i', "ìíîïĩīĭįı")
+        plain('j', "ĵ")
+        plain('k', "ķ")
+        plain('l', "ĺļľŀł")
+        plain('n', "ñńņň")
+        plain('o', "òóôõöøōŏő")
+        plain('r', "ŕŗř")
+        plain('s', "śŝşš")
+        plain('t', "ţťŧ")
+        plain('u', "ùúûüũūŭůűų")
+        plain('w', "ŵ")
+        plain('y', "ýÿŷ")
+        plain('z', "źżž")
+    }
+
+    private enum class Script { LATIN, OTHER, MIXED, NONE }
+
+    /** Which script the letters of an already-[alnum]'d string are in. Digits don't count. */
+    private fun scriptOf(text: String): Script {
+        val latin = text.any { it in 'a'..'z' }
+        val other = text.any { it.isLetter() && it !in 'a'..'z' }
+        return when {
+            latin && other -> Script.MIXED
+            latin -> Script.LATIN
+            other -> Script.OTHER
+            else -> Script.NONE
+        }
+    }
+
+    /** Whether one credit is written only in Latin letters and the other has none. */
+    private fun differentScripts(a: Set<List<String>>, b: Set<List<String>>): Boolean {
+        val left = scriptOf(a.flatten().joinToString(""))
+        val right = scriptOf(b.flatten().joinToString(""))
+        return setOf(left, right) == setOf(Script.LATIN, Script.OTHER)
+    }
 }
