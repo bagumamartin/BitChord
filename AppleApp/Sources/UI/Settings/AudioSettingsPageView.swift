@@ -5,6 +5,7 @@ import BitChordShared
 struct AudioSettingsPreferences: DynamicProperty {
     @Binding var wifiQuality: String
     @Binding var cellQuality: String
+    @Binding var ytmCodecPreference: String
     @Binding var outputPcm: String
     @Binding var matchSourceRate: Bool
     @Binding var bitPerfect: Bool
@@ -75,6 +76,16 @@ struct AudioSettingsPageView: View {
             qualityPicker(item.title, selection: preferences.$wifiQuality, inUse: !metered)
         case .cellular:
             qualityPicker(item.title, selection: preferences.$cellQuality, inUse: metered)
+        case .ytmCodec:
+            VStack(alignment: .leading, spacing: 6) {
+                Picker(item.title, selection: preferences.$ytmCodecPreference) {
+                    Text("Auto").tag("AUTO")
+                    Text("Opus").tag("OPUS")
+                    Text("AAC").tag("AAC")
+                }
+                .pickerStyle(.segmented)
+                note("Auto picks the highest-bitrate rendition within the connection's data budget, preferring Opus on a tie. Opus and AAC pin the codec family. The data ceiling always wins over the codec choice.")
+            }
         case .soundMode:
             VStack(alignment: .leading, spacing: 6) {
                 Picker(item.title, selection: Binding(get: { controller.soundMode }, set: { controller.updateSoundMode($0) })) {

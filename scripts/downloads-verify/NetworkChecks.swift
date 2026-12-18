@@ -109,12 +109,30 @@ enum NetworkChecks {
 
         let cache = StreamFileCache(directory: root.appendingPathComponent("audio-cache"))
         let parts = StreamFileCache.qualityIdentity.split(separator: "|").map(String.init)
-        let oldIdentity = (parts.first == "HIGH" ? "LOSSLESS" : "HIGH") + "|HIGH|" + (parts.last ?? "false")
+        // parts = [wifi, cellular, musicOnly, codec]; flip wifi, keep the rest.
+        let oldIdentity = (parts.first == "HIGH" ? "LOSSLESS" : "HIGH") + "|HIGH|"
+            + (parts.count > 2 ? parts[2] : "false")
+            + (parts.count > 3 ? "|" + parts[3] : "")
         await cache.store("cached", path: path, codec: "PCM", kbps: 1411, quality: oldIdentity, youtubeVideoId: "cached")
         let strict = await cache.path(for: "cached", allowGrowing: false)
         let fallback = await cache.path(for: "cached", allowGrowing: false, allowQualityFallback: true)
         check(strict == nil && fallback != nil, "cache playback survives changed network quality settings")
         check(!StreamFileCache.compatiblePlaybackIdentity("HIGH|HIGH|false", "HIGH|HIGH|true"), "cache fallback still honors the music-only recording preference")
+        check(!StreamFileCache.compatiblePlaybackIdentity("HIGH|HIGH|false|AUTO", "HIGH|HIGH|false|OPUS"), "cache fallback still honors the codec preference")
+        check(!StreamFileCache.compatiblePlaybackIdentity("HIGH|HIGH|false|OPUS", "HIGH|HIGH|false|AAC"), "cache fallback rejects a switched codec family")
+        check(StreamFileCache.compatiblePlaybackIdentity("HIGH|HIGH|false", "HIGH|HIGH|false|AUTO"), "legacy three-component identities read as the default codec")
+        check(StreamFileCache.compatiblePlaybackIdentity("HIGH|HIGH|false|AUTO", "LOSSLESS|LOSSLESS|false|AUTO"), "codec-matched identities still fall back across network ceilings")
+        // A cached entry stored under a different codec preference must not be
+        // served after the preference changes, even with quality fallback.
+        let codecParts = StreamFileCache.qualityIdentity.split(separator: "|").map(String.init)
+        let otherCodec = (codecParts.count > 3 ? codecParts[3] : "AUTO") == "OPUS" ? "AAC" : "OPUS"
+        let staleCodecIdentity = (codecParts.count > 0 ? codecParts[0] : "LOSSLESS") + "|"
+            + (codecParts.count > 1 ? codecParts[1] : "LOSSLESS") + "|"
+            + (codecParts.count > 2 ? codecParts[2] : "false") + "|" + otherCodec
+        await cache.store("codec-stale", path: path, codec: "PCM", kbps: 1411, quality: staleCodecIdentity, youtubeVideoId: "codec-stale")
+        let staleStrict = await cache.path(for: "codec-stale", allowGrowing: false)
+        let staleFallback = await cache.path(for: "codec-stale", allowGrowing: false, allowQualityFallback: true)
+        check(staleStrict == nil && staleFallback == nil, "a codec preference change invalidates stale cached streams")
         let cachedURL = URL(fileURLWithPath: fallback!)
         var corrupt = expected; corrupt[100] ^= 1
         try corrupt.write(to: cachedURL)

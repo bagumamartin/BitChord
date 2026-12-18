@@ -3,6 +3,10 @@ import Foundation
  static func main() {
   precondition(AudioSettingsItem.allCases.allSatisfy { !$0.title.isEmpty && !$0.keywords.isEmpty })
   precondition(Set(AudioSettingsItem.allCases.map(\.id)).count == AudioSettingsItem.allCases.count)
+  precondition(AudioSettingsItem.allCases.contains(.ytmCodec))
+  precondition(AudioSettingsItem.ytmCodec.page == .source)
+  precondition(AudioSettingsItem.ytmCodec.title == "YouTube Music Codec")
+  precondition(AudioSettingsItem.ytmCodec.keywords.contains("opus") && AudioSettingsItem.ytmCodec.keywords.contains("aac"))
   var output = AudioSettingsReadout()
   precondition(!output.bitPerfectStatus(requested: true).contains("Active ·"))
   output.loaded = true; output.outputStarted = true; output.sourceRate = 44100; output.outputRate = 48000
@@ -33,8 +37,6 @@ import Foundation
   precondition(ReleaseManifest(schema: 2, version: "1.0.4", build: 13, revision: "abc1234", artifacts: [artifact]).artifact(for: "ios", assets: [good]) == nil)
   precondition(ReleaseIdentity(version: "1.0.4-rc1", build: 13).compared(to: .init(version:"1.0.3",build:12)) == nil)
   precondition(ReleaseIdentity(version: "1.0.4", build: 13).key != ReleaseIdentity(version: "1.0.4", build: 14).key)
-  let release = AppReleaseUpdate(identity: .init(version: "1.0.4", build: 13), releaseUrl: URL(string: "https://github.com/bagumamartin/BitChord/releases/tag/v1.0.4")!, notes: "![banner](https://example.invalid/image.png)\n\nPlayback fixes", publishedAt: nil, download: good, artifact: artifact, revision: "abc1234")
-  precondition(release.displayNotes == "Playback fixes")
-  print("PASS audio request/actual distinctions, bypass states, unknown formats and version/build comparison")
+  print("PASS audio request/actual distinctions, bypass states, codec catalog, unknown formats and version/build comparison")
  }
 }

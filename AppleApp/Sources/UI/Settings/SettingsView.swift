@@ -30,6 +30,7 @@ struct SettingsView: View {
     @State var skipSilence = PlatformSettings.shared.getBoolean(key: "skip_silence", default: false)
     @State var wifiQuality = PlatformSettings.shared.getString(key: "audio_quality_wifi", default: "LOSSLESS")
     @State var cellQuality = PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "LOSSLESS")
+    @State var ytmCodecPreference = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
     @State var downloadQuality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
     @State var wifiOnlyDownloads = PlatformSettings.shared.getBoolean(key: "wifi_only_downloads", default: true)
     @State var nerdStats = PlatformSettings.shared.getBoolean(key: "show_nerd_stats", default: false)
@@ -212,6 +213,7 @@ struct SettingsView: View {
             controller: controller,
             wifiQuality: $wifiQuality,
             cellQuality: $cellQuality,
+            ytmCodecPreference: $ytmCodecPreference,
             downloadQuality: $downloadQuality,
             wifiOnlyDownloads: $wifiOnlyDownloads,
             cacheLimitMB: $cacheLimitMB,

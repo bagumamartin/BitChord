@@ -23,13 +23,13 @@ enum AudioSettingsPage: String, CaseIterable, Identifiable {
 
 /// One catalogue drives navigation and row-level search, including nested pages.
 enum AudioSettingsItem: String, CaseIterable, Identifiable {
-    case sources, wifi, cellular, soundMode, clarityPreset, clarityMix, normalization
+    case sources, wifi, cellular, ytmCodec, soundMode, clarityPreset, clarityMix, normalization
     case spatial, equalizer, dolby, requested, decoded, device, activeProcessing, pipeline, technical
     case pcm, sampleRate, bitPerfect, usb
     var id: String { rawValue }
     var page: AudioSettingsPage {
         switch self {
-        case .sources, .wifi, .cellular: return .source
+        case .sources, .wifi, .cellular, .ytmCodec: return .source
         case .soundMode, .clarityPreset, .clarityMix, .normalization, .spatial, .equalizer, .dolby: return .processing
         case .requested, .decoded, .device, .activeProcessing, .pipeline, .technical: return .output
         case .pcm, .sampleRate, .bitPerfect, .usb: return .technical
@@ -40,6 +40,7 @@ enum AudioSettingsItem: String, CaseIterable, Identifiable {
         case .sources: return "Sources"
         case .wifi: return "On Wi-Fi"
         case .cellular: return "On Mobile Data"
+        case .ytmCodec: return "YouTube Music Codec"
         case .soundMode: return "Sound Mode"
         case .clarityPreset: return "Clarity Preset"
         case .clarityMix: return "Clarity Mix"
@@ -64,6 +65,7 @@ enum AudioSettingsItem: String, CaseIterable, Identifiable {
         case .sources: return ["addons", "server", "source order", "priority", "refresh", "webdav", "smb", "nas", "jiosaavn"]
         case .wifi: return ["wifi", "wi-fi", "lossless", "flac", "hi-res", "streaming", "bitrate", "unmetered"]
         case .cellular: return ["mobile data", "cellular", "lossless", "flac", "streaming", "bitrate", "metered"]
+        case .ytmCodec: return ["youtube music", "ytm", "codec", "opus", "aac", "premium", "rendition"]
         case .soundMode: return ["transparent", "enhanced", "dsp", "clarity"]
         case .clarityPreset: return ["reference", "speaker", "headphone", "dac", "enhanced"]
         case .clarityMix: return ["wet", "tone", "enhanced"]

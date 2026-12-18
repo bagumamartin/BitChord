@@ -1,4 +1,5 @@
 import Foundation
+import BitChordShared
 
 /// Catalogue metadata finds a candidate; decoded audio establishes identity.
 /// Native verification is serialized, cancellable between jobs, and uses CPU
@@ -49,10 +50,13 @@ enum RecordingIdentityVerifier {
             if let cached = await StreamFileCache.shared.path(for: videoId, allowQualityFallback: true, onlyOriginal: true) {
                 reference = cached
             } else {
-                let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: 128)
+                let codecPreference = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
+                let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: 128,
+                    codecPreference: codecPreference)
                 reference = try await PlaybackController.streamViaKtor(videoId: videoId, url: stream.url, headers: stream.headers,
                     codec: stream.mimeType.lowercased().contains("opus") ? "Opus" : "AAC", kbps: stream.kbps,
-                    youtubeVideoId: videoId, durationSeconds: stream.durationSeconds, maxKbps: 128, expectedMimeType: stream.mimeType)
+                    youtubeVideoId: videoId, durationSeconds: stream.durationSeconds, maxKbps: 128,
+                    expectedMimeType: stream.mimeType, codecPreference: codecPreference)
             }
             guard try await settled(reference), try await settled(candidate) else { return false }
             if reference == candidate { return true }

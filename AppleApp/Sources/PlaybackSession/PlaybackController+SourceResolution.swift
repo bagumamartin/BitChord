@@ -72,6 +72,7 @@ extension PlaybackController {
         let jiosaavn: Bool
         let canSubstitute: Bool
         let preferMusicOnly: Bool
+        let ytmCodecPreference: String
 
         @MainActor
         static func current() -> ResolvePrefs {
@@ -82,7 +83,8 @@ extension PlaybackController {
                 wantLossless: streamQuality == "LOSSLESS",
                 jiosaavn: PlatformSettings.shared.getBoolean(key: "jiosaavn_enabled", default: true),
                 canSubstitute: QualityUpgrade.canSubstituteForYouTube(),
-                preferMusicOnly: PlatformSettings.shared.getBoolean(key: "prefer_music_only", default: false)
+                preferMusicOnly: PlatformSettings.shared.getBoolean(key: "prefer_music_only", default: false),
+                ytmCodecPreference: PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
             )
         }
     }
@@ -181,8 +183,13 @@ extension PlaybackController {
             )
         }
         let videoId = String(entry.source.dropFirst(3))
+        let playbackIdentity = StreamFileCache.qualityIdentity
         if !freshResolution, !(prefs.preferMusicOnly && entry.isVideo && !OriginalVersion.shared.isPinned(videoId: videoId)),
-           let growing = streamGate.lock.withLock({ streamGate.growing[videoId] }),
+           let growing = streamGate.lock.withLock({ () -> String? in
+               guard let quality = streamGate.growingQuality[videoId],
+                     StreamFileCache.compatiblePlaybackIdentity(quality, playbackIdentity) else { return nil }
+               return streamGate.growing[videoId]
+           }),
            FileManager.default.fileExists(atPath: growing),
            !FileManager.default.fileExists(atPath: growing + ".failed"),
            !FileManager.default.fileExists(atPath: growing + ".playback-cancelled") {
@@ -441,7 +448,7 @@ extension PlaybackController {
             }
             refusedClients.removeAll()
             do {
-                return try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps)
+                return try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps, codecPreference: prefs.ytmCodecPreference)
             } catch {
                 record(error)
                 throw error
@@ -456,7 +463,7 @@ extension PlaybackController {
                 return try await rebuildAndResolve(after: exhausted)
             }
             do {
-                return try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps)
+                return try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps, codecPreference: prefs.ytmCodecPreference)
             } catch {
                 // The catalogue ran out of clients before the budget did.
                 record(error)
@@ -465,7 +472,7 @@ extension PlaybackController {
         }
         var stream: ResolvedYouTubeStream
         do {
-            stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps)
+            stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps, codecPreference: prefs.ytmCodecPreference)
         } catch {
             record(error)
             stream = try await rebuildAndResolve(after: error)
@@ -483,7 +490,7 @@ extension PlaybackController {
                     kbps: stream.kbps, relativeLoudnessDb: stream.loudnessDb,
                     youtubeVideoId: videoId, durationSeconds: stream.durationSeconds,
                     maxKbps: prefs.maxKbps, expectedMimeType: stream.mimeType,
-                    firstRangeRetry: rangeRetry
+                    firstRangeRetry: rangeRetry, codecPreference: prefs.ytmCodecPreference
                 )
                 return ResolvedSource(
                     source: localPath, headers: [:], kbps: stream.kbps,
@@ -644,7 +651,7 @@ extension PlaybackController {
             $0.source.hasPrefix("yt:") && !$0.id.hasPrefix("saavn:")
         }
         let prefs = ResolvePrefs.current()
-        let fingerprint = "\(prefs.maxKbps)|metered=\(metered)|" + prefetch.map(\.id).joined(separator: "|")
+        let fingerprint = "\(prefs.maxKbps)|metered=\(metered)|codec=\(prefs.ytmCodecPreference)|" + prefetch.map(\.id).joined(separator: "|")
         guard fingerprint != urlPrefetchFingerprint else { return }
         urlPrefetchFingerprint = fingerprint
         urlPrefetchTask?.cancel()
@@ -666,7 +673,7 @@ extension PlaybackController {
                 guard stillQueued else { continue }
                 let videoId = String(entry.source.dropFirst(3))
                 if await StreamFileCache.shared.path(for: videoId, allowQualityFallback: true) != nil { continue }
-                _ = try? await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps)
+                _ = try? await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps, codecPreference: prefs.ytmCodecPreference)
             }
         }
     }
@@ -728,12 +735,12 @@ extension PlaybackController {
     /// appending; [StreamFileCache] is filled when the last one lands so a
     /// re-tap does not fetch again.
     static func streamViaKtor(
-        videoId: String, url: String, headers: [String: String], codec: String = "unknown", kbps: Int = 0, relativeLoudnessDb: Double? = nil, youtubeVideoId: String? = nil, durationSeconds: Int? = nil, maxKbps: Int = Int(Int32.max), expectedMimeType: String? = nil, firstRangeRetry: Int = 0
+        videoId: String, url: String, headers: [String: String], codec: String = "unknown", kbps: Int = 0, relativeLoudnessDb: Double? = nil, youtubeVideoId: String? = nil, durationSeconds: Int? = nil, maxKbps: Int = Int(Int32.max), expectedMimeType: String? = nil, firstRangeRetry: Int = 0, codecPreference: String = "AUTO"
     ) async throws -> String {
-        let taskKey = videoId + "|" + StreamFileCache.qualityIdentity + "|" + DiskCache.hashName(url)
+        let taskKey = videoId + "|" + StreamFileCache.qualityIdentity + "|" + codecPreference + "|" + DiskCache.hashName(url)
         let flight: (id: UUID, task: Task<String, Error>) = streamGate.lock.withLock {
             if let existing = streamGate.tasks[taskKey] { return existing }
-            let created = Task { try await streamViaKtorOnce(videoId: videoId, url: url, headers: headers, codec: codec, kbps: kbps, relativeLoudnessDb: relativeLoudnessDb, youtubeVideoId: youtubeVideoId, durationSeconds: durationSeconds, maxKbps: maxKbps, expectedMimeType: expectedMimeType, firstRangeRetry: firstRangeRetry) }
+            let created = Task { try await streamViaKtorOnce(videoId: videoId, url: url, headers: headers, codec: codec, kbps: kbps, relativeLoudnessDb: relativeLoudnessDb, youtubeVideoId: youtubeVideoId, durationSeconds: durationSeconds, maxKbps: maxKbps, expectedMimeType: expectedMimeType, firstRangeRetry: firstRangeRetry, codecPreference: codecPreference) }
             let flight = (id: UUID(), task: created)
             streamGate.tasks[taskKey] = flight
             return flight
@@ -753,7 +760,7 @@ extension PlaybackController {
     }
 
     private static func streamViaKtorOnce(
-        videoId: String, url: String, headers: [String: String], codec: String = "unknown", kbps: Int = 0, relativeLoudnessDb: Double? = nil, youtubeVideoId: String? = nil, durationSeconds: Int? = nil, maxKbps: Int = Int(Int32.max), expectedMimeType: String? = nil, firstRangeRetry: Int = 0
+        videoId: String, url: String, headers: [String: String], codec: String = "unknown", kbps: Int = 0, relativeLoudnessDb: Double? = nil, youtubeVideoId: String? = nil, durationSeconds: Int? = nil, maxKbps: Int = Int(Int32.max), expectedMimeType: String? = nil, firstRangeRetry: Int = 0, codecPreference: String = "AUTO"
     ) async throws -> String {
         let qualityIdentity = StreamFileCache.qualityIdentity
         let requestID = "playback:" + UUID().uuidString
@@ -826,7 +833,7 @@ extension PlaybackController {
             if let youtubeVideoId {
                 StreamDownloadBridge.shared.streamTrackRequest(
                     requestId: requestID, videoId: youtubeVideoId, maxKbps: Int32(clamping: maxKbps),
-                    url: url, headers: headers, expectedMimeType: expectedMimeType,
+                    codecPreference: codecPreference, url: url, headers: headers, expectedMimeType: expectedMimeType,
                     firstRangeRetry: Int32(clamping: firstRangeRetry),
                     ready: ready, done: done)
                 return

@@ -1,4 +1,5 @@
 import Foundation
+import BitChordShared
 
 /// Where a song's moments fall in its music video, for the video toggle.
 ///
@@ -194,7 +195,8 @@ actor VideoVersionAlignment {
             do { try FileManager.default.copyItem(atPath: cached, toPath: destination.path); return }
             catch { /* Cache eviction can race the copy; fetch normally. */ }
         }
-        let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId)
+        let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId,
+            codecPreference: PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO"))
         guard let url = URL(string: stream.url) else { throw URLError(.badURL) }
         try await VideoAudioDownloader.download(source: url, headers: stream.headers, to: destination)
     }

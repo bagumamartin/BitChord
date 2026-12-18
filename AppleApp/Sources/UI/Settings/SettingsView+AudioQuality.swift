@@ -11,6 +11,7 @@ import AppKit
 extension SettingsView {
     var audioPreferences: AudioSettingsPreferences {
         AudioSettingsPreferences(wifiQuality: $wifiQuality, cellQuality: $cellQuality,
+            ytmCodecPreference: $ytmCodecPreference,
             outputPcm: $outputPcm, matchSourceRate: $matchSourceRate, bitPerfect: $bitPerfect,
             preferUsbDac: $preferUsbDac, loudness: $loudness, loudnessMode: $loudnessModeSelection,
             loudnessOffOnSpeaker: $loudnessOffOnSpeaker, spatial: $spatial, dolbyAtmos: $dolbyAtmos)

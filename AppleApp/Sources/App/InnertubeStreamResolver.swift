@@ -30,8 +30,15 @@ struct VideoSideError: Error, LocalizedError {
 final class InnertubeStreamResolver: Sendable {
     static let shared = InnertubeStreamResolver()
 
-    func resolve(videoId: String, maxKbps: Int = Int.max) async throws -> ResolvedYouTubeStream {
+    func resolve(videoId: String, maxKbps: Int = Int.max, codecPreference: String = "AUTO") async throws -> ResolvedYouTubeStream {
         let request = ResolutionRequest()
+        let kotlinCodec: YtmCodecPreference = {
+            switch codecPreference.uppercased() {
+            case "OPUS": return .opus
+            case "AAC": return .aac
+            default: return .auto_
+            }
+        }()
         let payload: ResolvedYouTubeStream = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 request.install(continuation)
@@ -39,6 +46,7 @@ final class InnertubeStreamResolver: Sendable {
                 let id = PlayerBridge.shared.resolveRequest(
                     videoId: videoId,
                     maxKbps: Swift.Int32(clamping: maxKbps == Int.max ? Int(Swift.Int32.max) : maxKbps),
+                    codecPreference: kotlinCodec,
                     callback: ResolveCallbackAdapter { json, message in
                         if let json {
                             do {
