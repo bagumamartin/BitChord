@@ -277,4 +277,170 @@ class SearchCardTest {
     fun `an empty page is empty rather than an error`() {
         assertEquals(0, InnertubeParser.parseSearchPage(page(searchPage(emptyList()))).size)
     }
+
+    // ---- Explicit badges across renderers ---------------------------------
+
+    private fun explicitBadgesArray(): JsonArray = buildJsonArray {
+        add(buildJsonObject {
+            putJsonObject("musicInlineBadgeRenderer") {
+                putJsonObject("icon") {
+                    put("iconType", JsonPrimitive("MUSIC_EXPLICIT_BADGE"))
+                }
+                putJsonObject("accessibilityData") {
+                    putJsonObject("accessibilityData") {
+                        put("label", JsonPrimitive("Explicit"))
+                    }
+                }
+            }
+        })
+    }
+
+    @Test
+    fun `explicit badge on responsive list item sets isExplicit true and unbadged stays null`() {
+        val explicitRow = buildJsonObject {
+            putJsonObject("musicResponsiveListItemRenderer") {
+                put("thumbnail", thumbnail(square = true))
+                putJsonObject("playlistItemData") { put("videoId", JsonPrimitive("BRbnvn8bvhw")) }
+                put("badges", explicitBadgesArray())
+                put("flexColumns", buildJsonArray {
+                    add(flexColumn("High School (feat. Lil Wayne)"))
+                    add(flexColumn("Song • Nicki Minaj • 3:39"))
+                })
+            }
+        }
+        val cleanRow = row("clean000001", "Clean Track")
+        val results = InnertubeParser.parseSearchPage(page(searchPage(emptyList(), listOf(explicitRow, cleanRow))))
+            .filterIsInstance<SearchResult.Track>()
+            .map { it.song }
+
+        val explicit = results.first { it.videoId == "BRbnvn8bvhw" }
+        val unbadged = results.first { it.videoId == "clean000001" }
+        assertEquals(true, explicit.isExplicit)
+        assertNull(unbadged.isExplicit)
+    }
+
+    @Test
+    fun `explicit subtitleBadges on promoted card sets isExplicit true`() {
+        val explicitCard = buildJsonObject {
+            putJsonObject("musicCardShelfRenderer") {
+                put("thumbnail", thumbnail(square = true))
+                put("title", runs("High School (feat. Lil Wayne)"))
+                put("subtitle", runs("Song • Nicki Minaj • 3:39"))
+                put("subtitleBadges", explicitBadgesArray())
+                putJsonObject("onTap") {
+                    putJsonObject("watchEndpoint") { put("videoId", JsonPrimitive("BRbnvn8bvhw")) }
+                }
+            }
+        }
+        val top = InnertubeParser.parseSearchPage(page(searchPage(listOf(explicitCard))))
+            .filterIsInstance<SearchResult.TopTrack>()
+            .single()
+        assertEquals(true, top.song.isExplicit)
+    }
+
+    @Test
+    fun `explicit badge on watch queue panel sets isExplicit true and unbadged stays null`() {
+        val watchQueue = buildJsonObject {
+            put("items", buildJsonArray {
+                add(buildJsonObject {
+                    putJsonObject("playlistPanelVideoRenderer") {
+                        put("videoId", JsonPrimitive("BRbnvn8bvhw"))
+                        put("title", runs("High School (feat. Lil Wayne)"))
+                        put("longBylineText", runs("Nicki Minaj • Pink Friday • 2012"))
+                        put("badges", explicitBadgesArray())
+                    }
+                })
+                add(buildJsonObject {
+                    putJsonObject("playlistPanelVideoRenderer") {
+                        put("videoId", JsonPrimitive("clean000002"))
+                        put("title", runs("Clean Song"))
+                        put("longBylineText", runs("Artist • Album • 2020"))
+                    }
+                })
+            })
+        }
+        val songs = InnertubeParser.parseWatchQueue(watchQueue)
+        assertEquals(true, songs.first { it.videoId == "BRbnvn8bvhw" }.isExplicit)
+        assertNull(songs.first { it.videoId == "clean000002" }.isExplicit)
+    }
+
+    @Test
+    fun `explicit subtitleBadges on two-row shelf card propagates to ShelfItem`() {
+        val home = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("singleColumnBrowseResultsRenderer") {
+                    put("tabs", buildJsonArray {
+                        add(buildJsonObject {
+                            putJsonObject("tabRenderer") {
+                                putJsonObject("content") {
+                                    putJsonObject("sectionListRenderer") {
+                                        put("contents", buildJsonArray {
+                                            add(buildJsonObject {
+                                                putJsonObject("musicCarouselShelfRenderer") {
+                                                    putJsonObject("header") {
+                                                        putJsonObject("musicCarouselShelfBasicHeaderRenderer") {
+                                                            put("title", runs("Quick picks"))
+                                                        }
+                                                    }
+                                                    put("contents", buildJsonArray {
+                                                        add(buildJsonObject {
+                                                            putJsonObject("musicTwoRowItemRenderer") {
+                                                                put("title", runs("High School (feat. Lil Wayne)"))
+                                                                put("subtitle", runs("Nicki Minaj"))
+                                                                put("subtitleBadges", explicitBadgesArray())
+                                                                putJsonObject("navigationEndpoint") {
+                                                                    putJsonObject("watchEndpoint") {
+                                                                        put("videoId", JsonPrimitive("BRbnvn8bvhw"))
+                                                                    }
+                                                                }
+                                                            }
+                                                        })
+                                                    })
+                                                }
+                                            })
+                                        })
+                                    }
+                                }
+                            }
+                        })
+                    })
+                }
+            }
+        }
+        val shelves = InnertubeParser.parseHome(home)
+        val item = shelves.single().items.single()
+        assertEquals("BRbnvn8bvhw", item.videoId)
+        assertEquals(true, item.isExplicit)
+    }
+
+    // ---- Browse header explicit badge ---------------------------------------
+
+    private fun browseHeader(
+        title: String = "Pink Friday",
+        subtitle: String = "Album • Nicki Minaj • 2010",
+        explicit: Boolean = false,
+    ): JsonObject = buildJsonObject {
+        putJsonObject("musicResponsiveHeaderRenderer") {
+            put("title", runs(title))
+            put("straplineTextOne", runs(subtitle))
+            put("thumbnail", thumbnail())
+            if (explicit) {
+                put("subtitleBadges", explicitBadgesArray())
+            }
+        }
+    }
+
+    @Test
+    fun `parseBrowseHeader reads subtitleBadges explicit badge on album headers`() {
+        val header = InnertubeParser.parseBrowseHeader(browseHeader(explicit = true))
+        assertEquals("Pink Friday", header?.title)
+        assertEquals(true, header?.isExplicit)
+    }
+
+    @Test
+    fun `parseBrowseHeader leaves clean headers null`() {
+        val header = InnertubeParser.parseBrowseHeader(browseHeader(explicit = false))
+        assertEquals("Pink Friday", header?.title)
+        assertNull(header?.isExplicit)
+    }
 }

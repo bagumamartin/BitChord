@@ -60,7 +60,7 @@ struct HistoryView: View {
                                     id: song.videoId, title: song.title, artist: song.artist,
                                     source: "yt:\(song.videoId)", thumbnailUrl: song.thumbnailUrl,
                                     durationText: song.durationText, albumName: song.albumName,
-                                    artworkData: nil, isLocal: false
+                                    artworkData: nil, isLocal: false, isExplicit: song.isExplicit
                                 ),
                                 play: {
                                     controller.play(songs.map {
@@ -68,7 +68,7 @@ struct HistoryView: View {
                                             id: $0.videoId, title: $0.title, artist: $0.artist,
                                             source: "yt:\($0.videoId)", thumbnailUrl: $0.thumbnailUrl,
                                             durationText: $0.durationText, albumName: $0.albumName,
-                                            artworkData: nil, isLocal: false
+                                            artworkData: nil, isLocal: false, isExplicit: $0.isExplicit
                                         )
                                     }, at: index)
                                 }

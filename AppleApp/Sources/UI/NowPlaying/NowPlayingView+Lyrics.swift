@@ -35,9 +35,14 @@ extension NowPlayingView {
             .accessibilityLabel("Back to player")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(controller.current?.title ?? "Nothing playing")
-                    .font(.headline.weight(.semibold))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(controller.current?.title ?? "Nothing playing")
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(1)
+                    if controller.current?.isExplicit == true {
+                        ExplicitMark(color: .white.opacity(0.65), size: 13)
+                    }
+                }
                 ArtistCreditText(
                     credit: controller.current?.artist ?? "",
                     artistId: controller.current?.artistId,
@@ -48,7 +53,8 @@ extension NowPlayingView {
             .frame(maxWidth: .infinity, alignment: .leading)
             if auth.signedIn, controller.current?.videoId != nil {
                 GlassCircleButton(
-                    icon: controller.isLiked ? .bchHeartFilled : .bchHeart,
+                    system: controller.isLiked ? "star.fill" : "star",
+                    selected: controller.isLiked,
                     label: controller.isLiked ? "Remove Like" : "Like"
                 ) { controller.toggleLike() }
             }

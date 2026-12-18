@@ -223,6 +223,7 @@ object InnertubeParser {
             // A music-video upload gives itself away with widescreen art
             // where a catalogue track has square cover art.
             isVideo = rowType == "video" || thumbnails.isNotSquare(),
+            isExplicit = renderer.hasExplicitBadge(),
         )
     }
 
@@ -429,7 +430,7 @@ object InnertubeParser {
                 ?: parseResponsiveListItem(item.o("musicResponsiveListItemRenderer"))
                     ?.takeUnless { it.isVideo }
                     ?.let { song ->
-                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null)
+                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null, song.isExplicit)
                     }
                 // A chart row with nothing to play — "Top artists" lists the
                 // artist alone, no track — falls through parseResponsiveListItem
@@ -445,7 +446,7 @@ object InnertubeParser {
         val items = shelf.a("contents").orEmpty().mapNotNull {
             parseResponsiveListItem(it.o("musicResponsiveListItemRenderer"))
         }.filterNot { it.isVideo }
-            .map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null) }
+            .map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit) }
         return if (items.isEmpty()) null else HomeShelf(title.ifBlank { "For you" }, items)
     }
 
@@ -537,6 +538,7 @@ object InnertubeParser {
             thumbnailUrl = thumbnails.best(),
             videoId = videoId,
             browseId = resolvedBrowseId,
+            isExplicit = renderer.hasExplicitBadge(),
         )
     }
 
@@ -735,6 +737,8 @@ object InnertubeParser {
         /** The line under it — "Album • Artist • 2024", or a playlist's blurb. */
         val subtitle: String,
         val thumbnailUrl: String?,
+        /** Whether the header carries an explicit-content badge. */
+        val isExplicit: Boolean? = null,
     )
 
     /** The title/credit/cover a release or playlist page calls itself by. */
@@ -751,6 +755,7 @@ object InnertubeParser {
             subtitle = subtitle,
             thumbnailUrl = collectRenderers(header, "musicThumbnailRenderer").firstOrNull()
                 .o("thumbnail").a("thumbnails").best(),
+            isExplicit = header.hasExplicitBadge(),
         )
     }
 
@@ -798,6 +803,7 @@ object InnertubeParser {
                 // A catalogue track is credited "Artist • Album • Year"; the
                 // matching music video is "Artist • 417M views • 2.4M likes".
                 isVideo = byline.any { it.contains("views", ignoreCase = true) },
+                isExplicit = renderer.hasExplicitBadge(),
             )
         }
         return out.values.toList()
@@ -983,7 +989,7 @@ object InnertubeParser {
             // A card whose artwork is not square is a video's, and the mixed page
             // is music-only.
             isVideo = rowType == "video" || thumbnails.isNotSquare(),
-            isExplicit = renderer["subtitleBadges"].hasExplicitBadge(),
+            isExplicit = renderer.hasExplicitBadge(),
         )
     }
 
@@ -1109,12 +1115,19 @@ object InnertubeParser {
      * matches it should accept.
      */
     private fun JsonElement?.hasExplicitBadge(): Boolean? {
-        val element = this ?: return null
-        val badges = (element as? JsonObject)?.a("subtitleBadges").orEmpty()
+        val badges: List<JsonElement> = when (val element = this) {
+            is JsonArray -> element
+            is JsonObject -> element.a("badges").orEmpty() + element.a("subtitleBadges").orEmpty()
+            else -> return null
+        }
         if (badges.isEmpty()) return null
         val explicit = badges.any { badge ->
-            val icon = badge.o("musicInlineBadgeRenderer").s("icon")
-            icon?.contains("EXPLICIT", ignoreCase = true) == true
+            val inline = badge.o("musicInlineBadgeRenderer")
+            val iconType = inline.o("icon").s("iconType")
+                ?: inline.s("icon")
+            if (iconType?.contains("EXPLICIT", ignoreCase = true) == true) return@any true
+            val label = inline.o("accessibilityData").o("accessibilityData").s("label")
+            label?.equals("Explicit", ignoreCase = true) == true
         }
         return if (explicit) true else null
     }

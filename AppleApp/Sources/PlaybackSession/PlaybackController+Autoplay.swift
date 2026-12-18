@@ -46,6 +46,12 @@ extension PlaybackController {
                     PlaybackDebugLog.shared.record("autoplay: recommendations fetch returned nothing", about: videoId)
                     return
                 }
+                if let rawData = json.data(using: .utf8),
+                   let rawSongs = try? JSONDecoder().decode([SongDTO].self, from: rawData),
+                   let currentMeta = rawSongs.first(where: { $0.videoId == videoId }),
+                   let explicit = currentMeta.isExplicit {
+                    self.enrichExplicitMetadata(videoId: videoId, isExplicit: explicit)
+                }
                 guard let currentContext = self.recommendationContext,
                       self.autoplayRefresh.accepts(request, current: currentContext) else {
                     let now = self.recommendationContext
@@ -90,7 +96,7 @@ extension PlaybackController {
                         videoId: $0.videoId, title: $0.title, artist: $0.artist,
                         thumbnailUrl: $0.thumbnailUrl, durationText: $0.durationText,
                         albumName: $0.albumName, artistId: $0.artistId, albumId: $0.albumId,
-                        fromAutoplay: true
+                        fromAutoplay: true, isExplicit: $0.isExplicit
                     )
                 }
                 // Ordered by taste once, as a batch, before anyone has seen it.
@@ -315,6 +321,31 @@ extension PlaybackController {
         persistSession()
     }
 
+    private func enrichExplicitMetadata(videoId: String, isExplicit: Bool) {
+        guard current?.videoId == videoId, current?.isExplicit == nil else { return }
+        if queue.indices.contains(playingIndex), queue[playingIndex].videoId == videoId {
+            queue[playingIndex].isExplicit = isExplicit
+            current = queue[playingIndex]
+        } else {
+            current?.isExplicit = isExplicit
+        }
+        persistSession()
+        nowPlaying.updateAuxiliaryMetadata(
+            isExplicit: isExplicit,
+            canvasURL: canvasURL,
+            canvasFallbackURL: canvasFallbackURL,
+            canvasSquareURL: canvasSquareURL,
+            canvasBackdropURL: canvasBackdropURL
+        )
+        if let entry = current {
+            widgetPublisher.publish(
+                entry: entry, isPlaying: isPlaying,
+                canNext: playingIndex + 1 < queue.count,
+                canPrevious: playingIndex > 0
+            )
+        }
+    }
+
     private struct SongDTO: Codable {
         let videoId: String
         let title: String
@@ -324,6 +355,7 @@ extension PlaybackController {
         let albumName: String?
         let artistId: String?
         let albumId: String?
+        let isExplicit: Bool?
     }
 
     func publishPresence() {

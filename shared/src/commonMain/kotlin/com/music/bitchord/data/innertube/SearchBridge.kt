@@ -118,6 +118,7 @@ object SearchBridge {
         albumId = song.albumId,
         isVideo = song.isVideo,
         setVideoId = song.setVideoId,
+        isExplicit = song.isExplicit,
     )
 
 }

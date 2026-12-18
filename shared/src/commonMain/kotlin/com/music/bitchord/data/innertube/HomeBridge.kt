@@ -113,7 +113,7 @@ object HomeBridge {
                         if (Innertube.cookie == null) emptyList() else {
                             val songs = InnertubeParser.collectSongsDeep(browse(name)).distinctBy { it.videoId }.take(RECENT_LIMIT)
                             if (songs.isEmpty()) emptyList() else listOf(HomeShelf(RECENT_TITLE, songs.map {
-                                ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null)
+                                ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit)
                             }))
                         }
                     } else InnertubeParser.parseHome(browse(name))
@@ -326,6 +326,7 @@ object HomeBridge {
                     thumbnailUrl = it.thumbnailUrl,
                     videoId = it.videoId,
                     browseId = null,
+                    isExplicit = it.isExplicit,
                 )
             },
         )

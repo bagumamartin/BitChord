@@ -675,11 +675,16 @@ actor CanvasFileCache {
             instruction.layerInstructions = [layer]
             let videoComposition = AVMutableVideoComposition()
             videoComposition.renderSize = target
+            // Cap the export at 30 fps: 60 fps doubles hardware H.264 encode
+            // power and heat for Lock Screen motion nobody perceives at 60.
             let frameRate = nominalRate.isFinite && nominalRate > 0
-                ? max(1, min(60, Int(nominalRate.rounded()))) : 30
+                ? max(1, min(30, Int(nominalRate.rounded()))) : 30
             videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
             videoComposition.instructions = [instruction]
 
+            // A cancelled rendition (track skipped, cache invalidated) must
+            // not start a hardware encode that nobody will consume.
+            guard !Task.isCancelled else { return nil }
             guard let exporter = AVAssetExportSession(
                 asset: composition, presetName: AVAssetExportPresetHighestQuality
             ) else { return nil }
@@ -1028,9 +1033,11 @@ enum CanvasRenditionGeometry {
     }
 
     /// Picks an even-dimensioned render size matching `aspectRatio` without
-    /// upscaling beyond source density or exceeding 1440px on the long edge.
+    /// upscaling beyond source density or exceeding 1080px on the long edge
+    /// (still crisp for the iPhone Lock Screen, without heavy >1080p
+    /// re-encodes). Export frame rate is separately capped at 30 fps.
     static func targetSize(
-        sourceWidth: CGFloat, sourceHeight: CGFloat, aspectRatio: CGFloat, maxLongEdge: CGFloat = 1440
+        sourceWidth: CGFloat, sourceHeight: CGFloat, aspectRatio: CGFloat, maxLongEdge: CGFloat = 1080
     ) -> CGSize {
         var targetWidth: CGFloat
         var targetHeight: CGFloat

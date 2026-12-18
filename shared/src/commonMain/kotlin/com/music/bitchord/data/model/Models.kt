@@ -145,6 +145,7 @@ data class ShelfItem(
     val thumbnailUrl: String?,
     val videoId: String? = null,
     val browseId: String? = null,
+    val isExplicit: Boolean? = null,
 )
 
 @Serializable
@@ -212,6 +213,8 @@ data class DetailPage(
     val libraryPlaylistId: String? = null,
     val librarySaved: Boolean? = null,
     val playlistOwned: Boolean? = null,
+    /** Whether the release itself carries an explicit-content badge. */
+    val isExplicit: Boolean? = null,
 )
 
 /** Channel id and current follow state from an artist header's subscribe button. */
@@ -302,6 +305,7 @@ data class SearchHit(
     val albumId: String? = null,
     val isVideo: Boolean = false,
     val setVideoId: String? = null,
+    val isExplicit: Boolean? = null,
     /** The tier the source offered, for the search quality badge (upstream `sourceQualityBadge`). */
     val sourceQuality: String? = null,
 )

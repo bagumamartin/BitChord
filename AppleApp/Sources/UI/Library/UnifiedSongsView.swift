@@ -31,7 +31,7 @@ struct UnifiedSongsView: View {
             id: song.videoId, title: song.title, artist: song.artist,
             source: "yt:\(song.videoId)", thumbnailUrl: song.thumbnailUrl,
             durationText: song.durationText, albumName: song.albumName,
-            artworkData: nil, isLocal: false
+            artworkData: nil, isLocal: false, isExplicit: song.isExplicit
         )
     }
 

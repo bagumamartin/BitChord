@@ -23,7 +23,8 @@ extension DetailPageModel {
         librarySaved: Bool?,
         playlistOwned: Bool?,
         type: String?,
-        url: String?
+        url: String?,
+        isExplicit: Bool? = nil
     ) {
         self.browseId = browseId
         self.title = title
@@ -42,6 +43,7 @@ extension DetailPageModel {
         self.playlistOwned = playlistOwned
         self.type = type
         self.url = url
+        self.isExplicit = isExplicit
     }
 
     @MainActor
@@ -59,7 +61,8 @@ extension DetailPageModel {
                 isVideo: entry.isVideo,
                 artistId: entry.artistId,
                 albumId: entry.albumId,
-                setVideoId: entry.setVideoId
+                setVideoId: entry.setVideoId,
+                isExplicit: entry.isExplicit
             )
         }
         return DetailPageModel(
@@ -102,9 +105,10 @@ struct DetailPageModel: Codable {
     let playlistOwned: Bool?
     let type: String?
     let url: String?
+    let isExplicit: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case browseId, title, subtitle, thumbnailUrl, songs, sections, description, subscriberCountText, monthlyListenerCount, subscription, continuation, type, suggestedSongs, libraryPlaylistId, librarySaved, playlistOwned, url
+        case browseId, title, subtitle, thumbnailUrl, songs, sections, description, subscriberCountText, monthlyListenerCount, subscription, continuation, type, suggestedSongs, libraryPlaylistId, librarySaved, playlistOwned, url, isExplicit
     }
 
     init(from decoder: Decoder) throws {
@@ -126,6 +130,7 @@ struct DetailPageModel: Codable {
         librarySaved = try c.decodeIfPresent(Bool.self, forKey: .librarySaved)
         playlistOwned = try c.decodeIfPresent(Bool.self, forKey: .playlistOwned)
         url = try c.decodeIfPresent(String.self, forKey: .url)
+        isExplicit = try c.decodeIfPresent(Bool.self, forKey: .isExplicit)
     }
 
     struct SongPayload: Codable {
@@ -139,9 +144,10 @@ struct DetailPageModel: Codable {
         let artistId: String?
         let albumId: String?
         let setVideoId: String?
+        let isExplicit: Bool?
 
         enum CodingKeys: String, CodingKey {
-            case videoId, title, artist, thumbnailUrl, durationText, albumName, isVideo, artistId, albumId, setVideoId
+            case videoId, title, artist, thumbnailUrl, durationText, albumName, isVideo, artistId, albumId, setVideoId, isExplicit
         }
 
         init(from decoder: Decoder) throws {
@@ -156,6 +162,7 @@ struct DetailPageModel: Codable {
             artistId = try c.decodeIfPresent(String.self, forKey: .artistId)
             albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
             setVideoId = try c.decodeIfPresent(String.self, forKey: .setVideoId)
+            isExplicit = try c.decodeIfPresent(Bool.self, forKey: .isExplicit)
         }
 
         init(
@@ -168,7 +175,8 @@ struct DetailPageModel: Codable {
             isVideo: Bool,
             artistId: String?,
             albumId: String?,
-            setVideoId: String?
+            setVideoId: String?,
+            isExplicit: Bool? = nil
         ) {
             self.videoId = videoId
             self.title = title
@@ -180,13 +188,15 @@ struct DetailPageModel: Codable {
             self.artistId = artistId
             self.albumId = albumId
             self.setVideoId = setVideoId
+            self.isExplicit = isExplicit
         }
 
         func asEntry(fallbackArt: String? = nil) -> QueueEntry {
             QueueEntry.youtube(
                 videoId: videoId, title: title, artist: artist,
                 thumbnailUrl: thumbnailUrl ?? fallbackArt, durationText: durationText,
-                albumName: albumName, artistId: artistId, albumId: albumId, setVideoId: setVideoId
+                albumName: albumName, artistId: artistId, albumId: albumId, setVideoId: setVideoId,
+                isExplicit: isExplicit
             )
         }
     }

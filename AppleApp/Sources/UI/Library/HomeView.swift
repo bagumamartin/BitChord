@@ -357,7 +357,7 @@ private struct RecentTrackRow: View {
                 if let videoId = card.videoId, !videoId.isEmpty {
                     controller.playRadio(QueueEntry.youtube(
                         videoId: videoId, title: card.title, artist: card.subtitle ?? "",
-                        thumbnailUrl: card.thumbnailUrl
+                        thumbnailUrl: card.thumbnailUrl, isExplicit: card.isExplicit
                     ), context: "Recents")
                 }
             } label: {
@@ -369,10 +369,15 @@ private struct RecentTrackRow: View {
                             isPlaying: controller.isPlaying
                         ))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(card.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(card.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
+                                .lineLimit(1)
+                            if card.isExplicit == true {
+                                ExplicitMark(color: .secondary, size: 12)
+                            }
+                        }
                         if let subtitle = card.subtitle, !subtitle.isEmpty {
                             Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         }

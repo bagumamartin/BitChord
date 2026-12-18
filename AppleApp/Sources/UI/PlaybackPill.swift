@@ -344,10 +344,15 @@ struct PlaybackPill: View {
 
     private var info: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(controller.current?.title ?? "Not Playing")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(controller.current == nil ? .secondary : .primary)
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(controller.current?.title ?? "Not Playing")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(controller.current == nil ? .secondary : .primary)
+                    .lineLimit(1)
+                if controller.current?.isExplicit == true {
+                    ExplicitMark(color: .secondary, size: inline ? 11 : 12)
+                }
+            }
             // Inline there is room for the title alone, as in Music.
             if !inline {
                 Text(controller.current?.artist ?? "Music you start appears here")

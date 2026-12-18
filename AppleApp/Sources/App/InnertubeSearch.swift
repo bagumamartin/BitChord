@@ -15,6 +15,7 @@ struct SearchHitDTO: Codable, Identifiable, Hashable {
     let albumId: String?
     let isVideo: Bool?
     let setVideoId: String?
+    var isExplicit: Bool? = nil
     /// The tier the source offered, for the addon-search quality badge; nil for
     /// YouTube hits, which do not advertise one.
     var sourceQuality: String? = nil
@@ -65,7 +66,7 @@ struct SearchHitDTO: Codable, Identifiable, Hashable {
             return QueueEntry(
                 id: videoId, title: title, artist: artistName, source: videoId,
                 thumbnailUrl: thumbnailUrl, durationText: durationText, albumName: albumName,
-                artworkData: nil, isLocal: false
+                artworkData: nil, isLocal: false, isExplicit: isExplicit
             )
         }
         // An addon row keeps its packed `src:` key in both id and source, so the
@@ -74,7 +75,7 @@ struct SearchHitDTO: Codable, Identifiable, Hashable {
             return QueueEntry(
                 id: videoId, title: title, artist: artistName, source: videoId,
                 thumbnailUrl: thumbnailUrl, durationText: durationText, albumName: albumName,
-                artworkData: nil, isLocal: false
+                artworkData: nil, isLocal: false, isExplicit: isExplicit
             )
         }
         return QueueEntry.youtube(
@@ -86,7 +87,8 @@ struct SearchHitDTO: Codable, Identifiable, Hashable {
             albumName: albumName,
             artistId: artistId,
             albumId: albumId,
-            setVideoId: setVideoId
+            setVideoId: setVideoId,
+            isExplicit: isExplicit
         )
     }
 }

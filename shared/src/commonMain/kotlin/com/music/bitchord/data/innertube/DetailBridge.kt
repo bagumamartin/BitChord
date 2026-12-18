@@ -51,6 +51,7 @@ object DetailBridge {
                     libraryPlaylistId = library?.playlistId,
                     librarySaved = library?.saved,
                     playlistOwned = owned,
+                    isExplicit = header?.isExplicit,
                 )
                 Innertube.checkSession(generation)
                 callback.onResult(

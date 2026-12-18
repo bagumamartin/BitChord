@@ -393,7 +393,7 @@ struct ShelfCardTap<Content: View>: View {
         Button {
             controller.playRadio(QueueEntry.youtube(
                 videoId: videoId, title: card.title, artist: card.subtitle ?? "",
-                thumbnailUrl: card.thumbnailUrl
+                thumbnailUrl: card.thumbnailUrl, isExplicit: card.isExplicit
             ))
         } label: {
             content
@@ -484,10 +484,15 @@ struct ShelfCardView: View {
                         .accessibilityLabel("Pinned")
                 }
             }
-            Text(card.title)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(card.title)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
+                    .lineLimit(1)
+                if card.isExplicit == true {
+                    ExplicitMark(color: .secondary, size: 11)
+                }
+            }
             if let subtitle = card.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
@@ -617,10 +622,15 @@ struct HeroCard: View {
                     endPoint: .bottom
                 )
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(card.title)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(isCurrentTrack ? Theme.accent : .white)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(card.title)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(isCurrentTrack ? Theme.accent : .white)
+                            .lineLimit(1)
+                        if card.isExplicit == true {
+                            ExplicitMark(color: .white.opacity(0.78), size: 11)
+                        }
+                    }
                     if let subtitle = card.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption)

@@ -276,8 +276,18 @@ struct CanvasBackdrop: View {
     let blurRadius: Double
     let enabled: Bool
 
+    /// The blur re-renders a full-screen offscreen surface every video frame.
+    /// Rendering the player at a fraction of the screen size, blurring there,
+    /// and scaling the result back up cuts the Gaussian's pixel count by the
+    /// square of this factor (up to 16x) while looking identical after the
+    /// upscale. A radius below 3 keeps the full-resolution path.
+    private var blurDownscale: CGFloat {
+        blurRadius >= 8 ? 4 : (blurRadius >= 3 ? 2 : 1)
+    }
+
     var body: some View {
         GeometryReader { geometry in
+            let downscale = blurDownscale
             ZStack {
                 if enabled, let canvasURL {
                     CanvasPlayer(
@@ -285,9 +295,14 @@ struct CanvasBackdrop: View {
                         fallbackURL: fallbackURL,
                         isPlaying: isPlaying
                     )
+                    .frame(
+                        width: geometry.size.width / downscale,
+                        height: geometry.size.height / downscale
+                    )
+                    .blur(radius: CGFloat(blurRadius) / downscale)
+                    .scaleEffect(downscale)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipped()
-                    .blur(radius: CGFloat(blurRadius))
                     // Readability wash: the same dark gradient the static
                     // backdrop uses, so lyric text contrast never depends on
                     // what the canvas happens to be showing.

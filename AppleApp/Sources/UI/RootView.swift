@@ -1164,6 +1164,11 @@ private struct NativeSearchFieldProbe: UIViewRepresentable {
 
     func updateUIView(_ uiView: ProbeView, context: Context) {
         uiView.onUpdate = onUpdate
+        // SwiftUI re-invokes this on every state change (playback ticks
+        // included); re-measuring each time would walk the window hierarchy
+        // and re-report identical values for nothing. Only recompute when
+        // the keyboard is up or the probe's size actually moved.
+        guard uiView.needsRecompute else { return }
         DispatchQueue.main.async { [weak uiView] in uiView?.recompute() }
     }
 
@@ -1172,7 +1177,16 @@ private struct NativeSearchFieldProbe: UIViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private var keyboardShown = false
         private var lastReportedSize: CGSize?
+        private var lastReportedField: CGRect?
+        private var hasReported = false
         private var lastWalk = Date.distantPast
+
+        /// Whether a SwiftUI view update should re-measure: only while the
+        /// keyboard is up (the field rides with it, independently of the
+        /// probe) or when the probe's size moved since the last report.
+        var needsRecompute: Bool {
+            keyboardShown || bounds.size != lastReportedSize
+        }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -1230,16 +1244,24 @@ private struct NativeSearchFieldProbe: UIViewRepresentable {
         func recompute() {
             lastWalk = Date()
             guard let onUpdate else { return }
-            lastReportedSize = bounds.size
             let size = bounds.size
             let field = keyboardShown ? Self.focusedSearchFieldFrame(relativeTo: self) : nil
+            // Keyboard-settle timers and view updates re-enter here constantly;
+            // skip the report when the measurement is unchanged so listeners
+            // are not re-invalidated with identical values.
+            if hasReported, size == lastReportedSize, field == lastReportedField { return }
+            hasReported = true
+            lastReportedSize = size
+            lastReportedField = field
             DispatchQueue.main.async { onUpdate(size, field) }
         }
 
         private func reportSizeIfChanged() {
             guard let onUpdate, bounds.size != lastReportedSize else { return }
-            lastReportedSize = bounds.size
             let size = bounds.size
+            hasReported = true
+            lastReportedSize = size
+            lastReportedField = nil
             DispatchQueue.main.async { onUpdate(size, nil) }
         }
 

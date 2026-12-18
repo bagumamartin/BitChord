@@ -20,9 +20,14 @@ struct MiniPlayerView: View {
             HStack(spacing: 12) {
                 artwork
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(controller.current?.title ?? "Not Playing")
-                        .font(.headline)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(controller.current?.title ?? "Not Playing")
+                            .font(.headline)
+                            .lineLimit(1)
+                        if controller.current?.isExplicit == true {
+                            ExplicitMark(color: .secondary, size: 12)
+                        }
+                    }
                     Text(controller.current?.artist ?? "Pick something to play")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -31,7 +36,7 @@ struct MiniPlayerView: View {
                 Spacer(minLength: 0)
                 if controller.current != nil {
                     Button { controller.toggleLike() } label: {
-                        Image(systemName: controller.isLiked ? "heart.fill" : "heart")
+                        Image(systemName: controller.isLiked ? "star.fill" : "star")
                             .foregroundStyle(controller.isLiked ? Color.accentColor : .secondary)
                     }
                     .buttonStyle(.plain)

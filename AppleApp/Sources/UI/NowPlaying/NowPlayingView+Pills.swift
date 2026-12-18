@@ -43,6 +43,7 @@ extension NowPlayingView {
                     // does not drag the badge with it.
                     if current?.isExplicit == true {
                         ExplicitMark(color: artistColor)
+                            .layoutPriority(1)
                     }
                 }
                 ArtistCreditText(
@@ -50,9 +51,10 @@ extension NowPlayingView {
                     artistId: current?.artistId,
                     font: .system(size: 20, weight: .medium),
                     color: artistColor,
-                    marquee: (scrolls, titleCrawls ? 3 : 0)
+                    marquee: (scrolls, titleCrawls ? 0.6 : 0)
                 )
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .id(current?.id)
             .transition(.opacity)
             .animation(.easeInOut(duration: 0.3), value: current?.id)

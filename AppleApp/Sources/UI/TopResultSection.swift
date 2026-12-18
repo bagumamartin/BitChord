@@ -114,10 +114,15 @@ struct TopResultSection: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(hit.title)
-                .font(.headline.weight(.semibold))
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(hit.title)
+                    .font(.headline.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if hit.isExplicit == true {
+                    ExplicitMark(color: .secondary, size: 13)
+                }
+            }
             if let subtitle = hit.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.subheadline)

@@ -143,10 +143,14 @@ final class CanvasVideoView: PlatformCanvasView {
         if value.active {
             if pendingLoad != nil { startPendingLoad() }
             if !wasActive { lastSampleTime = -.infinity }
-            player.play()
+            if player.currentItem != nil, player.timeControlStatus == .paused {
+                player.play()
+            }
             if value.sampleFrames { startFrameTimer() } else { stopFrameTimer() }
         } else {
-            player.pause()
+            if player.timeControlStatus != .paused {
+                player.pause()
+            }
             stopFrameTimer()
         }
     }

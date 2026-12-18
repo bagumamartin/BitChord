@@ -310,7 +310,8 @@ extension PlaybackController {
         var version = QueueEntry.youtube(
             videoId: videoId, title: entry.title, artist: entry.artist,
             thumbnailUrl: entry.thumbnailUrl, durationText: durationText, albumName: entry.albumName,
-            artistId: entry.artistId, albumId: entry.albumId, fromAutoplay: entry.fromAutoplay
+            artistId: entry.artistId, albumId: entry.albumId, fromAutoplay: entry.fromAutoplay,
+            isExplicit: entry.isExplicit
         )
         version.contextOrder = entry.contextOrder
         songVersions[videoId] = entry

@@ -34,6 +34,7 @@ struct YouTubeSong: Codable, Identifiable, Hashable {
     let albumName: String?
     let isVideo: Bool?
     let setVideoId: String?
+    let isExplicit: Bool?
     var id: String { videoId }
 }
 
@@ -44,10 +45,11 @@ struct ShelfCard: Codable, Identifiable, Hashable {
     let thumbnailUrl: String?
     let videoId: String?
     let browseId: String?
+    let isExplicit: Bool?
 
     var id: String { videoId ?? browseId ?? title }
 
-    enum CodingKeys: String, CodingKey { case title, subtitle, thumbnailUrl, videoId, browseId }
+    enum CodingKeys: String, CodingKey { case title, subtitle, thumbnailUrl, videoId, browseId, isExplicit }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
@@ -55,9 +57,10 @@ struct ShelfCard: Codable, Identifiable, Hashable {
         thumbnailUrl = try c.decodeIfPresent(String.self, forKey: .thumbnailUrl)
         videoId = try c.decodeIfPresent(String.self, forKey: .videoId)
         browseId = try c.decodeIfPresent(String.self, forKey: .browseId)
+        isExplicit = try c.decodeIfPresent(Bool.self, forKey: .isExplicit)
     }
-    init(title: String, subtitle: String? = nil, thumbnailUrl: String? = nil, videoId: String? = nil, browseId: String? = nil) {
-        self.title = title; self.subtitle = subtitle; self.thumbnailUrl = thumbnailUrl; self.videoId = videoId; self.browseId = browseId
+    init(title: String, subtitle: String? = nil, thumbnailUrl: String? = nil, videoId: String? = nil, browseId: String? = nil, isExplicit: Bool? = nil) {
+        self.title = title; self.subtitle = subtitle; self.thumbnailUrl = thumbnailUrl; self.videoId = videoId; self.browseId = browseId; self.isExplicit = isExplicit
     }
 }
 

@@ -208,10 +208,15 @@ struct UpNextPane: View {
                 ArtworkView(entry: controller.current, side: 40)
                     .clipShape(.rect(cornerRadius: 6, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(controller.current?.title ?? "")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(controller.current?.title ?? "")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if controller.current?.isExplicit == true {
+                            ExplicitMark(color: .white.opacity(0.65), size: 12)
+                        }
+                    }
                     ArtistCreditText(
                         credit: controller.current?.artist ?? "",
                         artistId: controller.current?.artistId,
@@ -248,10 +253,15 @@ struct UpNextPane: View {
                 ArtworkView(entry: item.entry, side: 44)
                     .clipShape(.rect(cornerRadius: 6, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.entry.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(item.entry.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if item.entry.isExplicit == true {
+                            ExplicitMark(color: .white.opacity(0.65), size: 12)
+                        }
+                    }
                     Text(item.entry.artist)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
@@ -287,10 +297,15 @@ struct UpNextPane: View {
                     ArtworkView(entry: item.entry, side: 44)
                         .clipShape(.rect(cornerRadius: 6, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.entry.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(item.entry.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if item.entry.isExplicit == true {
+                                ExplicitMark(color: .white.opacity(0.65), size: 12)
+                            }
+                        }
                         Text(item.entry.artist)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.65))
@@ -345,10 +360,15 @@ struct UpNextPane: View {
             ArtworkView(entry: controller.current, side: 56)
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(controller.current?.title ?? "Nothing playing")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(controller.current?.title ?? "Nothing playing")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if controller.current?.isExplicit == true {
+                        ExplicitMark(color: .white.opacity(0.65), size: 14)
+                    }
+                }
                 Text(controller.current?.artist ?? "")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.68))
@@ -357,7 +377,8 @@ struct UpNextPane: View {
             Spacer(minLength: 0)
             if auth.signedIn, controller.current?.videoId != nil {
                 GlassCircleButton(
-                    icon: controller.isLiked ? .bchHeartFilled : .bchHeart,
+                    system: controller.isLiked ? "star.fill" : "star",
+                    selected: controller.isLiked,
                     label: controller.isLiked ? "Remove Like" : "Like"
                 ) { controller.toggleLike() }
             }

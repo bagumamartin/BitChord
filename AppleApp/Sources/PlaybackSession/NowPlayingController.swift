@@ -271,6 +271,11 @@ final class NowPlayingController {
         canvasPrewarmTask = nil
 #if os(iOS)
         guard #available(iOS 27, *) else { return }
+        // Speculative downloads/transcodes are the first work to shed when
+        // the device is already hot; on-demand Lock Screen video requests
+        // still resolve normally through the same cache.
+        let thermalState = ProcessInfo.processInfo.thermalState
+        guard thermalState != .serious, thermalState != .critical else { return }
         let compatible = AnimatedArtwork.compatibleAspectRatios
         let preferTall = compatible.isEmpty || compatible.contains(.tall)
         let targetRatio: CGFloat = preferTall ? 3.0 / 4.0 : 1.0
@@ -278,7 +283,12 @@ final class NowPlayingController {
             primary: canvasURL, square: canvasSquareURL, backdrop: canvasBackdropURL, tall: preferTall
         ) else { return }
         let fallback = canvasFallbackURL
-        canvasPrewarmTask = Task.detached(priority: .utility) {
+        canvasPrewarmTask = Task.detached(priority: .background) {
+            // Rapid skipping must not kick off wasted downloads and
+            // transcodes: let the track settle before any speculative work,
+            // and abandon it entirely if a newer track cancelled this task.
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
             if await CanvasFileCache.shared.cachedLockScreenVideo(
                 for: selected, aspectRatio: targetRatio
             ) != nil {
@@ -753,21 +763,23 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
                 canvasURL: URL? = nil, canvasFallbackURL: URL? = nil,
                 canvasSquareURL: URL? = nil, canvasBackdropURL: URL? = nil) {
         let elapsed = position ?? (contentID == id ? nil : 0)
-        contentID = id
-        self.title = title
-        self.artist = artist
-        self.duration = duration
-        self.artworkData = artworkData
-        self.artworkURL = thumbnailUrl
-        // The controller passes its already-resolved values on every call
-        // (nil included, after its track-change clearing), so mirror them
-        // unconditionally — a conditional assign here kept the previous
-        // track's flag and canvas alive in the session.
-        self.isExplicit = isExplicit
-        self.canvasURL = canvasURL
-        self.canvasFallbackURL = canvasFallbackURL
-        self.canvasSquareURL = canvasSquareURL
-        self.canvasBackdropURL = canvasBackdropURL
+        // Every write below invalidates the observed `content`, which makes
+        // iOS mediaserverd re-fetch Artwork/AnimatedArtwork. Routine
+        // position/rate refreshes re-pass identical metadata, so guard each
+        // write with an equality check: nil still clears on a track change
+        // (the controller passes its already-resolved values, nil included),
+        // but a no-op update publishes nothing.
+        if contentID != id { contentID = id }
+        if title != self.title { self.title = title }
+        if artist != self.artist { self.artist = artist }
+        if duration != self.duration { self.duration = duration }
+        if artworkData != self.artworkData { self.artworkData = artworkData }
+        if thumbnailUrl != self.artworkURL { self.artworkURL = thumbnailUrl }
+        if isExplicit != self.isExplicit { self.isExplicit = isExplicit }
+        if canvasURL != self.canvasURL { self.canvasURL = canvasURL }
+        if canvasFallbackURL != self.canvasFallbackURL { self.canvasFallbackURL = canvasFallbackURL }
+        if canvasSquareURL != self.canvasSquareURL { self.canvasSquareURL = canvasSquareURL }
+        if canvasBackdropURL != self.canvasBackdropURL { self.canvasBackdropURL = canvasBackdropURL }
         let speed = Double(PlatformSettings.shared.getFloat(key: "playback_speed", default: 1))
         updateRate(isPlaying ? speed : 0, position: elapsed)
     }

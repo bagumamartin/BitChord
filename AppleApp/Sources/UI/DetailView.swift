@@ -504,10 +504,15 @@ struct DetailView: View {
             }
 
             VStack(spacing: 5) {
-                Text(page.title.isEmpty ? initialTitle : page.title)
-                    .font(.largeTitle.bold())
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(page.title.isEmpty ? initialTitle : page.title)
+                        .font(.largeTitle.bold())
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                    if page.isExplicit == true {
+                        ExplicitMark(color: .secondary, size: 18)
+                    }
+                }
 
                 if !credit.isEmpty {
                     if let artistId {
@@ -1439,7 +1444,8 @@ struct DetailView: View {
                 isVideo: entry.isVideo,
                 artistId: entry.artistId,
                 albumId: entry.albumId,
-                setVideoId: entry.setVideoId
+                setVideoId: entry.setVideoId,
+                isExplicit: entry.isExplicit
             )
         }
         continuation = controller.playbackContextContinuation

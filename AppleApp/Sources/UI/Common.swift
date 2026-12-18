@@ -964,7 +964,7 @@ struct SongRow: View {
                     // `rate` directly and discard the answer.
                     controller.toggleLike(videoId: vid)
                 } label: {
-                    Label(LibraryActions.cachedLike(vid) == "LIKE" ? "Unlike" : "Like", systemImage: LibraryActions.cachedLike(vid) == "LIKE" ? "heart.fill" : "heart")
+                    Label(LibraryActions.cachedLike(vid) == "LIKE" ? "Unlike" : "Like", systemImage: LibraryActions.cachedLike(vid) == "LIKE" ? "star.fill" : "star")
                 }
                 .tint(.pink)
             }
@@ -1005,6 +1005,9 @@ struct SongRow: View {
                         .font(.body.weight(active ? .semibold : .regular))
                         .foregroundStyle(active ? Color.accentColor : .primary)
                         .lineLimit(titleLines)
+                    if entry.isExplicit == true {
+                        ExplicitMark(color: .secondary, size: 13)
+                    }
                     if active { PlayingBars() }
                 }
                 if !entry.artist.isEmpty {
@@ -1279,7 +1282,7 @@ enum LyricsSourceNames {
     }
 
     static var defaultEnabled: String {
-        defaultOrder.filter { $0 != "SIMP_MUSIC" }.joined(separator: ",")
+        defaultOrder.filter { $0 != "SIMP_MUSIC" && $0 != "SPICY_LYRICS" }.joined(separator: ",")
     }
 
     static func canonical(_ id: String) -> String {
