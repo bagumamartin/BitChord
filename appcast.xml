@@ -8,6 +8,47 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <link>https://github.com/bagumamartin/BitChord</link>
         <description>BitChord for macOS updates</description>
         <language>en</language>
+        <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
+        <item>
+            <title>1.0.9</title>
+            <pubDate>Fri, 18 Dec 2026 21:01:06 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.0.9</sparkle:fullReleaseNotesLink>
+            <sparkle:version>18</sparkle:version>
+            <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# BitChord 1.0.9
+
+## Playback and audio quality
+
+- Independent playback speed and pitch controls with real-time pitch correction.
+- Codec preference selection (Auto, Opus, AAC) with automatic cache invalidation when quality or codec changes.
+- Medium quality caps new streams at 128 kbps, Highest Available clearly reports the active output, and **Apply to Current Track** reloads audio at your current position while preserving play/pause state.
+- Offline Playback mode in Settings → Playback restricts playback to downloaded and eligible cached tracks and halts speculative streaming upgrades.
+- Improved non-Latin (CJK, Cyrillic, accented) track matching and recording-version matching across sources.
+
+## Now Playing, artwork, and queue
+
+- Animated artwork now works on the Lock Screen with aspect-matched local video renditions, and in-app Canvas backgrounds pair smoothly with adjustable lyrics backgrounds.
+- Explicit badges (`E`) now display consistently across Now Playing, Recents, shelves, Search, Up Next, mini players, album headers, and system Now Playing metadata.
+- Collapsible queue search pill inline between **Queue** and **Clear** (with Search-key dismissal and anchored playback controls), collapsible queue sections with track counts, and accessible reordering.
+- Starred tracks use a consistent star indicator across rows and players, and tapping Play on a Search top result now reacts immediately to loading, playing, and paused states.
+- Fixed marquee title alignment on track changes, reduced heat from blurred animated backdrops, and eliminated audio stutter when switching apps on iPhone.
+
+## Lyrics, downloads, and platforms
+
+- Timed YouTube Music lyrics, word-synced LRCLIB preference, opt-in SpicyLyrics support with your own API key, and explainable local lyric alignment status with one-tap retry.
+- Searchable Downloads with failed-item retry, storage breakdown, and safe stream cache clearing; CSV/TSV playlist import shows progress and supports cancellation.
+- **iOS:** the playback pill lifts only when it overlaps native Search, and lyrics options present cleanly in a sheet.
+- **Mac:** profile photos are properly constrained in the Liquid Glass toolbar, and local music folder security scopes are balanced across sessions.
+
+## Requirements
+
+- iOS and iPadOS 18 or later. The IPA is unsigned: sign it with your own signing app and identity.
+- macOS 15 or later on Apple Silicon. The DMG is ad-hoc signed; existing installs update through Sparkle.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.0.9/BitChord-1.0.9-build18-mac-arm64.dmg" length="19716379" type="application/octet-stream" sparkle:edSignature="rjyF2iYU0cibaG0pd0xF6WDNly/OpEeOI9qK0BJr2pxiDUXgmsvrq94QYHR6HTud4F36dJDRUX7AA0jS3RdGCA=="/>
+        </item>
         <item>
             <title>1.0.8</title>
             <pubDate>Thu, 12 Nov 2026 08:16:43 +0000</pubDate>
@@ -59,31 +100,9 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 ]]></description>
             <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.0.7/BitChord-1.0.7-build16-mac-arm64.dmg" length="19259191" type="application/octet-stream" sparkle:edSignature="ORN+YFCUjrg5yGAGyp/9HfEdvBJzJztkPOr4C/viC3c9g7l2lNM9CLJK7WKgfALPQlQCgsGF2wtAm85Tm7bnDw=="/>
         </item>
-        <item>
-            <title>1.0.6</title>
-            <pubDate>Wed, 11 Nov 2026 11:28:57 +0000</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.0.6</sparkle:fullReleaseNotesLink>
-            <sparkle:version>15</sparkle:version>
-            <sparkle:shortVersionString>1.0.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# BitChord 1.0.6
-
-## Now Playing
-
-- A title too long for the player no longer widens it. On iPhone the player stayed pushed past the right edge, and on Mac the title spilled past the left. Long titles now stay in their column and scroll.
-
-## Updates
-
-- Release notes now cover every version you skipped. The update sheet lists each release between your version and the latest, newest first, and the first launch after an update shows what changed since the version you last ran.
-- Release notes are formatted: headings, lists, bold text, links and commands display properly instead of as raw Markdown.
-- **Mac:** **Check for Updates…** is in the BitChord menu.
-]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.0.6/BitChord-1.0.6-build15-mac-arm64.dmg" length="19185385" type="application/octet-stream" sparkle:edSignature="xoFt+884h3gDggafASt4ZMVxb7Qpqa0UthL8ftckE008/Vk+eCaABcQTHUEiFoMztvtaeS73MgC6/sheOsm3Cw=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: nmhIiYcQ6cTOCT1+c6XlctNAdfXSus88zpg11GT9CBadVzcAul4uU3+IPQGlSJp9McOwshk1jrdcTUURAf9cAQ==
-length: 5686
+edSignature: PD2eId1LABD23tb0g60W3XAdbk/v6YKow2dXYj2iad6ecWMPWvRDy6ANBqONSl9McwSOVL3KDV6mTOjS+AwFAQ==
+length: 7594
 -->
