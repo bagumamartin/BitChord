@@ -5,6 +5,8 @@ bin="$(mktemp -d)/queue-verify"
 xcrun swiftc -module-cache-path /tmp/bitchord-swift-module-cache -o "$bin" \
   "$repo/AppleApp/Sources/PlaybackSession/QueueEntry.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/PlaybackQueuePolicy.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/PlaybackQueueSearchPolicy.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/PlaybackHandoffPolicy.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/PlaybackQueueWindow.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/LastPlayed.swift" \
   "$repo/scripts/queue-verify/main.swift"
@@ -28,6 +30,12 @@ checks = {
     "page stops requesting more after playback takes ownership": "!controller.ownsPlaybackContextWindow(browseId)" in detail,
     "window state is separate from transition switch functions": "contextWindowEntries" in controller and "func maintainContextWindow()" in queue,
     "cold restore keeps canonical and ordered context plus continuation cursors": all(key in snapshot for key in ["contextEntries", "orderedContextEntries", "contextContinuation", "contextCursor", "contextBaseIndex"]),
+    "queue search pill insets open content 12pt inside the fixed frame": (
+        lambda src: (
+            ".padding(.horizontal, open ? 12 : 0)" in src
+            and src.index(".padding(.horizontal, open ? 12 : 0)") < src.index(".frame(width: open ? queueSearchFieldWidth")
+        )
+    )((root / "AppleApp/Sources/UI/NowPlaying/UpNextPane.swift").read_text()),
 }
 for label, passed in checks.items():
     print(f"{'PASS' if passed else 'FAIL'} {label}")

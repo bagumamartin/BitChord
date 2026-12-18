@@ -17,14 +17,29 @@ import AppKit
 struct UpNextPane: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
+    @Environment(AppModel.self) private var appModel
 
     var showsCurrentTrackHeader = true
     var onOpenLyrics: () -> Void = {}
     @State private var hasScrolledOnce = false
+    @State private var queueSearch = ""
+    @State private var showingQueueSearch = false
+    @FocusState private var queueSearchFocused: Bool
+    /// Cancels a pending focus hop when the pill folds again mid-animation.
+    @State private var queueSearchGeneration = 0
+    /// Measured header geometry, so the expanded field fits in the room
+    /// between the title and Clear instead of overlapping either.
+    @State private var queueHeaderWidth: CGFloat = 0
+    @State private var queueTitleWidth: CGFloat = 0
+    @State private var clearButtonWidth: CGFloat = 0
+    @State private var historyExpanded = false
+    @State private var manualExpanded = true
+    @State private var autoplayExpanded = true
     @AppStorage("show_queue_history") private var showQueueHistory = false
 
-    /// The queue list, one layout on every platform: "Queue" with Clear, a
-    /// "Now playing" section for the current track, "Up next" with drag
+    /// The queue list, one layout on every platform: "Queue" with its search
+    /// pill and Clear, a "Now playing" section for the current track, "Up next"
+    /// with drag
     /// handles left and remove buttons right, the AutoPlay section, and a
     /// Lyrics link at the foot. iPad and mac used to render a separate
     /// "Continue Playing" list (no sections, swipe-only delete); the two
@@ -43,18 +58,27 @@ struct UpNextPane: View {
             if showsCurrentTrackHeader {
                 queueHeader
             }
-            HStack(alignment: .firstTextBaseline) {
+            // "Queue" with its search pill and Clear on one row, every
+            // platform. The pill morphs into the field in place rather than
+            // opening a second row, so the list below never moves.
+            HStack(alignment: .center, spacing: Self.headerSpacing) {
                 Text("Queue")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.white)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { queueTitleWidth = $0 }
                 Spacer()
-                if !manualUpcoming.isEmpty || !autoplayUpcoming.isEmpty {
+                if !allQueueRows.isEmpty {
+                    queueSearchPill
+                }
+                if showsClearButton {
                     Button("Clear") { controller.clearUpcoming() }
                         .buttonStyle(.plain)
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { clearButtonWidth = $0 }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { queueHeaderWidth = $0 }
             .padding(.horizontal, 24)
             .id("queueTop")
 
@@ -64,20 +88,31 @@ struct UpNextPane: View {
                     .foregroundStyle(.white.opacity(0.55))
                     .padding(.top, 8)
                     .padding(.horizontal, 24)
+                Button("Find Music") {
+                    appModel.nowPlayingPresented = false
+                    appModel.requestedTab = .search
+                    appModel.focusSearch = true
+                    appModel.searchFocusTrigger &+= 1
+                }
+                .padding(.horizontal, 24)
                 Spacer()
             } else {
                 ScrollViewReader { proxy in
                     List {
-                        if !historyRows.isEmpty {
-                            Text("Previously Played")
-                                .font(.headline.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .padding(.top, 12)
+                        if !queueSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           filteredHistoryRows.isEmpty, filteredManualUpcoming.isEmpty, filteredAutoplayUpcoming.isEmpty {
+                            Text("No queue matches")
+                                .font(.callout)
+                                .foregroundStyle(.white.opacity(0.55))
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
-                                .listRowInsets(EdgeInsets(top: 12, leading: 24, bottom: 6, trailing: 24))
-                            ForEach(historyRows) { item in
-                                historyQueueRow(item)
+                        }
+                        if !filteredHistoryRows.isEmpty {
+                            sectionHeader("Previously Played", count: filteredHistoryRows.count, expanded: $historyExpanded)
+                            if historyExpanded {
+                                ForEach(filteredHistoryRows) { item in
+                                    historyQueueRow(item)
+                                }
                             }
                         }
                         if controller.current != nil {
@@ -90,48 +125,32 @@ struct UpNextPane: View {
                                 .listRowInsets(EdgeInsets(top: 12, leading: 24, bottom: 6, trailing: 24))
                             currentQueueRow
                         }
-                        if !manualUpcoming.isEmpty {
-                            Text("Up next")
-                                .font(.headline.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .padding(.top, 16)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                                .listRowInsets(EdgeInsets(top: 16, leading: 24, bottom: 6, trailing: 24))
-                            ForEach(Array(manualUpcoming.enumerated()), id: \.element.id) { localIndex, item in
-                                queueListRow(item, section: 0, index: localIndex, rows: manualUpcoming)
+                        if !filteredManualUpcoming.isEmpty {
+                            sectionHeader("Up next", count: filteredManualUpcoming.count, expanded: $manualExpanded, topPadding: 16)
+                            if manualExpanded {
+                                ForEach(Array(filteredManualUpcoming.enumerated()), id: \.element.id) { localIndex, item in
+                                    queueListRow(item, section: 0, index: manualUpcoming.firstIndex(where: { $0.index == item.index }) ?? localIndex, rows: manualUpcoming)
+                                }
+                                .onMove { source, dest in move(source, dest, rows: filteredManualUpcoming) }
+                                .onDelete { offsets in remove(offsets, rows: filteredManualUpcoming) }
                             }
-                            .onMove { source, dest in move(source, dest, rows: manualUpcoming) }
-                            .onDelete { offsets in remove(offsets, rows: manualUpcoming) }
                         }
                         if controller.autoplayEnabled || !autoplayUpcoming.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(.bchInfinity)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 18, height: 18)
-                                    .foregroundStyle(.white.opacity(0.75))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("AutoPlay")
-                                        .font(.headline.weight(.medium))
-                                        .foregroundStyle(.white)
-                                    Text(autoplayUpcoming.isEmpty
-                                         ? "Similar music will keep playing"
-                                         : "Similar music, selected to play next")
-                                        .font(.callout)
-                                        .foregroundStyle(.white.opacity(0.55))
-                                }
+                            sectionHeader("AutoPlay", count: filteredAutoplayUpcoming.count, expanded: $autoplayExpanded)
+                            if autoplayExpanded && autoplayUpcoming.isEmpty {
+                                Text("Similar music will keep playing")
+                                    .font(.callout)
+                                    .foregroundStyle(.white.opacity(0.55))
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 6, trailing: 24))
                             }
-                            .padding(.vertical, 14)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 14, leading: 24, bottom: 14, trailing: 24))
-                            if !autoplayUpcoming.isEmpty {
-                                ForEach(Array(autoplayUpcoming.enumerated()), id: \.element.id) { localIndex, item in
-                                    queueListRow(item, section: 1, index: localIndex, rows: autoplayUpcoming)
+                            if autoplayExpanded && !filteredAutoplayUpcoming.isEmpty {
+                                ForEach(Array(filteredAutoplayUpcoming.enumerated()), id: \.element.id) { localIndex, item in
+                                    queueListRow(item, section: 1, index: autoplayUpcoming.firstIndex(where: { $0.index == item.index }) ?? localIndex, rows: autoplayUpcoming)
                                 }
-                                .onMove { source, dest in move(source, dest, rows: autoplayUpcoming) }
-                                .onDelete { offsets in remove(offsets, rows: autoplayUpcoming) }
+                                .onMove { source, dest in move(source, dest, rows: filteredAutoplayUpcoming) }
+                                .onDelete { offsets in remove(offsets, rows: filteredAutoplayUpcoming) }
                             }
                         }
                         Button {
@@ -195,6 +214,33 @@ struct UpNextPane: View {
             }
         }
         .padding(.top, 8)
+        .onChange(of: showingQueueSearch) { _, visible in
+            guard !visible else { return }
+            queueSearchFocused = false
+            queueSearch = ""
+        }
+        .onChange(of: allQueueRows.isEmpty) { _, empty in
+            guard empty else { return }
+            queueSearchGeneration &+= 1
+            queueSearchFocused = false
+            showingQueueSearch = false
+            queueSearch = ""
+        }
+        .onDisappear {
+            queueSearchGeneration &+= 1
+            queueSearchFocused = false
+            showingQueueSearch = false
+            queueSearch = ""
+        }
+        // Escape folds an open queue search back into its magnifier before
+        // the window's own cancel shortcut sees the key (on the Mac that
+        // shortcut is Back to Library); with the search closed the key falls
+        // through untouched.
+        .onKeyPress(.escape, phases: .down) { _ in
+            guard showingQueueSearch else { return .ignored }
+            closeQueueSearch()
+            return .handled
+        }
     }
 
     private var currentQueueRow: some View {
@@ -331,12 +377,172 @@ struct UpNextPane: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 6, leading: 24, bottom: 6, trailing: 20))
+        .contextMenu {
+            if index > 0 {
+                Button("Move Earlier") { controller.moveQueueItem(from: item.index, to: item.index - 1) }
+            }
+            if index + 1 < rows.count {
+                Button("Move Later") { controller.moveQueueItem(from: item.index, to: item.index + 1) }
+            }
+        }
+        .accessibilityAction(named: Text("Move Earlier")) {
+            guard index > 0 else { return }
+            controller.moveQueueItem(from: item.index, to: item.index - 1)
+        }
+        .accessibilityAction(named: Text("Move Later")) {
+            guard index + 1 < rows.count else { return }
+            controller.moveQueueItem(from: item.index, to: item.index + 1)
+        }
         .onDrop(of: [.text], delegate: QueueReorderDelegate(section: section, rows: rows, destIndex: index) { from, dest in
             move(IndexSet(integer: from), dest, rows: rows)
         })
     }
 
     private var autoplayStart: Int { controller.autoplaySectionStart }
+
+    private var allQueueRows: [QueueRow] { historyRows + manualUpcoming + autoplayUpcoming }
+
+    private var filteredHistoryRows: [QueueRow] { filtered(historyRows) }
+    private var filteredManualUpcoming: [QueueRow] { filtered(manualUpcoming) }
+    private var filteredAutoplayUpcoming: [QueueRow] { filtered(autoplayUpcoming) }
+
+    private func filtered(_ rows: [QueueRow]) -> [QueueRow] {
+        let query = queueSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return rows }
+        return rows.filter { QueueSearchPolicy.matches(title: $0.entry.title, artist: $0.entry.artist, query: query) }
+    }
+
+    /// The queue search control, between "Queue" and Clear on every platform.
+    ///
+    /// Collapsed it is the magnifier button; tapped, the same pill morphs into
+    /// the field in place, growing leftwards into the header's spare room — the
+    /// iPad top bar's search pill pattern rather than a second row, so the
+    /// queue list never moves. The trailing close is always there while the
+    /// field is open, whether or not there is text: it resets the filter,
+    /// drops the keyboard and folds the pill back into the magnifier.
+    private var queueSearchPill: some View {
+        let open = showingQueueSearch
+        return HStack(spacing: open ? 8 : 0) {
+            Image(systemName: "magnifyingglass")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.white.opacity(open ? 0.55 : 0.65))
+                // Collapsed, the glass is the button; open, the field speaks
+                // for itself.
+                .accessibilityLabel("Search queue")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHidden(open)
+            if open {
+                TextField("Find in queue", text: $queueSearch)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                    .focused($queueSearchFocused)
+                    .submitLabel(.search)
+                    .onSubmit { queueSearchFocused = false }
+                Button(action: closeQueueSearch) {
+                    Image(systemName: "xmark")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .frame(width: 20, height: 20)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close queue search")
+            }
+        }
+        // Horizontal inset inside the fixed outer frame: padding before
+        // .frame() means the frame constrains the padded content, so the
+        // glass and close button sit 12 pt off the capsule edges without
+        // widening the pill. Collapsed, the inset is zero and the 32 pt
+        // magnifier is unchanged.
+        .padding(.horizontal, open ? 12 : 0)
+        .frame(width: open ? queueSearchFieldWidth : Self.searchPillSide, height: Self.searchPillSide)
+        // Clipped so the field and the close button are revealed by the
+        // growing capsule instead of overflowing it mid-morph.
+        .clipped()
+        .background(Capsule().fill(.white.opacity(open ? 0.12 : 0)))
+        .contentShape(Capsule())
+        .onTapGesture {
+            if open {
+                queueSearchFocused = true
+            } else {
+                openQueueSearch()
+            }
+        }
+    }
+
+    /// Opens the queue search. The pill grows first and the field takes focus
+    /// only once the glass has settled: raising the keyboard mid-animation
+    /// relays the whole page and stalls the pill — the same ordering the iPad
+    /// top bar's search pill uses.
+    private func openQueueSearch() {
+        guard !showingQueueSearch else { return }
+        queueSearchGeneration &+= 1
+        let generation = queueSearchGeneration
+        withAnimation(.smooth(duration: 0.3)) { showingQueueSearch = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(330))
+            guard generation == queueSearchGeneration, showingQueueSearch else { return }
+            queueSearchFocused = true
+        }
+    }
+
+    /// The pill's trailing close and Escape's target: resets the filter,
+    /// dismisses the keyboard and animates the field back into the magnifier.
+    private func closeQueueSearch() {
+        guard showingQueueSearch else { return }
+        queueSearchGeneration &+= 1
+        queueSearchFocused = false
+        queueSearch = ""
+        withAnimation(.smooth(duration: 0.3)) { showingQueueSearch = false }
+    }
+
+    /// Whether the header carries the Clear button, which the expanded
+    /// field's measured width has to leave room for.
+    private var showsClearButton: Bool { !manualUpcoming.isEmpty || !autoplayUpcoming.isEmpty }
+
+    /// The expanded field's width: the room measured between the "Queue"
+    /// title and Clear, capped so a wide column does not stretch it and
+    /// floored so it stays usable. On a narrow column it fits whatever is
+    /// left rather than overlapping the title or pushing Clear out.
+    private var queueSearchFieldWidth: CGFloat {
+        guard queueHeaderWidth > 0 else { return 220 }
+        let gaps = Self.headerSpacing * (showsClearButton ? 3 : 2) + 8
+        let reserved = queueTitleWidth + (showsClearButton ? clearButtonWidth : 0) + gaps
+        let available = max(0, queueHeaderWidth - reserved)
+        let fitted = min(available, Self.searchFieldMaxWidth)
+        return max(fitted, min(Self.searchFieldMinWidth, available))
+    }
+
+    private static let headerSpacing: CGFloat = 12
+    private static let searchPillSide: CGFloat = 32
+    private static let searchFieldMaxWidth: CGFloat = 280
+    private static let searchFieldMinWidth: CGFloat = 140
+
+    private func sectionHeader(_ title: String, count: Int, expanded: Binding<Bool>, topPadding: CGFloat = 12) -> some View {
+        Button { expanded.wrappedValue.toggle() } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.headline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                Text("\(count)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer()
+                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, topPadding)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: topPadding, leading: 24, bottom: 6, trailing: 24))
+        .accessibilityLabel("\(title), \(count) tracks, \(expanded.wrappedValue ? "expanded" : "collapsed")")
+    }
 
     /// Upcoming manual rows — never includes AutoPlay, never the playing track.
     private var manualUpcoming: [QueueRow] {
@@ -410,6 +616,10 @@ struct UpNextPane: View {
         guard let fromLocal = source.first, rows.indices.contains(fromLocal) else { return }
         let fromQueue = rows[fromLocal].index
         let clampedDest = min(max(dest, 0), rows.count)
+        // SwiftUI sends the pre-remove insertion index. For a filtered list the
+        // next visible row can be several queue slots away, so the usual
+        // adjacent destination must be rejected before mapping it to a queue index.
+        if clampedDest == fromLocal + 1 { return }
         let toQueue: Int
         if clampedDest >= rows.count {
             toQueue = (rows.last?.index ?? fromQueue) + 1

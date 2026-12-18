@@ -77,7 +77,7 @@ struct PlaybackPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(controller.current?.title ?? "Not Playing"), \(controller.current?.artist ?? "")")
+            .accessibilityLabel(miniPlayerAccessibilityLabel)
             .accessibilityHint("Opens Now Playing")
 
             if isRegularWidth {
@@ -177,10 +177,17 @@ struct PlaybackPill: View {
                 .disabled(!controller.canPlayPrevious)
 
                 if controller.isBuffering {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 32, height: 32)
-                        .help("Loading")
+                    Button {
+                        controller.togglePlayPause()
+                    } label: {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 32, height: 32)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Pause playback while loading")
+                    .accessibilityLabel("Pause playback while loading")
                 } else {
                     pillButton(
                         controller.isPlaying ? "Pause" : "Play",
@@ -361,6 +368,12 @@ struct PlaybackPill: View {
                     .lineLimit(1)
             }
         }
+    }
+
+    private var miniPlayerAccessibilityLabel: String {
+        var parts = [controller.current?.title ?? "Not Playing", controller.current?.artist ?? ""]
+        if controller.current?.videoId != nil { parts.append(controller.isLiked ? "Starred" : "Not starred") }
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     // MARK: - The party

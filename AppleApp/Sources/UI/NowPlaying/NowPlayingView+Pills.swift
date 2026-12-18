@@ -135,8 +135,34 @@ extension NowPlayingView {
                     .lineLimit(1)
                     .accessibilityLabel(outputCaption)
             }
+
+            if let error = controller.lastError, !error.isEmpty {
+                HStack(spacing: 10) {
+                    Text(userFacingPlaybackError(error))
+                        .font(.caption)
+                        .lineLimit(2)
+                        .foregroundStyle(.white.opacity(0.76))
+                    if !controller.isBuffering {
+                        Button("Retry") { controller.togglePlayPause() }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(.white.opacity(0.22))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+                .accessibilityElement(children: .contain)
+            }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func userFacingPlaybackError(_ error: String) -> String {
+        if error.localizedCaseInsensitiveContains("offline playback is on") { return error }
+        if error.localizedCaseInsensitiveContains("waiting for the network")
+            || error.localizedCaseInsensitiveContains("notconnected")
+            || error.localizedCaseInsensitiveContains("network") { return "Waiting for a connection." }
+        return "Playback couldn't continue."
     }
 
     /// Where the action row's two 44pt glyph buttons start in from either edge.
