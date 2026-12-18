@@ -17,6 +17,8 @@ struct LyricsSourcesView: View {
     /// credential, and this is the only screen where it belongs: a source
     /// configured from a list of names, not a row anybody types into.
     @State private var paxSenixKey = PlatformSettings.shared.getSecret(key: "paxsenix_api_key") ?? ""
+    /// User-supplied server secret key (`sl_sk_...`) for the opt-in SpicyLyrics API.
+    @State private var spicyLyricsKey = PlatformSettings.shared.getSecret(key: "spicylyrics_api_key") ?? ""
     /// iOS-only: `EditMode` does not exist on macOS, where the list is reordered
     /// by click-to-move instead.
     #if os(iOS)
@@ -57,7 +59,25 @@ struct LyricsSourcesView: View {
                 } header: {
                     Text("PaxSeniX Key")
                 } footer: {
-                    Text("PaxSeniX Spotify and PaxSeniX Musixmatch reach two catalogues Apple Music does not carry, and both need a key from paxsenix.org. Everything else on this list works without one. Stored in the Keychain, not in preferences.")
+                    Text("PaxSeniX Spotify and PaxSeniX Musixmatch reach two catalogues Apple Music does not carry, and both need a key from paxsenix.org. Stored in the Keychain, not in preferences.")
+                }
+            }
+            if usesSpicyLyrics {
+                Section {
+                    SecureField("API key (sl_sk_…)", text: $spicyLyricsKey)
+                        #if os(iOS)
+                        .textContentType(.password)
+                        #endif
+                    if !spicyLyricsKey.isEmpty {
+                        Button("Remove Key", role: .destructive) {
+                            spicyLyricsKey = ""
+                            AppSettings.shared.setSpicyLyricsApiKey(value: "")
+                        }
+                    }
+                } header: {
+                    Text("SpicyLyrics Key")
+                } footer: {
+                    Text("Requires your own server secret key (sl_sk_…) from developers.spicylyrics.org. Stored in the Keychain, not in preferences.")
                 }
             }
             Section {
@@ -90,6 +110,9 @@ struct LyricsSourcesView: View {
         .onChange(of: paxSenixKey) { _, value in
             AppSettings.shared.setPaxSenixApiKey(value: value)
         }
+        .onChange(of: spicyLyricsKey) { _, value in
+            AppSettings.shared.setSpicyLyricsApiKey(value: value)
+        }
     }
 
     private var orderedIds: [String] {
@@ -108,6 +131,12 @@ struct LyricsSourcesView: View {
         let enabled = Set(LyricsSourceNames.normalizeList(selection)
             .split(separator: ",").map(String.init))
         return enabled.contains("PAXSENIX_SPOTIFY") || enabled.contains("PAXSENIX_MUSIXMATCH")
+    }
+
+    private var usesSpicyLyrics: Bool {
+        let enabled = Set(LyricsSourceNames.normalizeList(selection)
+            .split(separator: ",").map(String.init))
+        return enabled.contains("SPICY_LYRICS")
     }
 
     private func move(from source: IndexSet, to dest: Int) {

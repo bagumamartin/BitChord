@@ -61,7 +61,20 @@ object PaxSenix {
         durationMs: Long,
         album: String? = null,
     ): List<LyricLineDto>? {
-        val seconds = (durationMs / 1000).toInt()
+        val appleId = searchAppleTrackId(title, artist, durationMs) ?: return null
+        return fetchLyrics(appleId)
+    }
+
+    /**
+     * Resolves an Apple Music catalog track ID for [title] / [artist] / [durationMs]
+     * with the same [MINIMUM_MATCH_SCORE] floor used by [lyrics]. Shared with
+     * [SpicyLyrics] when no ISRC is known for a track.
+     */
+    internal suspend fun searchAppleTrackId(
+        title: String,
+        artist: String,
+        durationMs: Long,
+    ): String? {
         val query = listOfNotNull(
             title.forLyricsSearch(),
             artist.artistForLyricsSearch().takeIf { it.isNotBlank() },
@@ -78,7 +91,7 @@ object PaxSenix {
         // hardest kind of wrong to notice. It bites hardest where a name match
         // was never going to succeed, which is exactly the unfamiliar and
         // non-Latin catalogue.
-        val best = results
+        return results
             .mapNotNull { track ->
                 val score = LyricsMatching.candidateScore(
                     wantedTitle = title,
@@ -93,9 +106,7 @@ object PaxSenix {
             .filter { it.second >= MINIMUM_MATCH_SCORE }
             .maxByOrNull { it.second }
             ?.first
-            ?: return null
-
-        return fetchLyrics(best.id)
+            ?.id
     }
 
     private suspend fun search(query: String): List<AppleTrack>? {

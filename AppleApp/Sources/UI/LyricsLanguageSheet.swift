@@ -288,6 +288,7 @@ struct LyricsSourcesSheet: View {
     )
     @State private var syllableSync = PlatformSettings.shared.getBoolean(key: "prioritize_syllable_sync", default: true)
     @State private var paxSenixKey = PlatformSettings.shared.getSecret(key: "paxsenix_api_key") ?? ""
+    @State private var spicyLyricsKey = PlatformSettings.shared.getSecret(key: "spicylyrics_api_key") ?? ""
 
     /// Re-run the lookup for the track that is playing.
     ///
@@ -331,6 +332,24 @@ struct LyricsSourcesSheet: View {
                         Text("Needed for the PaxSeniX sources. Stored in the Keychain, not in preferences.")
                     }
                 }
+                if usesSpicyLyrics {
+                    Section {
+                        SecureField("API key (sl_sk_…)", text: $spicyLyricsKey)
+                            #if os(iOS)
+                            .textContentType(.password)
+                            #endif
+                        if !spicyLyricsKey.isEmpty {
+                            Button("Remove Key", role: .destructive) {
+                                spicyLyricsKey = ""
+                                AppSettings.shared.setSpicyLyricsApiKey(value: "")
+                            }
+                        }
+                    } header: {
+                        Text("SpicyLyrics Key")
+                    } footer: {
+                        Text("Requires a server secret key (sl_sk_…) from developers.spicylyrics.org. Stored in the Keychain, not in preferences.")
+                    }
+                }
                 Section {
                     Toggle("Prefer Word-Synced Lyrics", isOn: $syllableSync)
                     Button("Reset to Default") {
@@ -372,6 +391,7 @@ struct LyricsSourcesSheet: View {
             .onChange(of: order) { _, value in AppSettings.shared.setLyricsSourceOrder(value: value) }
             .onChange(of: syllableSync) { _, value in AppSettings.shared.setPrioritizeSyllableSync(value: value) }
             .onChange(of: paxSenixKey) { _, value in AppSettings.shared.setPaxSenixApiKey(value: value) }
+            .onChange(of: spicyLyricsKey) { _, value in AppSettings.shared.setSpicyLyricsApiKey(value: value) }
         }
         #if os(macOS)
         .frame(minWidth: 440, minHeight: 480)
@@ -388,6 +408,11 @@ struct LyricsSourcesSheet: View {
     private var usesAuthenticatedRoutes: Bool {
         let enabled = Set(selection.split(separator: ",").map(String.init))
         return enabled.contains("PAXSENIX_SPOTIFY") || enabled.contains("PAXSENIX_MUSIXMATCH")
+    }
+
+    private var usesSpicyLyrics: Bool {
+        let enabled = Set(selection.split(separator: ",").map(String.init))
+        return enabled.contains("SPICY_LYRICS")
     }
 
     private func enabledBinding(_ id: String) -> Binding<Bool> {

@@ -14,11 +14,16 @@ import com.music.bitchord.data.library.LocalMusicSort
 import com.music.bitchord.data.library.LocalViewType
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.lyrics.normalizePaxSenixApiKey
+import com.music.bitchord.data.lyrics.normalizeSpicyLyricsApiKey
 import com.music.bitchord.data.remote.WebDavConfig
+
+/** Sources excluded from fresh-install defaults and automatic upgrade adoption. */
+internal val OPT_IN_ONLY_LYRICS_SOURCES: Set<LyricsSource> =
+    setOf(LyricsSource.SIMP_MUSIC, LyricsSource.SPICY_LYRICS)
 
 /** Providers enabled for a fresh install; explicit saved choices are handled separately. */
 internal fun defaultEnabledLyricsSources(): Set<LyricsSource> =
-    LyricsSource.entries.filter { it != LyricsSource.SIMP_MUSIC }.toSet()
+    LyricsSource.entries.filterNot { it in OPT_IN_ONLY_LYRICS_SOURCES }.toSet()
 
 /**
  * The stream ceiling for a connection, and — via [permits] — which sources that
@@ -460,6 +465,21 @@ object AppSettings {
         val normalized = normalizePaxSenixApiKey(value)
         _paxSenixApiKey.value = normalized
         settings.putSecret("paxsenix_api_key", normalized.ifEmpty { null })
+    }
+
+    // ---- SpicyLyrics -------------------------------------------------------
+
+    /**
+     * User-supplied server secret key (`sl_sk_...`) for the opt-in SpicyLyrics
+     * developer API, stored in the Keychain secret tier like [paxSenixApiKey].
+     */
+    private val _spicyLyricsApiKey = MutableStateFlow(settings.getSecret("spicylyrics_api_key").orEmpty())
+    val spicyLyricsApiKey: StateFlow<String> = _spicyLyricsApiKey.asStateFlow()
+
+    fun setSpicyLyricsApiKey(value: String) {
+        val normalized = normalizeSpicyLyricsApiKey(value)
+        _spicyLyricsApiKey.value = normalized
+        settings.putSecret("spicylyrics_api_key", normalized.ifEmpty { null })
     }
 
     // ---- Sources -----------------------------------------------------------
@@ -1123,7 +1143,7 @@ object AppSettings {
      */
     private val SECRET_KEYS = setOf(
         "discord_token", "lastfm_session", "lastfm_secret", "lastfm_api_key",
-        "listenbrainz_token", "spotify_spdc_token", "paxsenix_api_key",
+        "listenbrainz_token", "spotify_spdc_token", "paxsenix_api_key", "spicylyrics_api_key",
         KEY_WEBDAV_PASSWORD,
     )
 
@@ -1384,7 +1404,7 @@ object AppSettings {
             .split(",").mapNotNull { LyricsSource.fromName(it) }.toSet()
         val everything = LyricsSource.entries.toSet()
         if (known.containsAll(everything)) return current
-        val fresh = (everything - known) - LyricsSource.SIMP_MUSIC
+        val fresh = (everything - known) - OPT_IN_ONLY_LYRICS_SOURCES
         val enabled = parseLyricsSources(current) + fresh
         val joined = enabled.joinToString(",") { it.name }
         settings.putString("lyrics_sources", joined)

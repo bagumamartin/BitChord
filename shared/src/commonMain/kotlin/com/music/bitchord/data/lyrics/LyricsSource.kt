@@ -75,6 +75,16 @@ enum class LyricsSource(
         detail = "Musixmatch again, through a different host · needs a key",
         wordSynced = true,
     ),
+    /**
+     * SpicyLyrics developer API — syllable, line, and static lyrics keyed by
+     * ISRC or Apple Music track ID. Opt-in because it requires the listener's
+     * own server secret key (`sl_sk_...`) from developers.spicylyrics.org.
+     */
+    SPICY_LYRICS(
+        label = "SpicyLyrics",
+        detail = "Word-synced karaoke timings · needs a key",
+        wordSynced = true,
+    ),
     BETTER_LYRICS(
         label = "BetterLyrics",
         detail = "Apple Music timings, word by word",

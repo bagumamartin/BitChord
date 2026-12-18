@@ -272,6 +272,7 @@ object LyricsRepository {
         LyricsSource.PAXSENIX -> PaxSenix.lyrics(title, artist, durationMs, album)
         LyricsSource.PAXSENIX_SPOTIFY -> PaxSenix.spotifyLyrics(title, artist, durationMs)
         LyricsSource.PAXSENIX_MUSIXMATCH -> PaxSenix.musixmatchLyrics(title, artist, durationMs)
+        LyricsSource.SPICY_LYRICS -> SpicyLyrics.lyrics(title, artist, durationMs, isrc ?: hit?.isrc)
         LyricsSource.KUGOU -> KuGou.lyrics(title, artist, durationMs, album)
         LyricsSource.UNISON -> Unison.lyrics(title, artist, durationMs, album)
         // No album and no duration: it matches on a name and does its own

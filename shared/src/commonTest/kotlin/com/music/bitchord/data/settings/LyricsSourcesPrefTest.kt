@@ -37,7 +37,7 @@ class LyricsSourcesPrefTest {
     private fun adopt(current: Set<LyricsSource>, known: Set<LyricsSource>): Pair<Set<LyricsSource>, Set<LyricsSource>> {
         val everything = LyricsSource.entries.toSet()
         if (known.containsAll(everything)) return current to known
-        val newlyEnabled = (everything - known) - LyricsSource.SIMP_MUSIC
+        val newlyEnabled = (everything - known) - OPT_IN_ONLY_LYRICS_SOURCES
         return (current + newlyEnabled) to everything
     }
 
@@ -100,10 +100,28 @@ class LyricsSourcesPrefTest {
     }
 
     @Test
-    fun `fresh defaults do not enable SimpMusic`() {
+    fun `fresh defaults do not enable SimpMusic or opt-in SpicyLyrics`() {
         assertFalse(LyricsSource.SIMP_MUSIC in defaultEnabledLyricsSources())
+        assertFalse(LyricsSource.SPICY_LYRICS in defaultEnabledLyricsSources())
         assertTrue(LyricsSource.BINI_LYRICS in defaultEnabledLyricsSources())
         assertTrue(LyricsSource.YOUTUBE_MUSIC_TIMED in defaultEnabledLyricsSources())
+    }
+
+    @Test
+    fun `SpicyLyrics stays off on upgrade until opted in and survives later adoption once enabled`() {
+        val everything = LyricsSource.entries.toSet()
+        val (afterUpgrade, _) = adopt(
+            current = setOf(LyricsSource.LRCLIB),
+            known = everything - LyricsSource.SPICY_LYRICS,
+        )
+        assertFalse(LyricsSource.SPICY_LYRICS in afterUpgrade)
+
+        val (afterOptIn, _) = adopt(
+            current = setOf(LyricsSource.LRCLIB, LyricsSource.SPICY_LYRICS),
+            known = everything - LyricsSource.BINI_LYRICS,
+        )
+        assertTrue(LyricsSource.SPICY_LYRICS in afterOptIn)
+        assertTrue(LyricsSource.BINI_LYRICS in afterOptIn)
     }
 
     @Test
