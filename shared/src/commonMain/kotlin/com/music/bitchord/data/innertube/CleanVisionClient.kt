@@ -2,6 +2,7 @@ package com.music.bitchord.data.innertube
 
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.http.Http
+import com.music.bitchord.data.settings.YtmCodecPreference
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
@@ -19,7 +20,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * One anonymous visionOS player request, asked before the extraction stack.
+ * One anonymous visionOS player request: the signed-out fast path and signed-in fallback.
  *
  * The visionOS client answers an ordinary song with plain audio URLs: no
  * signature, no `n` transform, no PO token, and googlevideo serves every byte
@@ -33,8 +34,9 @@ import kotlinx.serialization.json.putJsonObject
  * than asked again.
  *
  * Anything this client will not serve — age-restricted and private tracks, a
- * response without a ready URL — is left to the extraction stack, which is
- * asked next exactly as before.
+ * response without a ready URL — is left to the extraction stack. Signed-out
+ * listeners ask it first; signed-in listeners ask it after authenticated
+ * extraction declines or fails.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal object CleanVisionClient {
@@ -79,9 +81,13 @@ internal object CleanVisionClient {
     /** Why this client last declined [videoId], for the report on a track nothing would serve. */
     fun declinedReason(videoId: String): String? = lastDeclined.load()?.takeIf { it.first == videoId }?.second
 
-    suspend fun resolve(videoId: String, maxKbps: Int): Outcome {
+    suspend fun resolve(
+        videoId: String,
+        maxKbps: Int,
+        codecPreference: YtmCodecPreference = YtmCodecPreference.AUTO,
+    ): Outcome {
         val outcome = try {
-            ask(videoId, maxKbps)
+            ask(videoId, maxKbps, codecPreference)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -96,7 +102,7 @@ internal object CleanVisionClient {
         return outcome
     }
 
-    private suspend fun ask(videoId: String, maxKbps: Int): Outcome {
+    private suspend fun ask(videoId: String, maxKbps: Int, codecPreference: YtmCodecPreference): Outcome {
         val current = visitor.load()?.takeIf { it.minted.elapsedNow() < VISITOR_LIFETIME }
             ?: mintVisitor()?.takeIf { it.isNotBlank() }
                 ?.let { Visitor(it, TimeSource.Monotonic.markNow()).also(visitor::store) }
@@ -105,7 +111,7 @@ internal object CleanVisionClient {
             ?: return Outcome.Declined("response:not_json")
         val status = ((response["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull
         if (status != "OK") return Outcome.Declined("playability:${status ?: "missing"}")
-        val format = StreamResolver.rankForPlayback(response, maxKbps, signatureBroken = false).firstOrNull {
+        val format = StreamResolver.rankForPlayback(response, maxKbps, signatureBroken = false, codecPreference = codecPreference).firstOrNull {
             it.mimeType.startsWith("audio/") && it.url != null && UpstreamPlaybackExtractor.isReadyMediaUrl(it.url)
         } ?: return Outcome.Declined("formats:no_ready_audio_url")
         val audioConfig = (response["playerConfig"] as? JsonObject)?.get("audioConfig") as? JsonObject

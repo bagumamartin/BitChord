@@ -3,7 +3,7 @@ package com.music.bitchord.data.innertube
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
-/** The anonymous visionOS request that is asked before the extraction stack. */
+/** The anonymous visionOS fast path and authenticated-extraction fallback. */
 class CleanVisionClientTest {
     private val media = "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1&itag="
 

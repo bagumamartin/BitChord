@@ -4,6 +4,7 @@ import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.http.HttpStatusException
 import com.music.bitchord.data.http.RawHttpBytes
+import com.music.bitchord.data.settings.YtmCodecPreference
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -124,9 +125,11 @@ object StreamDownloadBridge {
         job.start()
     }
 
-    fun streamTrackRequest(requestId: String, videoId: String, maxKbps: Int, url: String, headers: Map<String, String>,
-                           expectedMimeType: String?, firstRangeRetry: Int, ready: DownloadCallback, done: DownloadCallback) {
-        startStream(requestId, url, headers, ready, done, videoId, maxKbps, expectedMimeType, firstRangeRetry)
+    fun streamTrackRequest(requestId: String, videoId: String, maxKbps: Int, codecPreference: String,
+                           url: String, headers: Map<String, String>, expectedMimeType: String?,
+                           firstRangeRetry: Int, ready: DownloadCallback, done: DownloadCallback) {
+        startStream(requestId, url, headers, ready, done, videoId, maxKbps,
+            YtmCodecPreference.fromName(codecPreference), expectedMimeType, firstRangeRetry)
     }
 
     private fun register(id: String, job: Job) {
@@ -153,8 +156,10 @@ object StreamDownloadBridge {
         firstRangeRetry: Int,
         ready: DownloadCallback,
         done: DownloadCallback,
+        codecPreference: String = "AUTO",
     ) {
         startStream(null, url, headers, ready, done, videoId = videoId, maxKbps = maxKbps,
+            codecPreference = YtmCodecPreference.fromName(codecPreference),
             expectedMimeType = expectedMimeType, firstRangeRetry = firstRangeRetry)
     }
 
@@ -240,6 +245,7 @@ object StreamDownloadBridge {
         done: DownloadCallback,
         videoId: String? = null,
         maxKbps: Int = Int.MAX_VALUE,
+        codecPreference: YtmCodecPreference = YtmCodecPreference.AUTO,
         expectedMimeType: String? = null,
         firstRangeRetry: Int = 0,
         progress: ProgressCallback? = null,
@@ -339,7 +345,7 @@ object StreamDownloadBridge {
                             // the bridge asks for the same rendition and resumes.
                             val fresh = if (readyFired && videoId != null && remints < MAX_REMINTS) {
                                 remints++
-                                runCatching { StreamResolver.resolve(videoId, maxKbps) }.getOrNull()
+                                runCatching { resolveRemint(videoId, maxKbps, codecPreference) }.getOrNull()
                                     ?.takeIf { sameRendition(currentUrl, it.url) }
                             } else null
                             if (fresh == null) throw e
@@ -469,6 +475,17 @@ object StreamDownloadBridge {
             }
         }
         job.start()
+    }
+
+    /** Re-resolve with the original playback policy; never resume on an over-budget rendition. */
+    internal suspend fun resolveRemint(
+        videoId: String,
+        maxKbps: Int,
+        codecPreference: YtmCodecPreference,
+    ): StreamResolver.ResolvedStream? {
+        val fresh = StreamResolver.resolve(videoId, maxKbps, codecPreference) ?: return null
+        val withinBudget = maxKbps == Int.MAX_VALUE || (fresh.kbps > 0 && fresh.kbps <= maxKbps)
+        return fresh.takeIf { withinBudget }
     }
 
     /** Same itag and same byte length: a byte offset in one is valid in the other. */

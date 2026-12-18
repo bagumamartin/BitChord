@@ -4,19 +4,31 @@ import com.metrolist.innertubex.models.response.PlayerResponse.StreamingData.For
 import com.metrolist.innertubex.sabr.ProtoReader
 import kotlin.io.encoding.Base64
 
+public enum class AudioCodecPreference {
+    AUTO,
+    OPUS,
+    AAC,
+}
+
 public fun selectBestAudioFormat(
     formats: List<Format>,
     audioQuality: AudioQuality = AudioQuality.AUTO,
     requireUrl: Boolean = true,
+    maxAudioKbps: Int? = null,
+    codecPreference: AudioCodecPreference? = null,
 ): Format? {
     val validFormats =
         originalAudioTrack(
             formats.filter {
                 it.isAudio && it.mimeType.startsWith("audio/", ignoreCase = true) &&
-                    (!requireUrl || !it.url.isNullOrBlank())
+                    (!requireUrl || !it.url.isNullOrBlank()) &&
+                    it.withinAudioBudget(maxAudioKbps)
             },
         )
     if (validFormats.isEmpty()) return null
+    if (codecPreference != null) {
+        return validFormats.maxWithOrNull(playbackAudioComparator(codecPreference))
+    }
     return when (audioQuality) {
         AudioQuality.LOW -> {
             validFormats.filter { it.mimeType.contains("audio/mp4", ignoreCase = true) }.minByOrNull { it.bitrate }
@@ -35,6 +47,38 @@ public fun selectBestAudioFormat(
         AudioQuality.MP4 -> {
             validFormats.filter { it.mimeType.contains("audio/mp4", ignoreCase = true) }.maxByOrNull(::audioFormatScore)
         }
+    }
+}
+
+private fun Format.withinAudioBudget(maxAudioKbps: Int?): Boolean {
+    if (maxAudioKbps == null) return true
+    val bitsPerSecond = bitrate
+    return if (bitsPerSecond > 0) {
+        bitsPerSecond.toLong() <= maxAudioKbps.toLong() * 1_000L
+    } else {
+        maxAudioKbps == Int.MAX_VALUE
+    }
+}
+
+/** Explicit playback policy: bitrate first in Auto, codec family first when pinned. */
+private fun playbackAudioComparator(preference: AudioCodecPreference): Comparator<Format> {
+    val bitrate = compareBy<Format> { it.bitrate.coerceAtLeast(0) }
+    val metadata =
+        compareBy<Format> { it.audioChannelRank() }
+            .thenBy { (it.audioSampleRate ?: 0).coerceIn(0, 48_000) }
+    return when (preference) {
+        AudioCodecPreference.AUTO ->
+            bitrate
+                .thenBy { if (it.mimeType.contains("opus", ignoreCase = true)) 1 else 0 }
+                .then(metadata)
+        AudioCodecPreference.OPUS ->
+            compareBy<Format> { if (it.mimeType.contains("opus", ignoreCase = true)) 1 else 0 }
+                .then(bitrate)
+                .then(metadata)
+        AudioCodecPreference.AAC ->
+            compareBy<Format> { if (it.mimeType.contains("mp4a", ignoreCase = true)) 1 else 0 }
+                .then(bitrate)
+                .then(metadata)
     }
 }
 

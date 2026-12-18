@@ -273,6 +273,78 @@ class AudioFormatSelectorTest {
     }
 
     @Test
+    fun explicitAutoPrefersHighestBitrateAndOpusOnlyOnTie() {
+        val opus =
+            Format(itag = 251, mimeType = "audio/webm; codecs=\"opus\"", bitrate = 128_000, url = "https://opus")
+        val aac =
+            Format(itag = 141, mimeType = "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 256_000, url = "https://aac")
+        assertEquals(
+            141,
+            selectBestAudioFormat(
+                listOf(opus, aac),
+                maxAudioKbps = 256,
+                codecPreference = AudioCodecPreference.AUTO,
+            )?.itag,
+        )
+        val tiedOpus = opus.copy(itag = 252, bitrate = 256_000, url = "https://opus-tie")
+        assertEquals(
+            252,
+            selectBestAudioFormat(
+                listOf(opus, aac, tiedOpus),
+                maxAudioKbps = 256,
+                codecPreference = AudioCodecPreference.AUTO,
+            )?.itag,
+        )
+    }
+
+    @Test
+    fun explicitCodecPreferenceFallsBackWithoutWideningExactBudget() {
+        val formats =
+            listOf(
+                Format(itag = 251, mimeType = "audio/webm; codecs=\"opus\"", bitrate = 160_000, url = "https://opus"),
+                Format(itag = 140, mimeType = "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 128_000, url = "https://aac"),
+                Format(itag = 142, mimeType = "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 128_001, url = "https://aac-over"),
+            )
+        for (preference in AudioCodecPreference.entries) {
+            assertEquals(
+                140,
+                selectBestAudioFormat(formats, maxAudioKbps = 128, codecPreference = preference)?.itag,
+                preference.name,
+            )
+            assertNull(selectBestAudioFormat(formats, maxAudioKbps = 64, codecPreference = preference))
+        }
+    }
+
+    @Test
+    fun unknownBitrateIsNotEligibleForAFiniteBudget() {
+        val unknown = Format(itag = 1, mimeType = "audio/mp4", bitrate = 0, url = "https://unknown")
+        val known = Format(itag = 2, mimeType = "audio/mp4", bitrate = 128_000, url = "https://known")
+        assertEquals(
+            2,
+            selectBestAudioFormat(
+                listOf(unknown, known),
+                maxAudioKbps = 128,
+                codecPreference = AudioCodecPreference.AUTO,
+            )?.itag,
+        )
+        assertNull(
+            selectBestAudioFormat(
+                listOf(unknown),
+                maxAudioKbps = 128,
+                codecPreference = AudioCodecPreference.AUTO,
+            ),
+        )
+        assertEquals(
+            1,
+            selectBestAudioFormat(
+                listOf(unknown),
+                maxAudioKbps = Int.MAX_VALUE,
+                codecPreference = AudioCodecPreference.AUTO,
+            )?.itag,
+        )
+    }
+
+    @Test
     fun emptyFormatsReturnNull() {
         assertNull(selectBestAudioFormat(emptyList(), AudioQuality.AUTO))
         assertNotNull(selectBestAudioFormat(listOf(Format(itag = 1, mimeType = "audio/mp4", bitrate = 1, url = "https://audio"))))

@@ -119,10 +119,9 @@ class ContentAwareFallbackStrategy(
                         }
                     }
                 }.thenBy {
-                    // Only Premium gains quality from cookies; cookie-less clients start video several times faster.
+                    // Authenticated HIGH favors login-capable clients; anonymous clients remain fallbacks.
                     if (request.authenticated &&
-                        request.premium &&
-                        (premiumHighQuality || request.hints.wantVideo) &&
+                        (premiumHighQuality || (request.premium && request.hints.wantVideo)) &&
                         request.hints.isKidsContent != true &&
                         it.manifest?.authentication == AuthenticationPolicy.UNSUPPORTED
                     ) {

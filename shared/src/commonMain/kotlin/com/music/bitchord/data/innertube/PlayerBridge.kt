@@ -1,6 +1,7 @@
 package com.music.bitchord.data.innertube
 
 import com.music.bitchord.data.DebugLog
+import com.music.bitchord.data.settings.YtmCodecPreference
 import com.metrolist.innertubex.extraction.StreamResolveException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,21 +50,33 @@ object PlayerBridge {
     }
 
     fun resolve(videoId: String, callback: ResolveCallback) {
-        resolve(videoId, Int.MAX_VALUE, callback)
+        resolve(videoId, Int.MAX_VALUE, YtmCodecPreference.AUTO, callback)
     }
 
     fun resolve(videoId: String, maxKbps: Int, callback: ResolveCallback) {
-        resolveRequest(videoId, maxKbps, callback)
+        resolveRequest(videoId, maxKbps, YtmCodecPreference.AUTO, callback)
+    }
+
+    fun resolve(videoId: String, maxKbps: Int, codecPreference: YtmCodecPreference, callback: ResolveCallback) {
+        resolveRequest(videoId, maxKbps, codecPreference, callback)
     }
 
     /** Cancellable replacement; older one-result entry points remain available. */
-    fun resolveRequest(videoId: String, maxKbps: Int, callback: ResolveCallback): Long {
+    fun resolveRequest(videoId: String, maxKbps: Int, callback: ResolveCallback): Long =
+        resolveRequest(videoId, maxKbps, YtmCodecPreference.AUTO, callback)
+
+    fun resolveRequest(
+        videoId: String,
+        maxKbps: Int,
+        codecPreference: YtmCodecPreference,
+        callback: ResolveCallback,
+    ): Long {
         val id = ids.addAndFetch(1)
         val generation = Innertube.sessionGeneration
         val job = bridgeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 Innertube.checkSession(generation)
-                val resolved = StreamResolver.resolve(videoId, maxKbps)
+                val resolved = StreamResolver.resolve(videoId, maxKbps, codecPreference)
                     ?: throw IllegalStateException("No playable stream for $videoId")
                 val payload = StreamPayload(
                     url = resolved.url,

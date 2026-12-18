@@ -167,6 +167,8 @@ class ExtractionRound6Test {
                         base.copy(wantVideo = true),
                         base.copy(sabrFirst = true),
                         base.withPremium(),
+                        base.copy(maxAudioKbps = 128),
+                        base.copy(audioCodecPreference = AudioCodecPreference.OPUS),
                     )
                 for ((index, hints) in variants.withIndex()) {
                     repeat(2) { assertFailsWith<StreamResolveException> { extractor.extract("video", hints) } }

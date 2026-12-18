@@ -78,6 +78,29 @@ enum class DownloadQuality(val maxKbps: Int, val keepsLossless: Boolean, val lab
 }
 
 /**
+ * Which codec YouTube Music renditions are ranked by, for every YTM listener —
+ * signed in or not.
+ *
+ * [AUTO] takes the highest-bitrate rendition within the connection's budget,
+ * preferring Opus on a tie: it is the codec YouTube Music itself streams and
+ * the one a Premium account's higher rungs are encoded in. [OPUS] and [AAC]
+ * pin the codec family outright, for a listener whose output chain handles one
+ * measurably better than the other. The connection's data ceiling always wins
+ * over the codec choice: a pinned codec never authorizes an over-budget stream.
+ */
+enum class YtmCodecPreference(val label: String) {
+    AUTO("Auto"),
+    OPUS("Opus"),
+    AAC("AAC"),
+    ;
+
+    companion object {
+        fun fromName(raw: String): YtmCodecPreference =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+/**
  * The signed-in account, as far as the settings tier needs to describe it.
  *
  * Only what one feature asked for, which is the point: a party needs a name to call
@@ -187,6 +210,22 @@ object AppSettings {
         val q = DownloadQuality.fromName(value)
         _downloadQuality.value = q
         settings.putString("download_quality", q.name)
+    }
+
+    /**
+     * Which codec YouTube Music renditions are ranked by. Persisted for every
+     * YTM listener, not just Premium: the preference is about the listener's
+     * output chain, and a signed-out listener's guest renditions are ranked by
+     * the same rule.
+     */
+    private val _ytmCodecPreference = MutableStateFlow(
+        YtmCodecPreference.fromName(settings.getString("ytm_codec_preference", "AUTO")),
+    )
+    val ytmCodecPreference: StateFlow<YtmCodecPreference> = _ytmCodecPreference.asStateFlow()
+    fun setYtmCodecPreference(value: String) {
+        val pref = YtmCodecPreference.fromName(value)
+        _ytmCodecPreference.value = pref
+        settings.putString("ytm_codec_preference", pref.name)
     }
 
     private val _wifiOnlyDownloads = MutableStateFlow(settings.getBoolean("wifi_only_downloads", true))
@@ -1092,7 +1131,7 @@ object AppSettings {
         val keys = listOf(
             "crossfade_seconds", "smart_fade_enabled", "spatial_audio", "autoplay",
             "skip_silence", "trim_edge_silence", "skip_non_music", "playback_speed", "audio_quality_wifi", "audio_quality_cellular",
-            "download_quality", "wifi_only_downloads", "show_nerd_stats", "animated_canvas",
+            "download_quality", "ytm_codec_preference", "wifi_only_downloads", "show_nerd_stats", "animated_canvas",
             "canvas_over_cellular", "prioritize_spotify_canvas", "theme_mode", "reduce_dynamic_blur", "reduce_animation",
             "full_bleed_artwork", "synced_lyrics", "dolby_atmos", "lyrics_blur", "translation_language", "convert_video_to_audio", "swipe_to_play_next",
             "dont_repeat_suggestions", "hide_volume_bar", "lyrics_sources", "lyrics_source_order",
@@ -1169,6 +1208,7 @@ object AppSettings {
                 "audio_quality_wifi" -> setAudioQualityWifi(value)
                 "audio_quality_cellular" -> setAudioQualityCellular(value)
                 "download_quality" -> setDownloadQuality(value)
+                "ytm_codec_preference" -> setYtmCodecPreference(value)
                 "wifi_only_downloads" -> setWifiOnlyDownloads(value.toBoolean())
                 "show_nerd_stats" -> setShowNerdStats(value.toBoolean())
                 "animated_canvas" -> setAnimatedCanvas(value.toBoolean())

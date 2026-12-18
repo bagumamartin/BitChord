@@ -81,6 +81,8 @@ class ExtractionFoundationTest {
                 original.withStreamCapabilities(allowHls = false),
                 original.withStreamCapabilities(allowSabr = false),
                 original.withStreamCapabilities(allowBoundedRange = false),
+                original.copy(maxAudioKbps = 128),
+                original.copy(audioCodecPreference = AudioCodecPreference.OPUS),
             )
         variants.forEach { changed ->
             assertFalse(original == changed)
@@ -91,7 +93,7 @@ class ExtractionFoundationTest {
             state.value = changed
             assertSame(changed, state.value)
         }
-        assertEquals(4, (variants + original).toSet().size)
+        assertEquals(6, (variants + original).toSet().size)
     }
 
     @Test
@@ -135,9 +137,9 @@ class ExtractionFoundationTest {
     }
 
     @Test
-    fun contentHintsCopyRetainsEntitlementAndCapabilities() {
+    fun contentHintsCopyRetainsEntitlementCapabilitiesAndAudioPolicy() {
         val copied =
-            ContentHints()
+            ContentHints(maxAudioKbps = 128, audioCodecPreference = AudioCodecPreference.AAC)
                 .withPremium()
                 .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = false)
                 .copy(wantVideo = true)
@@ -147,6 +149,8 @@ class ExtractionFoundationTest {
         assertFalse(copied.allowHls)
         assertFalse(copied.allowSabr)
         assertFalse(copied.allowBoundedRange)
+        assertEquals(128, copied.maxAudioKbps)
+        assertEquals(AudioCodecPreference.AAC, copied.audioCodecPreference)
     }
 
     @Test

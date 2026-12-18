@@ -17,6 +17,10 @@ public class ContentHints(
     public val playbackClientOverrideId: String? = null,
     public val sabrFirst: Boolean = false,
     public val maxVideoHeight: Int? = null,
+    /** Null preserves the host's legacy selection; a value enforces an exact bitrate ceiling. */
+    public val maxAudioKbps: Int? = null,
+    /** Null preserves the host's legacy codec ranking. */
+    public val audioCodecPreference: AudioCodecPreference? = null,
 ) {
     /** True only when the caller has independently confirmed YouTube Premium entitlement. */
     public var premium: Boolean = false
@@ -50,6 +54,10 @@ public class ContentHints(
 
     public operator fun component11(): Int? = maxVideoHeight
 
+    public operator fun component12(): Int? = maxAudioKbps
+
+    public operator fun component13(): AudioCodecPreference? = audioCodecPreference
+
     public fun copy(
         isExplicit: Boolean? = this.isExplicit,
         isKidsContent: Boolean? = this.isKidsContent,
@@ -62,6 +70,8 @@ public class ContentHints(
         playbackClientOverrideId: String? = this.playbackClientOverrideId,
         sabrFirst: Boolean = this.sabrFirst,
         maxVideoHeight: Int? = this.maxVideoHeight,
+        maxAudioKbps: Int? = this.maxAudioKbps,
+        audioCodecPreference: AudioCodecPreference? = this.audioCodecPreference,
     ): ContentHints =
         ContentHints(
             isExplicit = isExplicit,
@@ -75,6 +85,8 @@ public class ContentHints(
             playbackClientOverrideId = playbackClientOverrideId,
             sabrFirst = sabrFirst,
             maxVideoHeight = maxVideoHeight,
+            maxAudioKbps = maxAudioKbps,
+            audioCodecPreference = audioCodecPreference,
         ).also {
             it.premium = premium
             it.allowHls = allowHls
@@ -113,6 +125,8 @@ public class ContentHints(
             playbackClientOverrideId == other.playbackClientOverrideId &&
             sabrFirst == other.sabrFirst &&
             maxVideoHeight == other.maxVideoHeight &&
+            maxAudioKbps == other.maxAudioKbps &&
+            audioCodecPreference == other.audioCodecPreference &&
             premium == other.premium &&
             allowHls == other.allowHls &&
             allowSabr == other.allowSabr &&
@@ -131,6 +145,8 @@ public class ContentHints(
         result = 31 * result + (playbackClientOverrideId?.hashCode() ?: 0)
         result = 31 * result + sabrFirst.hashCode()
         result = 31 * result + (maxVideoHeight ?: 0)
+        result = 31 * result + (maxAudioKbps ?: 0)
+        result = 31 * result + (audioCodecPreference?.hashCode() ?: 0)
         result = 31 * result + premium.hashCode()
         result = 31 * result + allowHls.hashCode()
         result = 31 * result + allowSabr.hashCode()
@@ -145,6 +161,7 @@ public fun ContentHints.diagnosticSummary(): String =
         "live=$isLive, uploaded=$isUploaded, local=$isLocal, " +
         "endpointParamsPresent=${endpointParams != null}, wantVideo=$wantVideo, " +
         "clientOverride=$playbackClientOverrideId, sabrFirst=$sabrFirst, maxVideoHeight=$maxVideoHeight, " +
+        "maxAudioKbps=$maxAudioKbps, audioCodecPreference=$audioCodecPreference, " +
         "premium=$premium, allowHls=$allowHls, allowSabr=$allowSabr, allowBoundedRange=$allowBoundedRange}"
 
 public data class PlayerConfig(

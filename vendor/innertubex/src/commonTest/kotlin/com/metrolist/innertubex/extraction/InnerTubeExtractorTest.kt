@@ -1725,6 +1725,156 @@ class InnerTubeExtractorTest {
         }
 
     @Test
+    fun playbackPolicySelectsDirectFormatWithinExactBudget() =
+        runBlocking {
+            val response =
+                """
+                {"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+                  {"itag":251,"url":"https://r.googlevideo.com/videoplayback?expire=9999999999&itag=251","mimeType":"audio/webm; codecs=\"opus\"","bitrate":128000},
+                  {"itag":141,"url":"https://r.googlevideo.com/videoplayback?expire=9999999999&itag=141","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":256000}
+                ]}}
+                """.trimIndent()
+
+            suspend fun verify(ceiling: Int, preference: AudioCodecPreference, expectedItag: Int) {
+                val client = jsonClient(response)
+                val parser = CountingParser()
+                try {
+                    val stream =
+                        makeExtractor(
+                            client,
+                            InnerTube(client, retryDelay = {}),
+                            parser,
+                            fallback = DirectFallback,
+                            cipherService = AudioOnlyCipherService,
+                        ).extract(
+                            "video",
+                            ContentHints(maxAudioKbps = ceiling, audioCodecPreference = preference),
+                            audioQuality = AudioQuality.HIGH,
+                        )
+                    assertEquals(expectedItag, assertNotNull(stream).itag)
+                    assertEquals(0, parser.calls)
+                } finally {
+                    client.close()
+                }
+            }
+
+            verify(256, AudioCodecPreference.AUTO, 141)
+            verify(256, AudioCodecPreference.OPUS, 251)
+            verify(256, AudioCodecPreference.AAC, 141)
+            verify(128, AudioCodecPreference.AUTO, 251)
+        }
+
+    @Test
+    fun playbackPolicyReachesCipherSelectionWithoutAdmittingOverBudgetFormat() =
+        runBlocking {
+            suspend fun verify(
+                ceiling: Int,
+                expectedItag: Int,
+                expectedParserCalls: Int,
+                expectedCipherCalls: List<List<Int>>,
+            ) {
+                val client = jsonClient(HIGH_QUALITY_CIPHER_RESPONSE)
+                val parser = CountingParser()
+                val cipher = RecordingCipherService()
+                try {
+                    val stream =
+                        makeExtractor(
+                            client,
+                            InnerTube(client, retryDelay = {}),
+                            parser,
+                            fallback = DirectFallback,
+                            cipherService = cipher,
+                        ).extract(
+                            "video",
+                            ContentHints(
+                                maxAudioKbps = ceiling,
+                                audioCodecPreference = AudioCodecPreference.AAC,
+                            ),
+                            audioQuality = AudioQuality.HIGH,
+                        )
+                    assertEquals(expectedItag, assertNotNull(stream).itag)
+                    assertEquals(expectedParserCalls, parser.calls)
+                    assertEquals(expectedCipherCalls, cipher.calls)
+                } finally {
+                    client.close()
+                }
+            }
+
+            verify(256, 141, 1, listOf(listOf(141)))
+            verify(128, 251, 0, emptyList())
+        }
+
+    @Test
+    fun authenticatedHighQualityUsesLoginConfigWithoutPremiumHint() =
+        runBlocking {
+            val configModes = mutableListOf<Boolean>()
+            val client =
+                HttpClient(
+                    MockEngine { request ->
+                        val response =
+                            if (request.headers["Cookie"]?.contains("synthetic-session") == true) {
+                                HIGH_QUALITY_CIPHER_RESPONSE
+                            } else {
+                                DIRECT_RESPONSE
+                            }
+                        respond(response, HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+                    },
+                ) {
+                    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+                }
+            val innerTube =
+                InnerTube(client, retryDelay = {}).also {
+                    it.cookie = "SAPISID=synthetic-session"
+                    it.visitorData = "synthetic-visitor"
+                }
+            val parser =
+                object : YtConfigParser {
+                    override suspend fun fetchConfig(
+                        videoId: String,
+                        useLoginCookies: Boolean,
+                    ): PlayerConfig {
+                        configModes += useLoginCookies
+                        return PlayerConfig("https://www.youtube.com/s/player/test/base.js", 123, null, null)
+                    }
+                }
+            val tokens =
+                object : TokenProvider {
+                    override val capabilities =
+                        TokenProviderCapabilities(setOf(PoTokenProviderKind.WEB_BOTGUARD), usesWebView = true)
+
+                    override suspend fun getPoToken(
+                        videoId: String,
+                        visitorData: String,
+                        cookie: String?,
+                    ) = PoTokenResult("player-token", "stream-token", visitorData)
+                }
+            try {
+                val extractor =
+                    InnerTubeExtractor(
+                        configParser = parser,
+                        clientDirector = PlayerClientDirector(innerTube, ContentAwareFallbackStrategy(), tokens),
+                        cipherService = RecordingCipherService(),
+                        innerTube = innerTube,
+                        tokenProvider = tokens,
+                    )
+                val stream =
+                    extractor.extract(
+                        "video",
+                        ContentHints(
+                            maxAudioKbps = 256,
+                            audioCodecPreference = AudioCodecPreference.AUTO,
+                        ).withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+                        audioQuality = AudioQuality.HIGH,
+                    )
+                assertEquals(141, assertNotNull(stream).itag)
+                assertEquals(YouTubeClient.WEB_REMIX.clientName, stream.clientName)
+                assertEquals(listOf(true), configModes)
+            } finally {
+                client.close()
+            }
+        }
+
+    @Test
     fun highQualityDoesNotFastPathPastHigherCipherFormat() =
         runBlocking {
             var playerRequests = 0
@@ -2162,6 +2312,27 @@ class InnerTubeExtractorTest {
                 extractor.extract(
                     "video",
                     ContentHints(isExplicit = true, isLive = true).withStreamCapabilities(allowHls = false),
+                )
+            }
+            client.close()
+        }
+    }
+
+    @Test
+    fun finiteAudioBudgetRejectsUnratedHls() {
+        runBlocking {
+            val response =
+                "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"hlsManifestUrl\":\"https://www.youtube.com/api/manifest/hls.m3u8\"}}"
+            val client = jsonClient(response)
+            assertFailsWith<StreamResolveException> {
+                extractor(client).extract(
+                    "video",
+                    ContentHints(
+                        isExplicit = true,
+                        isLive = true,
+                        maxAudioKbps = 128,
+                        audioCodecPreference = AudioCodecPreference.AUTO,
+                    ),
                 )
             }
             client.close()

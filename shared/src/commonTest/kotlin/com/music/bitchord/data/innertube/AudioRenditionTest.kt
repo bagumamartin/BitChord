@@ -15,7 +15,7 @@ class AudioRenditionTest {
         ]}}
     """).jsonObject
 
-    @Test fun opusIsPlayableAndRankedByCodecTier() {
+    @Test fun autoRanksHighestBitrateWithinBudget() {
         assertEquals(listOf("https://example.com/opus", "https://example.com/aac"), StreamResolver.rankForPlayback(response, 192, false).map { it.url })
     }
     @Test fun dataCeilingAppliesEvenWhenCipherSolverIsBroken() {

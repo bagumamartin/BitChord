@@ -4,6 +4,7 @@ import com.metrolist.innertubex.extraction.StreamResolveException
 import com.music.bitchord.data.http.ProbeResult
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.http.RawHttpBytes
+import com.music.bitchord.data.settings.YtmCodecPreference
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -29,18 +30,24 @@ object StreamResolver {
     private data class Flight(val job: Deferred<ResolvedStream>, val waiters: Int)
     private val inFlight = CowMap<String, Flight>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal var extraction: suspend (String, Int) -> ResolvedStream? = { id, ceiling -> UpstreamPlaybackExtractor.extract(id, ceiling) }
+    internal var extraction: suspend (String, Int, YtmCodecPreference) -> ResolvedStream? = { id, ceiling, codec ->
+        UpstreamPlaybackExtractor.extract(id, ceiling, codec)
+    }
     internal var rebuild: suspend (String) -> Unit = { UpstreamPlaybackExtractor.rebuildSession(it) }
-    suspend fun resolve(videoId: String, maxKbps: Int = Int.MAX_VALUE): ResolvedStream? {
+    suspend fun resolve(
+        videoId: String,
+        maxKbps: Int = Int.MAX_VALUE,
+        codecPreference: YtmCodecPreference = YtmCodecPreference.AUTO,
+    ): ResolvedStream? {
         val generation = Innertube.sessionGeneration
-        val key = "$generation|$videoId|$maxKbps"
+        val key = "$generation|$videoId|$maxKbps|$codecPreference"
         recent.snapshot()[key]?.takeIf { it.at.elapsedNow() < 20.seconds }?.let { return it.stream }
         botCheckedUntil.load()?.takeIf { it.hasNotPassedNow() }?.let { throw BotCheckException() }
         failed.snapshot()[videoId]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
         val candidate = scope.async(start = CoroutineStart.LAZY) {
             Innertube.checkSession(generation)
             val stream = try {
-                extraction(videoId, maxKbps)
+                extraction(videoId, maxKbps, codecPreference)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -233,22 +240,40 @@ object StreamResolver {
         val signatureCipher: String?,
         val mimeType: String,
         val kbps: Int,
+        val bitrateBps: Int,
     )
 
-    /** Playable renditions within the selected data budget, ranked by codec tier.
+    /** Playable renditions within the selected data budget, ranked by codec preference.
      * Broken cipher solving makes unciphered formats preferable within that
      * budget; it never authorizes silently downloading an over-budget stream.
+     *
+     * [codecPreference] reshapes the ranking without ever widening the budget:
+     * [YtmCodecPreference.OPUS] and [YtmCodecPreference.AAC] put their codec
+     * family first and let bitrate order the rest; [YtmCodecPreference.AUTO]
+     * takes the highest bitrate and prefers Opus only when bitrates tie.
      */
-    internal fun rankForPlayback(response: JsonObject, maxKbps: Int, signatureBroken: Boolean = SignatureSolver.isBroken): List<AudioFormat> {
+    internal fun rankForPlayback(
+        response: JsonObject,
+        maxKbps: Int,
+        signatureBroken: Boolean = SignatureSolver.isBroken,
+        codecPreference: YtmCodecPreference = YtmCodecPreference.AUTO,
+    ): List<AudioFormat> {
         val within = audioFormats(response).filter {
-            (it.kbps > 0 && it.kbps <= maxKbps) || (it.kbps == 0 && maxKbps == Int.MAX_VALUE)
+            (it.bitrateBps > 0 && it.bitrateBps.toLong() <= maxKbps.toLong() * 1_000L) ||
+                (it.bitrateBps == 0 && maxKbps == Int.MAX_VALUE)
         }
         val uncipheredFirst = compareByDescending<AudioFormat> { it.url != null }
-        val fidelity = compareByDescending<AudioFormat> {
-            if (it.mimeType.contains("opus", ignoreCase = true) && it.kbps >= 128) 2
-            else if (it.kbps >= 192) 2 else if (it.kbps >= 96) 1 else 0
-        }.thenByDescending { it.mimeType.contains("opus", ignoreCase = true) }
-            .thenByDescending { it.kbps }.then(uncipheredFirst)
+        val fidelity = when (codecPreference) {
+            YtmCodecPreference.AUTO -> compareByDescending<AudioFormat> { it.bitrateBps }
+                .thenByDescending { it.mimeType.contains("opus", ignoreCase = true) }
+                .then(uncipheredFirst)
+            YtmCodecPreference.OPUS -> compareByDescending<AudioFormat> {
+                it.mimeType.contains("opus", ignoreCase = true)
+            }.thenByDescending { it.bitrateBps }.then(uncipheredFirst)
+            YtmCodecPreference.AAC -> compareByDescending<AudioFormat> {
+                it.mimeType.contains("mp4a", ignoreCase = true)
+            }.thenByDescending { it.bitrateBps }.then(uncipheredFirst)
+        }
         return within.sortedWith(if (signatureBroken) uncipheredFirst.then(fidelity) else fidelity)
     }
 
@@ -287,8 +312,8 @@ object StreamResolver {
         val cipher = (get("signatureCipher") as? JsonPrimitive)?.contentOrNull
             ?: (get("cipher") as? JsonPrimitive)?.contentOrNull
         if (url == null && cipher == null) return null
-        val bps = (get("bitrate") as? JsonPrimitive)?.intOrNull ?: 0
-        return AudioFormat(url, cipher, mime, (bps / 1000).coerceAtLeast(0))
+        val bps = ((get("bitrate") as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
+        return AudioFormat(url, cipher, mime, bps / 1000, bps)
     }
 
 }

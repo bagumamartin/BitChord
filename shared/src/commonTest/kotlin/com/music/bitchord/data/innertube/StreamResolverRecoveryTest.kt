@@ -54,7 +54,7 @@ class StreamResolverRecoveryTest {
         fixture {
             Innertube.cookie = "SAPISID=synthetic"
             var attempts = 0; var rebuilds = 0
-            StreamResolver.extraction = { _, _ -> attempts++; throw IllegalStateException("refused") }
+            StreamResolver.extraction = { _, _, _ -> attempts++; throw IllegalStateException("refused") }
             StreamResolver.rebuild = { rebuilds++ }
             repeat(3) { assertFailsWith<IllegalStateException> { StreamResolver.resolve("track") } }
             assertEquals(1, attempts)
@@ -74,7 +74,7 @@ class StreamResolverRecoveryTest {
     @Test fun resolutionReturnsUrlWithoutASeparateMediaProbe() = runTest {
         fixture {
             var attempts = 0
-            StreamResolver.extraction = { _, _ -> attempts++; stream("direct") }
+            StreamResolver.extraction = { _, _, _ -> attempts++; stream("direct") }
             val first = StreamResolver.resolve("track")!!
             val cached = StreamResolver.resolve("track")!!
             assertEquals("https://media.invalid/direct", first.url)
@@ -85,7 +85,7 @@ class StreamResolverRecoveryTest {
     @Test fun distinctTracksResolveIndependently() = runTest {
         fixture {
             var attempts = 0
-            StreamResolver.extraction = { id, _ -> attempts++; stream(id) }
+            StreamResolver.extraction = { id, _, _ -> attempts++; stream(id) }
             assertNotNull(StreamResolver.resolve("bad"))
             assertEquals(1, attempts)
             assertNotNull(StreamResolver.resolve("good"))
@@ -96,7 +96,7 @@ class StreamResolverRecoveryTest {
         fixture {
             var requests = 0
             val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-            StreamResolver.extraction = { id, _ -> requests++; entered.complete(Unit); release.await(); stream(id) }
+            StreamResolver.extraction = { id, _, _ -> requests++; entered.complete(Unit); release.await(); stream(id) }
             val first = async { StreamResolver.resolve("shared") }
             entered.await()
             val second = async { StreamResolver.resolve("shared") }
@@ -107,7 +107,7 @@ class StreamResolverRecoveryTest {
     @Test fun cancellingOneListenerDoesNotCancelAnother() = runTest {
         fixture {
             val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-            StreamResolver.extraction = { id, _ -> entered.complete(Unit); release.await(); stream(id) }
+            StreamResolver.extraction = { id, _, _ -> entered.complete(Unit); release.await(); stream(id) }
             val first = async { StreamResolver.resolve("shared") }; entered.await()
             val second = async { StreamResolver.resolve("shared") }; yield()
             first.cancelAndJoin(); release.complete(Unit)
@@ -117,7 +117,7 @@ class StreamResolverRecoveryTest {
     @Test fun abandonedSelectionCancelsItsExtraction() = runTest {
         fixture {
             val entered = CompletableDeferred<Unit>(); val cancelled = CompletableDeferred<Unit>()
-            StreamResolver.extraction = { _, _ ->
+            StreamResolver.extraction = { _, _, _ ->
                 try { entered.complete(Unit); awaitCancellation() }
                 finally { cancelled.complete(Unit) }
             }
@@ -127,18 +127,18 @@ class StreamResolverRecoveryTest {
     }
     @Test fun accountSwitchRejectsObsoleteResponseAndDoesNotRetainIt() = runTest {
         fixture {
-            StreamResolver.extraction = { id, _ ->
+            StreamResolver.extraction = { id, _, _ ->
                 Innertube.cookie = "SAPISID=synthetic-new-account"; stream(id)
             }
             assertFailsWith<CancellationException> { StreamResolver.resolve("switch") }
-            StreamResolver.extraction = { id, _ -> stream("new-$id") }
+            StreamResolver.extraction = { id, _, _ -> stream("new-$id") }
             assertTrue(StreamResolver.resolve("switch")!!.url.endsWith("new-switch"))
         }
     }
     @Test fun tailRefusalInvalidatesOnlyIssuedTrackUrl() = runTest {
         fixture {
             var reads = 0
-            StreamResolver.extraction = { id, _ -> stream("$id-${++reads}") }
+            StreamResolver.extraction = { id, _, _ -> stream("$id-${++reads}") }
             val original = StreamResolver.resolve("track")!!
             val other = StreamResolver.resolve("other")!!
             StreamResolver.onPlaybackRefused(original.url, 403)
@@ -150,7 +150,7 @@ class StreamResolverRecoveryTest {
     @Test fun bitrateRequestsAreNotCoalescedAcrossDifferentCeilings() = runTest {
         fixture {
             val ceilings = mutableListOf<Int>()
-            StreamResolver.extraction = { id, ceiling -> ceilings += ceiling; stream("$id-$ceiling") }
+            StreamResolver.extraction = { id, ceiling, _ -> ceilings += ceiling; stream("$id-$ceiling") }
             assertNotEquals(StreamResolver.resolve("quality", 64), StreamResolver.resolve("quality", Int.MAX_VALUE))
             assertEquals(listOf(64, Int.MAX_VALUE), ceilings)
         }
@@ -171,14 +171,14 @@ class StreamResolverRecoveryTest {
     @Test fun signedInFailureWithoutLoginRequiredIsNotABotCheck() = runTest {
         fixture {
             Innertube.cookie = "SAPISID=synthetic"
-            StreamResolver.extraction = { _, _ ->
+            StreamResolver.extraction = { _, _, _ ->
                 throw refused("selection:po_token", "playability:UNPLAYABLE", "request:IOException")
             }
             val error = assertFails { StreamResolver.resolve("signed-in-miss") }
             assertIs<com.metrolist.innertubex.extraction.StreamResolveException>(error)
             // And nothing is held back afterwards: the next track is asked for.
             var asked = false
-            StreamResolver.extraction = { id, _ -> asked = true; stream(id) }
+            StreamResolver.extraction = { id, _, _ -> asked = true; stream(id) }
             assertNotNull(StreamResolver.resolve("next"))
             assertTrue(asked)
         }
@@ -187,7 +187,7 @@ class StreamResolverRecoveryTest {
     @Test fun signedInBotCheckSaysSoWithoutAskingToSignIn() = runTest {
         fixture {
             Innertube.cookie = "SAPISID=synthetic"
-            StreamResolver.extraction = { _, _ ->
+            StreamResolver.extraction = { _, _, _ ->
                 throw refused("playability:LOGIN_REQUIRED", "playability:LOGIN_REQUIRED")
             }
             val error = assertFailsWith<StreamResolver.BotCheckException> { StreamResolver.resolve("challenged") }
