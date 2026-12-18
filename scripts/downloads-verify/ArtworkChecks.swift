@@ -96,7 +96,7 @@ enum ArtworkChecks {
         entry.artworkData = image
         await cache.remember(entry, allowNetwork: false)
         let source = root.appendingPathComponent("artwork-source.wav"); try Data("audio fixture".utf8).write(to: source)
-        await cache.store(entry.id, path: source.path, codec: "PCM", youtubeVideoId: entry.id)
+        await cache.store(entry.id, path: source.path, codec: "PCM", youtubeVideoId: entry.id, generation: await cache.generationToken())
         let cachedPath = await cache.path(for: entry.id, allowGrowing: false)
         for _ in 0..<100 {
             if let path = cachedPath, await coldStore.data(audioPath: path) != nil { break }

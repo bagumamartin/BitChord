@@ -894,6 +894,13 @@ struct SongRow: View {
     private var titleLines: Int? { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
     private var active: Bool { isCurrent || controller.current?.id == entry.id }
+    #if os(iOS)
+    private var isStarred: Bool {
+        let _ = LikeStore.shared.epoch
+        guard let videoId = entry.videoId else { return false }
+        return LibraryActions.cachedLike(videoId) == "LIKE"
+    }
+    #endif
     /// Whether this is the window's selected row.
     private var isSelected: Bool {
         #if os(macOS)
@@ -945,14 +952,20 @@ struct SongRow: View {
         .songContextMenu(entry, playlistBrowseId: playlistBrowseId, playlistOwned: playlistOwned)
         #if os(iOS)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            let playNext = PlatformSettings.shared.getBoolean(key: "swipe_to_play_next", default: false)
-            if playNext {
-                Button { (self.playNext ?? { controller.playNext(entry) })() } label: {
+            let preferPlayNext = PlatformSettings.shared.getBoolean(key: "swipe_to_play_next", default: false)
+            if preferPlayNext {
+                Button {
+                    (self.playNext ?? { controller.playNext(entry) })()
+                    toast.queueNotice("Playing next: \(entry.title)")
+                } label: {
                     Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
                 }
                 .tint(.orange)
             } else {
-                Button { (self.addToQueue ?? { controller.addToQueue(entry) })() } label: {
+                Button {
+                    (self.addToQueue ?? { controller.addToQueue(entry) })()
+                    toast.queueNotice("Added to queue: \(entry.title)")
+                } label: {
                     Label("Queue", systemImage: "text.badge.plus")
                 }
                 .tint(.blue)
@@ -1033,6 +1046,41 @@ struct SongRow: View {
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+            #if os(iOS)
+            if isStarred {
+                Image(systemName: "star.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            #endif
+            #if os(macOS)
+            if hovering {
+                HStack(spacing: 4) {
+                    Button {
+                        (playNext ?? { controller.playNext(entry) })()
+                        toast.queueNotice("Playing next: \(entry.title)")
+                    } label: {
+                        Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                            .frame(width: 24, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Play Next")
+                    .accessibilityLabel("Play Next")
+                    Button {
+                        (addToQueue ?? { controller.addToQueue(entry) })()
+                        toast.queueNotice("Added to queue: \(entry.title)")
+                    } label: {
+                        Image(systemName: "text.badge.plus")
+                            .frame(width: 24, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add to Queue")
+                    .accessibilityLabel("Add to Queue")
+                }
+                .foregroundStyle(.secondary)
+            }
+            #endif
             Image(.bchChevronRight)
                 .resizable()
                 .scaledToFit()
@@ -1062,6 +1110,9 @@ struct SongRow: View {
         var parts = [entry.title]
         if !entry.artist.isEmpty { parts.append(entry.artist) }
         if let duration = entry.durationText, !duration.isEmpty { parts.append(duration) }
+        #if os(iOS)
+        if isStarred { parts.append("Starred") }
+        #endif
         if buffering { parts.append("Buffering") }
         if let activity = DownloadStore.shared.activity(for: entry) { parts.append(activity.label) }
         return parts.joined(separator: ", ")
@@ -1162,7 +1213,7 @@ struct ThinSlider: View {
         .frame(height: 34)
         .accessibilityElement()
         .accessibilityLabel(label)
-        .accessibilityValue(NowPlayingView.timestamp(current))
+        .accessibilityValue("\(NowPlayingView.timestamp(current)) of \(NowPlayingView.timestamp(maximum))")
         // One second per increment, five seconds per decrement, matching what
         // Music does and what a seek bar is expected to feel like when driven from
         // a screen reader rather than a drag.

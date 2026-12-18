@@ -126,6 +126,12 @@ extension NowPlayingView {
             // Keep the established edge-to-edge phone artwork. The iPad page
             // respects its system top inset so the player has room for chrome.
             .ignoresSafeArea(.container, edges: isIPad ? [] : .top)
+            // While the queue pane is up the keyboard overlays the player
+            // instead of pushing it: the pinned deck keeps its original screen
+            // position and the keyboard slides over the queue's foot. Scoped
+            // to the queue pane — the only place in the player a field raises
+            // the keyboard; every other surface keeps the system's avoidance.
+            .ignoresSafeArea(.keyboard, edges: pane == .queue ? .all : [])
         }
     }
     #endif

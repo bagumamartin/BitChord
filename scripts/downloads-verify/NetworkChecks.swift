@@ -113,7 +113,7 @@ enum NetworkChecks {
         let oldIdentity = (parts.first == "HIGH" ? "LOSSLESS" : "HIGH") + "|HIGH|"
             + (parts.count > 2 ? parts[2] : "false")
             + (parts.count > 3 ? "|" + parts[3] : "")
-        await cache.store("cached", path: path, codec: "PCM", kbps: 1411, quality: oldIdentity, youtubeVideoId: "cached")
+        await cache.store("cached", path: path, codec: "PCM", kbps: 1411, quality: oldIdentity, youtubeVideoId: "cached", generation: await cache.generationToken())
         let strict = await cache.path(for: "cached", allowGrowing: false)
         let fallback = await cache.path(for: "cached", allowGrowing: false, allowQualityFallback: true)
         check(strict == nil && fallback != nil, "cache playback survives changed network quality settings")
@@ -129,7 +129,7 @@ enum NetworkChecks {
         let staleCodecIdentity = (codecParts.count > 0 ? codecParts[0] : "LOSSLESS") + "|"
             + (codecParts.count > 1 ? codecParts[1] : "LOSSLESS") + "|"
             + (codecParts.count > 2 ? codecParts[2] : "false") + "|" + otherCodec
-        await cache.store("codec-stale", path: path, codec: "PCM", kbps: 1411, quality: staleCodecIdentity, youtubeVideoId: "codec-stale")
+        await cache.store("codec-stale", path: path, codec: "PCM", kbps: 1411, quality: staleCodecIdentity, youtubeVideoId: "codec-stale", generation: await cache.generationToken())
         let staleStrict = await cache.path(for: "codec-stale", allowGrowing: false)
         let staleFallback = await cache.path(for: "codec-stale", allowGrowing: false, allowQualityFallback: true)
         check(staleStrict == nil && staleFallback == nil, "a codec preference change invalidates stale cached streams")
@@ -139,13 +139,13 @@ enum NetworkChecks {
         let invalid = await cache.path(for: "cached", allowGrowing: false, allowQualityFallback: true)
         check(invalid == nil, "changed cached bytes fail integrity validation")
         try Data().write(to: URL(fileURLWithPath: path + ".failed"))
-        await cache.store("failed", path: path, codec: "PCM")
+        await cache.store("failed", path: path, codec: "PCM", generation: await cache.generationToken())
         let failedCache = await cache.path(for: "failed", allowGrowing: false, allowQualityFallback: true)
         check(failedCache == nil, "failed streams cannot become completed cache entries")
         try FileManager.default.removeItem(atPath: path + ".failed")
         await cache.trim(limitBytes: 0)
         check(!FileManager.default.fileExists(atPath: cachedURL.path) && !FileManager.default.fileExists(atPath: cachedURL.path + ".json"), "cache eviction removes audio and its manifest together")
-        await cache.store("logical-track#prepared-fixture", path: path, codec: "PCM")
+        await cache.store("logical-track#prepared-fixture", path: path, codec: "PCM", generation: await cache.generationToken())
         let unverifiedAlias = await cache.path(for: "logical-track", allowQualityFallback: true)
         check(unverifiedAlias == nil, "an unverified alternative cannot poison the song's playback cache")
         await cache.markRecordingVerified(mediaID: "logical-track", cacheKey: "logical-track#prepared-fixture", sourcePath: path)
@@ -157,7 +157,7 @@ enum NetworkChecks {
         check(coldAlias != nil, "preferred-source cache survives process restart")
         let changedSource = root.appendingPathComponent("changed-source.wav")
         try corrupt.write(to: changedSource)
-        await coldCache.store("logical-track#prepared-fixture", path: changedSource.path, codec: "PCM")
+        await coldCache.store("logical-track#prepared-fixture", path: changedSource.path, codec: "PCM", generation: await coldCache.generationToken())
         let replacedAlias = await coldCache.path(for: "logical-track", allowQualityFallback: true)
         check(replacedAlias == nil, "overwriting a verified cache key cannot inherit trust for different audio bytes")
         await coldCache.remove("logical-track")

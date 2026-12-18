@@ -165,6 +165,20 @@ extension SettingsView {
                 isOn: $preferMusicOnly
             )
         }
+        rows.row("Offline Playback", "offline", "saved audio", "downloaded", "device only", "airplane mode") {
+            SettingsToggleLine(
+                glyph: .storage,
+                title: "Offline Playback",
+                subtitle: "Play saved audio only. Uses downloaded tracks and eligible cached audio; turns off streaming and quality upgrades.",
+                isOn: Binding(
+                    get: { OfflinePlaybackPolicy.isEnabled },
+                    set: { enabled in
+                        OfflinePlaybackPolicy.setEnabled(enabled)
+                        if enabled { controller.offlinePlaybackEnabled() }
+                    }
+                )
+            )
+        }
     }
 
     private var automixSubtitle: String {
