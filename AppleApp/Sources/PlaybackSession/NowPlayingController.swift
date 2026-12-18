@@ -15,6 +15,20 @@ import Synchronization
 #endif
 #endif
 
+/// Publish policy for the explicit-content flag (#26/#27). A track change
+/// always replaces the stored value — nil included, so a track whose catalogue
+/// row makes no claim never inherits the previous track's flag. A same-track
+/// update replaces it only when the caller passes a value, so re-publishes
+/// that omit the flag (position/rate refreshes, the auxiliary re-publish)
+/// keep it. Kept at file scope so the standalone checks can compile this
+/// policy without the MediaPlayer/NowPlaying dependencies of the controller.
+enum NowPlayingExplicitPolicy {
+    static func resolved(stored: Bool?, incoming: Bool?, trackChanged: Bool) -> Bool? {
+        if trackChanged || incoming != nil { return incoming }
+        return stored
+    }
+}
+
 /// Lock-screen / media-key / Bluetooth controls (spec §3.2 NowPlayingController).
 /// iOS 27 uses NowPlaying; older iOS and macOS use MediaPlayer.
 @MainActor
@@ -25,6 +39,25 @@ final class NowPlayingController {
     private var artworkURL: String?
     private var lastRequestedURL: String?
     private var handlers: [Any] = []
+    /// Explicit-content flag from the catalogue, published to system surfaces.
+    private var isExplicit: Bool?
+    /// Spotify Canvas URLs for animated lock-screen artwork on iOS 27+.
+    private var canvasURL: URL?
+    private var canvasFallbackURL: URL?
+    /// Last metadata published, so auxiliary updates (explicit flag, canvas
+    /// arriving after the initial publish) can re-publish a consistent snapshot.
+    private var lastTitle: String = ""
+    private var lastArtist: String = ""
+    private var lastDuration: Double = 0
+    private var lastArtworkData: Data?
+    private var lastThumbnailUrl: String?
+    private var lastIsPlaying: Bool = false
+    private var lastPosition: Double?
+    /// Whether `update`/`prepareForPlayback` has published metadata for the
+    /// current `metadataKey`. Auxiliary updates arriving before the first
+    /// publish (fetchCanvas runs before nowPlaying.update in loadDidSucceed)
+    /// must store their values without re-publishing stale metadata.
+    private var hasPublishedMetadata = false
 #if os(iOS)
     private var modern: AnyObject?
 #endif
@@ -112,36 +145,61 @@ final class NowPlayingController {
     /// engine load have succeeded, before engine.play().
     func prepareForPlayback(id: String, title: String, artist: String, duration: Double,
                             artworkData: Data?, thumbnailUrl: String?, position: Double,
-                            canNext: Bool, canPrevious: Bool, canSeek: Bool) {
+                            canNext: Bool, canPrevious: Bool, canSeek: Bool,
+                            isExplicit: Bool? = nil) {
+        // A preparation for a different track must not carry the previous
+        // track's canvas into the new publish; the new track's lookup arrives
+        // later through updateAuxiliaryMetadata.
+        if metadataKey != id {
+            canvasURL = nil
+            canvasFallbackURL = nil
+        }
+        self.isExplicit = isExplicit
+        rememberMetadata(id: id, title: title, artist: artist, duration: duration,
+                         artworkData: artworkData, thumbnailUrl: thumbnailUrl,
+                         isPlaying: false, position: position)
 #if os(iOS)
         if #available(iOS 27, *), let model = modern as? ModernNowPlaying {
             model.prepare(id: id, title: title, artist: artist, duration: duration,
                           artworkData: artworkData, thumbnailUrl: thumbnailUrl, position: position,
-                          canNext: canNext, canPrevious: canPrevious, canSeek: canSeek)
+                          canNext: canNext, canPrevious: canPrevious, canSeek: canSeek,
+                          isExplicit: isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL)
         }
 #endif
     }
 
     func update(id: String, title: String, artist: String, duration: Double,
                 artworkData: Data?, thumbnailUrl: String?, isPlaying: Bool,
-                position: Double? = nil) {
+                position: Double? = nil, isExplicit: Bool? = nil) {
+        // Captured before rememberMetadata moves metadataKey to `id`. A new
+        // track must not inherit the previous one's explicit flag, static
+        // artwork or canvas — nil clears on track change. Same-track updates
+        // that omit the flag keep the stored value.
+        let trackChanged = metadataKey != id
+        self.isExplicit = NowPlayingExplicitPolicy.resolved(
+            stored: self.isExplicit, incoming: isExplicit, trackChanged: trackChanged
+        )
+        if trackChanged {
+            artwork = nil
+            artworkURL = nil
+            lastRequestedURL = nil
+            canvasURL = nil
+            canvasFallbackURL = nil
+        }
+        rememberMetadata(id: id, title: title, artist: artist, duration: duration,
+                         artworkData: artworkData, thumbnailUrl: thumbnailUrl,
+                         isPlaying: isPlaying, position: position)
         // iOS 27 publishes exclusively through the MediaSession (see init:
         // mixing in MPNowPlayingInfoCenter yields undefined behavior).
 #if os(iOS)
         if #available(iOS 27, *), let model = modern as? ModernNowPlaying {
             model.update(id: id, title: title, artist: artist, duration: duration,
                          artworkData: artworkData, thumbnailUrl: thumbnailUrl,
-                         isPlaying: isPlaying, position: position)
+                         isPlaying: isPlaying, position: position,
+                         isExplicit: self.isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL)
             return
         }
 #endif
-        let key = id
-        if metadataKey != key {
-            metadataKey = key
-            artwork = nil
-            artworkURL = nil
-            lastRequestedURL = nil
-        }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: artist,
@@ -149,6 +207,7 @@ final class NowPlayingController {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(PlatformSettings.shared.getFloat(key: "playback_speed", default: 1)) : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        if let explicit = self.isExplicit { info[MPMediaItemPropertyIsExplicit] = NSNumber(value: explicit) }
         if let position {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         } else if let old = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] {
@@ -173,6 +232,42 @@ final class NowPlayingController {
                 duration: duration, isPlaying: isPlaying
             )
         }
+    }
+
+    /// Push explicit-content and canvas metadata that arrives after the initial
+    /// `update` — the canvas lookup is asynchronous, and the explicit flag is
+    /// known from the queue entry. Re-publishes a consistent snapshot using the
+    /// last metadata given to `update`/`prepareForPlayback`. When no metadata
+    /// has been published yet for the current track, values are stored and the
+    /// next `update` picks them up.
+    func updateAuxiliaryMetadata(isExplicit: Bool?, canvasURL: URL?, canvasFallbackURL: URL?) {
+        let explicitChanged = isExplicit != nil && isExplicit != self.isExplicit
+        let canvasChanged = canvasURL != self.canvasURL || canvasFallbackURL != self.canvasFallbackURL
+        if isExplicit != nil { self.isExplicit = isExplicit }
+        self.canvasURL = canvasURL
+        self.canvasFallbackURL = canvasFallbackURL
+        guard hasPublishedMetadata, explicitChanged || canvasChanged,
+              let key = metadataKey else { return }
+        // Re-publish through the same path `update` uses, so both the MP and
+        // iOS 27 surfaces see a single consistent snapshot.
+        update(id: key, title: lastTitle, artist: lastArtist, duration: lastDuration,
+               artworkData: lastArtworkData, thumbnailUrl: lastThumbnailUrl,
+               isPlaying: lastIsPlaying, position: lastPosition)
+    }
+
+    private func rememberMetadata(id: String, title: String, artist: String, duration: Double,
+                                  artworkData: Data?, thumbnailUrl: String?,
+                                  isPlaying: Bool, position: Double?) {
+        if metadataKey != id { hasPublishedMetadata = false }
+        metadataKey = id
+        lastTitle = title
+        lastArtist = artist
+        lastDuration = duration
+        lastArtworkData = artworkData
+        lastThumbnailUrl = thumbnailUrl
+        lastIsPlaying = isPlaying
+        lastPosition = position
+        hasPublishedMetadata = true
     }
 
     func updateCommands(canNext: Bool, canPrevious: Bool, canSeek: Bool) {
@@ -255,10 +350,20 @@ final class NowPlayingController {
             // A suspended framework call can retain the old representation.
             // It must never observe metadata or deliver commands for new play.
             resetModernModel()
+            isExplicit = nil
+            canvasURL = nil
+            canvasFallbackURL = nil
+            metadataKey = nil
+            hasPublishedMetadata = false
             return
         }
 #endif
         lastRequestedURL = nil
+        isExplicit = nil
+        canvasURL = nil
+        canvasFallbackURL = nil
+        metadataKey = nil
+        hasPublishedMetadata = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
 #if os(macOS)
         MPNowPlayingInfoCenter.default().playbackState = .stopped
@@ -306,6 +411,9 @@ final class NowPlayingController {
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = item
                 info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+                if let isExplicit = self.isExplicit {
+                    info[MPMediaItemPropertyIsExplicit] = NSNumber(value: isExplicit)
+                }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             }
         }
@@ -334,6 +442,9 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
     var preparing: Bool { playback.preparing }
     var artworkData: Data?
     var artworkURL: String?
+    var isExplicit: Bool?
+    var canvasURL: URL?
+    var canvasFallbackURL: URL?
     var canNext = false
     var canPrevious = false
     var canSeek = false
@@ -370,12 +481,55 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
                 return try ArtworkRepresentation(data: data)
             }
             : nil
-        return MusicContent(
-            id: contentID, songTitle: title, artistName: artist,
-            albumName: "", type: .audio,
-            duration: duration > 0 ? .finite(duration) : nil,
-            artwork: artwork
-        )
+        // Animated lock-screen artwork from the Spotify Canvas lookup. The
+        // system pulls a poster frame via `preview` and the looping video via
+        // `video`; both resolve through the same cache the in-app CanvasPlayer
+        // uses, so a clip already on disk plays instantly. The preview falls
+        // back to the static cover until the video renders its first frame.
+        let animatedArtwork: AnimatedArtwork? = {
+            guard let canvasURL else { return nil }
+            let fallback = canvasFallbackURL
+            return AnimatedArtwork(
+                id: "\(contentID)|canvas|\(canvasURL.absoluteString)",
+                supportedAspectRatios: [.square],
+                preview: { _, _ in
+                    if let imageData { return try ArtworkRepresentation(data: imageData) }
+                    guard let imageURL else {
+                        throw ArtworkRepresentation.ArtworkRepresentationError.noRepresentationAvailable
+                    }
+                    let sized = SharedArtwork.sized(imageURL, 544) ?? imageURL
+                    let headers = LocalArtwork.isReference(sized) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: sized)
+                    guard let data = await ArtworkRequests.shared.data(url: sized, headers: headers)
+                    else { throw ArtworkRepresentation.ArtworkRepresentationError.noRepresentationAvailable }
+                    return try ArtworkRepresentation(data: data)
+                },
+                video: { _, _ in
+                    let local = await CanvasFileCache.shared.cachedFile(for: canvasURL)
+                    if local.isFileURL { return local }
+                    if let fallback { return fallback }
+                    return canvasURL
+                }
+            )
+        }()
+        var music: MusicContent
+        // The animated initializer requires a nonoptional poster.
+        if let animatedArtwork, let artwork {
+            music = MusicContent(
+                id: contentID, songTitle: title, artistName: artist,
+                albumName: "", type: .audio,
+                duration: duration > 0 ? .finite(duration) : nil,
+                artwork: artwork, animatedArtwork: animatedArtwork
+            )
+        } else {
+            music = MusicContent(
+                id: contentID, songTitle: title, artistName: artist,
+                albumName: "", type: .audio,
+                duration: duration > 0 ? .finite(duration) : nil,
+                artwork: artwork
+            )
+        }
+        music.isExplicit = isExplicit
+        return music
     }
 
     private func publishPlayback(_ value: NowPlayingPlaybackState) {
@@ -447,10 +601,12 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
 
     func prepare(id: String, title: String, artist: String, duration: Double,
                  artworkData: Data?, thumbnailUrl: String?, position: Double,
-                 canNext: Bool, canPrevious: Bool, canSeek: Bool) {
+                 canNext: Bool, canPrevious: Bool, canSeek: Bool,
+                 isExplicit: Bool? = nil, canvasURL: URL? = nil, canvasFallbackURL: URL? = nil) {
         update(id: id, title: title, artist: artist, duration: duration,
                artworkData: artworkData, thumbnailUrl: thumbnailUrl,
-               isPlaying: false, position: position)
+               isPlaying: false, position: position,
+               isExplicit: isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL)
         self.canNext = canNext
         self.canPrevious = canPrevious
         self.canSeek = canSeek
@@ -468,7 +624,8 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
 
     func update(id: String, title: String, artist: String, duration: Double,
                 artworkData: Data?, thumbnailUrl: String?, isPlaying: Bool,
-                position: Double?) {
+                position: Double?, isExplicit: Bool? = nil,
+                canvasURL: URL? = nil, canvasFallbackURL: URL? = nil) {
         let elapsed = position ?? (contentID == id ? nil : 0)
         contentID = id
         self.title = title
@@ -476,6 +633,13 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
         self.duration = duration
         self.artworkData = artworkData
         self.artworkURL = thumbnailUrl
+        // The controller passes its already-resolved values on every call
+        // (nil included, after its track-change clearing), so mirror them
+        // unconditionally — a conditional assign here kept the previous
+        // track's flag and canvas alive in the session.
+        self.isExplicit = isExplicit
+        self.canvasURL = canvasURL
+        self.canvasFallbackURL = canvasFallbackURL
         let speed = Double(PlatformSettings.shared.getFloat(key: "playback_speed", default: 1))
         updateRate(isPlaying ? speed : 0, position: elapsed)
     }
@@ -506,6 +670,9 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
         playbackSnapshot = nil
         title = ""
         contentID = nil
+        isExplicit = nil
+        canvasURL = nil
+        canvasFallbackURL = nil
     }
 
 #if DEBUG
@@ -637,6 +804,7 @@ final class WidgetStatePublisher {
         let title = entry.title
         let artist = entry.artist
         let artwork = entry.artworkData
+        let isExplicit = entry.isExplicit ?? false
         let artworkURL = Self.artworkFileURL()
         DispatchQueue.global(qos: .utility).async {
             guard let defaults = UserDefaults(suiteName: group) else { return }
@@ -645,6 +813,7 @@ final class WidgetStatePublisher {
             defaults.set(isPlaying, forKey: "widget.playing")
             defaults.set(canNext, forKey: "widget.canNext")
             defaults.set(canPrevious, forKey: "widget.canPrevious")
+            defaults.set(isExplicit, forKey: "widget.explicit")
             if let artwork {
                 if let url = artworkURL {
                     try? artwork.write(to: url, options: .atomic)

@@ -137,7 +137,7 @@ private struct MarqueeSchedule: TimelineSchedule {
     }
 }
 
-/// The explicit mark before a title, in the artist line's colour.
+/// The explicit mark after a title, in the artist line's colour.
 struct ExplicitMark: View {
     var color: Color
 

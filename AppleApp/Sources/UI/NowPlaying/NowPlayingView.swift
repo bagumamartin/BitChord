@@ -48,6 +48,10 @@ struct NowPlayingView: View {
     /// artwork, credits and controls; the lyrics pane is untouched.
     @AppStorage("player_lyric_line") var showsLyricLine = true
     @AppStorage("hide_status_bar_in_player") private var hideStatusBarInPlayer = false
+    /// Blur radius for the fullscreen Canvas backdrop behind the lyrics pane.
+    @AppStorage("canvas_backdrop_blur") var canvasBackdropBlur: Double = 30
+    /// Whether the animated Canvas backdrop is shown behind the lyrics pane.
+    @AppStorage("canvas_backdrop_enabled") var canvasBackdropEnabled = true
     @State var showPipeline = false
     @State var showLyricsOffset = false
     @State var showLyricsSources = false

@@ -27,6 +27,8 @@ extension PlaybackController {
         if canvasIdentity != identity {
             canvasURL = nil
             canvasFallbackURL = nil
+            canvasSquareURL = nil
+            canvasBackdropURL = nil
             canvasSource = nil
             canvasIdentity = identity
         }
@@ -39,6 +41,8 @@ extension PlaybackController {
               !(entry.isLocal && entry.id == entry.source) else {
             canvasURL = nil
             canvasFallbackURL = nil
+            canvasSquareURL = nil
+            canvasBackdropURL = nil
             canvasSource = nil
             return
         }
@@ -46,6 +50,7 @@ extension PlaybackController {
             Task { @MainActor in
                 guard let self, self.canvasLookupGeneration == generation,
                       let active = self.current,
+                      active.id == entry.id,
                       active.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == titleKey,
                       active.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == artistKey else { return }
                 guard let json, let data = json.data(using: .utf8),
@@ -56,7 +61,16 @@ extension PlaybackController {
                 }
                 self.canvasURL = url
                 self.canvasFallbackURL = payload.fallbackUrl.flatMap(URL.init(string:))
+                self.canvasSquareURL = payload.squareUrl.flatMap(URL.init(string:)) ?? url
+                self.canvasBackdropURL = payload.backdropUrl.flatMap(URL.init(string:)) ?? url
                 self.canvasSource = payload.source
+                // Publish the resolved canvas to the lock screen so iOS 27 can
+                // show animated artwork on the expanded Now Playing surface.
+                self.nowPlaying.updateAuxiliaryMetadata(
+                    isExplicit: active.isExplicit,
+                    canvasURL: self.canvasURL,
+                    canvasFallbackURL: self.canvasFallbackURL
+                )
                 NSLog("[BitChord] animated artwork source=%@ host=%@ for '%@'",
                       payload.source, url.host ?? "unknown", entry.title)
             }
@@ -83,7 +97,14 @@ extension PlaybackController {
                         }
                         self.canvasURL = url
                         self.canvasFallbackURL = payload.fallbackUrl.flatMap(URL.init(string:))
+                        self.canvasSquareURL = payload.squareUrl.flatMap(URL.init(string:)) ?? url
+                        self.canvasBackdropURL = payload.backdropUrl.flatMap(URL.init(string:)) ?? url
                         self.canvasSource = payload.source
+                        self.nowPlaying.updateAuxiliaryMetadata(
+                            isExplicit: latest.isExplicit,
+                            canvasURL: self.canvasURL,
+                            canvasFallbackURL: self.canvasFallbackURL
+                        )
                         NSLog("[BitChord] animated artwork source=%@ host=%@ for '%@' after album metadata arrived",
                               payload.source, url.host ?? "unknown", latest.title)
                     }
@@ -96,5 +117,7 @@ extension PlaybackController {
         let url: String
         let source: String
         let fallbackUrl: String?
+        let squareUrl: String?
+        let backdropUrl: String?
     }
 }

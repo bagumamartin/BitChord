@@ -25,9 +25,6 @@ extension NowPlayingView {
         return HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    if current?.isExplicit == true {
-                        ExplicitMark(color: artistColor)
-                    }
                     Marquee(enabled: scrolls, onOverflowChange: { titleCrawls = $0 }) {
                         Text(current?.title ?? "Nothing playing")
                             .font(.system(size: 20, weight: .bold))
@@ -41,6 +38,12 @@ extension NowPlayingView {
                         appModel.openPage(browseId: albumId, title: current?.albumName ?? "Album")
                     }
                     .accessibilityAddTraits(current?.albumId != nil ? .isButton : [])
+                    // Explicit badge trails the title, matching Apple Music and
+                    // Spotify. It stays outside the Marquee so a crawling title
+                    // does not drag the badge with it.
+                    if current?.isExplicit == true {
+                        ExplicitMark(color: artistColor)
+                    }
                 }
                 ArtistCreditText(
                     credit: current?.artist ?? "",

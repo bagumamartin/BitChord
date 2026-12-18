@@ -13,20 +13,26 @@ import AppKit
 
 /// Square sleeve: still art, motion canvas cropped to fill, Apple Music pause
 /// shrink inside a fixed slot so the column does not reflow. Used when the
-/// full-bleed banner is off.
+/// full-bleed banner is off. Prefers the independent square motion cover
+/// ([squareCanvasURL]) over the fullscreen canvas ([canvasURL]).
 struct SleeveArt: View {
     var entry: QueueEntry?
     var canvasURL: URL?
+    var squareCanvasURL: URL? = nil
     var fallbackURL: URL? = nil
     var isPlaying: Bool
     var canvasActive = true
     var side: CGFloat
 
+    /// The square header shows the square motion cover when the provider
+    /// supplied one; otherwise it falls back to the fullscreen canvas.
+    private var effectiveCanvasURL: URL? { squareCanvasURL ?? canvasURL }
+
     var body: some View {
         ZStack {
             ArtworkView(entry: entry, side: side)
-            if let canvasURL {
-                CanvasPlayer(url: canvasURL, fallbackURL: fallbackURL, isPlaying: isPlaying && canvasActive)
+            if let effectiveCanvasURL {
+                CanvasPlayer(url: effectiveCanvasURL, fallbackURL: fallbackURL, isPlaying: isPlaying && canvasActive)
             }
         }
         .frame(width: side, height: side)
@@ -251,6 +257,53 @@ struct FullArtworkBlurBackdrop: View {
             )
             guard !Task.isCancelled else { return }
             image = prepared
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Fullscreen Spotify Canvas backdrop for the lyrics pane. The square animated
+/// cover stays in the lyrics header (SleeveArt); this is the separate
+/// full-bleed motion layer behind the lyric text. The blur radius is a
+/// persisted listener preference. When no canvas is available, or the network
+/// policy forbids it, the static FullArtworkBlurBackdrop takes over so the
+/// pane never loses its readability wash.
+struct CanvasBackdrop: View {
+    let entry: QueueEntry?
+    let canvasURL: URL?
+    let fallbackURL: URL?
+    let isPlaying: Bool
+    let blurRadius: Double
+    let enabled: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                if enabled, let canvasURL {
+                    CanvasPlayer(
+                        url: canvasURL,
+                        fallbackURL: fallbackURL,
+                        isPlaying: isPlaying
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                    .blur(radius: CGFloat(blurRadius))
+                    // Readability wash: the same dark gradient the static
+                    // backdrop uses, so lyric text contrast never depends on
+                    // what the canvas happens to be showing.
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.34), location: 0),
+                            .init(color: .black.opacity(0.48), location: 0.55),
+                            .init(color: .black.opacity(0.64), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else {
+                    FullArtworkBlurBackdrop(entry: entry)
+                }
+            }
         }
         .accessibilityHidden(true)
     }

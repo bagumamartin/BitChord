@@ -361,6 +361,15 @@ final class PlaybackController {
     @ObservationIgnored var lyricsAlignmentTask: Task<Void, Never>?
     var canvasURL: URL?
     var canvasFallbackURL: URL?
+    /// Independent square-format motion cover for the square sleeve/header.
+    /// Distinct from [canvasURL], which feeds the fullscreen lyrics backdrop.
+    /// Falls back to [canvasURL] when the provider has no square rendition.
+    var canvasSquareURL: URL?
+    /// Dedicated fullscreen lyrics backdrop. Always prefers Spotify's clip
+    /// when Spotify matched, independent of which provider supplied the
+    /// square cover — cross-provider pairing. Falls back to [canvasURL]
+    /// when no dedicated backdrop was resolved.
+    var canvasBackdropURL: URL?
     /// Source returned with the active canvas payload (`SPOTIFY` or another
     /// provider). Kept with the clip so a version change does not lose it.
     var canvasSource: String?

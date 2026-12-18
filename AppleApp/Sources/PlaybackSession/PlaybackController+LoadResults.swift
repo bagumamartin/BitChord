@@ -19,7 +19,8 @@ extension PlaybackController {
             duration: duration, artworkData: entry.artworkData,
             thumbnailUrl: entry.thumbnailUrl, position: position,
             canNext: playingIndex + 1 < queue.count || repeatMode == .all,
-            canPrevious: true, canSeek: duration > 0
+            canPrevious: true, canSeek: duration > 0,
+            isExplicit: entry.isExplicit
         )
     }
 
@@ -86,7 +87,8 @@ extension PlaybackController {
         nowPlaying.update(
             id: entry.id, title: entry.title, artist: entry.artist,
             duration: info.durationSeconds, artworkData: entry.artworkData,
-            thumbnailUrl: entry.thumbnailUrl, isPlaying: isPlaying, position: position
+            thumbnailUrl: entry.thumbnailUrl, isPlaying: isPlaying, position: position,
+            isExplicit: entry.isExplicit
         )
         nowPlaying.playbackDidStart()
         widgetPublisher.publish(entry: entry, isPlaying: true,
@@ -127,17 +129,17 @@ extension PlaybackController {
     private func repairMissingDuration(entry: QueueEntry, info: TrackInfoRec) {
         guard duration <= 0, let videoId = entry.videoId else { return }
         let generation = playGeneration
-        let ceiling = ResolvePrefs.current().maxKbps
+        let prefs = ResolvePrefs.current()
         durationRepairTask?.cancel()
         durationRepairTask = Task { [weak self] in
-            guard let stream = try? await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: ceiling),
+            guard let stream = try? await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps, codecPreference: prefs.ytmCodecPreference),
                   let seconds = stream.durationSeconds, seconds > 0, !Task.isCancelled,
                   let self, self.playGeneration == generation, self.engineLoadedId == entry.id,
                   self.loadedSourcePath == info.source, let current = self.current else { return }
             self.duration = Double(seconds)
             self.nowPlaying.update(id: current.id, title: current.title, artist: current.artist,
                 duration: self.duration, artworkData: current.artworkData, thumbnailUrl: current.thumbnailUrl,
-                isPlaying: self.isPlaying, position: self.position)
+                isPlaying: self.isPlaying, position: self.position, isExplicit: current.isExplicit)
             self.nowPlaying.updateCommands(canNext: self.nextEntry != nil, canPrevious: true, canSeek: true)
             self.publishSmartWindow()
             await StreamFileCache.shared.storeDuration(seconds, at: info.source)

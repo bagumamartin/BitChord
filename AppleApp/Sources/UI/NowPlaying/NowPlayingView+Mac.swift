@@ -27,10 +27,24 @@ extension NowPlayingView {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                 if usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height) {
-                    FullArtworkBlurBackdrop(entry: controller.current)
+                    if pane == .lyrics {
+                        CanvasBackdrop(
+                            entry: controller.current,
+                            canvasURL: controller.canvasBackdropURL,
+                            fallbackURL: controller.canvasFallbackURL,
+                            isPlaying: controller.isPlaying,
+                            blurRadius: canvasBackdropBlur,
+                            enabled: canvasBackdropEnabled
+                        )
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
                         .transition(.opacity)
+                    } else {
+                        FullArtworkBlurBackdrop(entry: controller.current)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
                 }
 
                 if PlayerLayout.takesLandscapeShape(

@@ -55,9 +55,27 @@ extension NowPlayingView {
                             .ignoresSafeArea(edges: .bottom)
                     }
                     if usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height) {
-                        FullArtworkBlurBackdrop(entry: controller.current)
+                        // The lyrics pane gets the fullscreen Canvas backdrop
+                        // when a clip is available; every other surface keeps
+                        // the static blurred cover. CanvasBackdrop falls back
+                        // to FullArtworkBlurBackdrop internally when the canvas
+                        // is missing or disabled.
+                        if pane == .lyrics {
+                            CanvasBackdrop(
+                                entry: controller.current,
+                                canvasURL: controller.canvasBackdropURL,
+                                fallbackURL: controller.canvasFallbackURL,
+                                isPlaying: controller.isPlaying,
+                                blurRadius: canvasBackdropBlur,
+                                enabled: canvasBackdropEnabled
+                            )
                             .ignoresSafeArea()
                             .transition(.opacity)
+                        } else {
+                            FullArtworkBlurBackdrop(entry: controller.current)
+                                .ignoresSafeArea()
+                                .transition(.opacity)
+                        }
                     }
 
                     // One decision, then one of two arrangements. The
@@ -336,6 +354,18 @@ extension NowPlayingView {
             }
             Button("Adjust Lyrics Timing", systemImage: "slider.horizontal.2.square") {
                 showLyricsOffset = true
+            }
+            if controller.canvasBackdropURL != nil {
+                Divider()
+                Menu("Backdrop Blur") {
+                    Picker("Backdrop Blur", selection: $canvasBackdropBlur) {
+                        ForEach(0...12, id: \.self) { step in
+                            Text(step == 0 ? "None" : "\(step * 5) pt").tag(Double(step * 5))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+                Toggle("Animated Backdrop", isOn: $canvasBackdropEnabled)
             }
         } label: {
             Image(systemName: "wand.and.stars")
