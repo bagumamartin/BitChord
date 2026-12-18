@@ -361,31 +361,31 @@ object TrackMatcher {
                 " "
             }
         }
-        // A title and its transliteration or translation either side of a dash:
-        // `又三郎 - Matasaburo`. Recorded before the dash pass below runs them
-        // together, and only when one half is entirely Latin and the other has no
-        // Latin letters at all — `Song - 2011 Remaster` and `Café - Live` are not this.
-        val scriptHalves = text.split(DASH)
-            .map { half -> wordsOf(half) }
-            .filter { it.isNotEmpty() && !isArtistName(it.joinToString(" "), artist) }
-            .takeIf { halves ->
-                halves.size == 2 &&
-                    halves.map { scriptOf(coreOf(it)) }.toSet() == setOf(Script.LATIN, Script.OTHER)
-            }
-            .orEmpty()
-
-        // Dash-separated asides: `Song - 2011 Remaster`, `Artist - Title`.
-        repeat(DASH_PASSES) {
-            text = DASH.replace(text) { match: MatchResult ->
-                val segment = match.value.trim('-', '–', '—', '|', ' ').trim()
-                if (isArtistName(segment, artist)) {
-                    " "
-                } else {
+        // A dash separates both translations and distinct subtitles. Keep unknown
+        // text in the title so "Suite - Dawn" cannot match "Suite - Dusk".
+        val segments = text.split(DASH).map { it.trim() }.filter { it.isNotEmpty() }
+        val titleSegments = if (segments.size > 1 && isArtistName(segments.first(), artist)) {
+            segments.drop(1)
+        } else segments
+        val retained = titleSegments.filterIndexed { index, segment ->
+            val tokens = segment.split(WORD_SPLIT).map(::alnum)
+            when {
+                index == 0 -> true
+                tokens.any { it in VERSION_WORDS } -> {
                     classify(segment, versions, context)
-                    " "
+                    false
                 }
+                else -> !isArtistName(segment, artist)
             }
         }
+        text = retained.joinToString(" ")
+        // Only offer standalone aliases for a genuine cross-script pair.
+        val scriptHalves = retained.map(::wordsOf).takeIf { halves ->
+            halves.size == 2 &&
+                halves.none { half -> half.any { it in VERSION_WORDS } } &&
+                halves.map { scriptOf(coreOf(it)) }.toSet() == setOf(Script.LATIN, Script.OTHER)
+        }.orEmpty()
+
         // `feat.`, `ft.`, `with` tails, which are credits rather than identity.
         text = FEATURING.replace(text, " ")
 
@@ -644,7 +644,6 @@ object TrackMatcher {
     private const val VIDEO_DURATION_LIMIT_SEC = 90
 
     private const val BRACKET_PASSES = 3
-    private const val DASH_PASSES = 3
 
     private val BRACKETED = Regex("""[(\[]([^()\[\]]*)[)\]]""")
     private val DASH = Regex("""[\s　]+[-–—|－]+[\s　]+""")

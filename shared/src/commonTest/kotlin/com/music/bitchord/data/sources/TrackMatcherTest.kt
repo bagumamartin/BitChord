@@ -19,6 +19,13 @@ import kotlin.test.assertTrue
  */
 class TrackMatcherTest {
 
+    @Test
+    fun dashSubtitlesRemainDistinctAndArtistPrefixesAreRemoved() {
+        val target = TrackMatcher.Target("Suite - Dawn", "Ensemble", 180)
+        assertNull(TrackMatcher.score(song("Suite - Dusk", "Ensemble", "3:00"), target))
+        assertNotNull(TrackMatcher.score(song("Ensemble - Suite - Dawn", "Ensemble", "3:00"), target))
+    }
+
     private fun song(
         title: String,
         artist: String,
@@ -470,6 +477,52 @@ class TrackMatcherTest {
         val queries = TrackMatcher.queries(TrackMatcher.Target("Bohemian Rhapsody - Live", "Queen"))
         assertEquals(2, queries.size, "no extra half-title queries: $queries")
         assertTrue("live" !in queries, "$queries")
+    }
+
+    @Test
+    fun aNonLatinDashVersionIsAVersionNotATransliteration() {
+        // "茜 - Live" names a take, not a bilingual title. The dash half must be
+        // classified as a version marker — the same as the bracketed form — so
+        // the studio cut and the live cut are told apart in both directions.
+        val studio = TrackMatcher.Target("茜", "ヨルシカ", 180)
+        val live = TrackMatcher.Target("茜 (Live)", "ヨルシカ", 180)
+
+        // Normal dash delimiter: studio must not match the live take…
+        assertNull(TrackMatcher.score(song("茜 - Live", "ヨルシカ", "3:00"), studio), "studio vs dash-live")
+        // …and the live take must match the dash packaging.
+        assertNotNull(TrackMatcher.score(song("茜 - Live", "ヨルシカ", "3:00"), live), "live vs dash-live")
+
+        // Fullwidth dash delimiter (U+FF0D): same judgements.
+        assertNull(TrackMatcher.score(song("茜 － Live", "ヨルシカ", "3:00"), studio), "studio vs fullwidth-dash-live")
+        assertNotNull(TrackMatcher.score(song("茜 － Live", "ヨルシカ", "3:00"), live), "live vs fullwidth-dash-live")
+
+        // Reverse direction: a dash-packaged target against a bracket-packaged candidate.
+        val dashLive = TrackMatcher.Target("茜 - Live", "ヨルシカ", 180)
+        assertNotNull(TrackMatcher.score(song("茜 (Live)", "ヨルシカ", "3:00"), dashLive), "dash-live vs bracket-live")
+        assertNull(TrackMatcher.score(song("茜", "ヨルシカ", "3:00"), dashLive), "dash-live vs studio")
+    }
+
+    @Test
+    fun aNonLatinDashPackagingWordIsNotATransliteration() {
+        // Version and packaging words after a dash never become translation
+        // aliases, whatever the delimiter.
+        val studio = TrackMatcher.Target("茜", "ヨルシカ", 180)
+        for (version in listOf("Remix", "Cover", "Acoustic", "Instrumental")) {
+            assertNull(TrackMatcher.score(song("茜 - $version", "ヨルシカ", "3:00"), studio), "dash: $version")
+            assertNull(TrackMatcher.score(song("茜 － $version", "ヨルシカ", "3:00"), studio), "fullwidth dash: $version")
+        }
+    }
+
+    @Test
+    fun aGenuineBilingualDashPairStillMatchesEitherHalf() {
+        // A real transliteration pair — neither half is a version word — still
+        // searches for and matches either script, with either dash delimiter.
+        for (dash in listOf(" - ", " － ")) {
+            val target = TrackMatcher.Target("又三郎${dash}Matasaburo", "Yorushika", 229)
+            assertNotNull(TrackMatcher.score(song("Matasaburo", "Yorushika", "3:49"), target), "romaji half, dash='$dash'")
+            assertNotNull(TrackMatcher.score(song("又三郎", "ヨルシカ", "3:49"), target), "kanji half, dash='$dash'")
+            assertNull(TrackMatcher.score(song("春泥棒", "Yorushika", "3:49"), target), "different song, dash='$dash'")
+        }
     }
 
     @Test
