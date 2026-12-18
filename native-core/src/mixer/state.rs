@@ -88,6 +88,8 @@ pub(super) struct MixerState {
     /// the outgoing audio over 120 ms before discarding the backlog.
     pub(super) bail_flush: Arc<AtomicBool>,
     pub(super) playback_speed: f32,
+    /// Independent pitch shift in semitones, −12…+12. 0 = neutral passthrough.
+    pub(super) pitch_semitones: f32,
     pub(super) skip_silence: bool,
     pub(super) eq: EqualizerProcessor,
     pub(super) sound_mode: SoundMode,
@@ -216,7 +218,7 @@ pub struct NerdSnapshot {
 
 impl MixerState {
     pub(super) fn diagnostic_settings(&self) -> serde_json::Value {
-        serde_json::json!({"sound_mode":format!("{:?}",self.sound_mode),"clarity_preset":format!("{:?}",self.clarity_tuning.preset),"clarity_wet":self.clarity_tuning.wet,"clarity_trims_db":self.clarity_tuning.trims_db,"manual_eq":self.eq.diagnostic_settings(),"loudness_mode":format!("{:?}",self.loudness_mode),"playback_speed":self.playback_speed,"application_volume":self.volume,"bit_perfect":self.bit_perfect,"spatial_enabled":self.spatial_enabled,"head_yaw":self.head_yaw,"skip_silence":self.skip_silence,"crossfade_seconds":self.crossfade_window_s,"underruns":self.underrun_counter.as_ref().map(|c|c.load(Ordering::Relaxed))})
+        serde_json::json!({"sound_mode":format!("{:?}",self.sound_mode),"clarity_preset":format!("{:?}",self.clarity_tuning.preset),"clarity_wet":self.clarity_tuning.wet,"clarity_trims_db":self.clarity_tuning.trims_db,"manual_eq":self.eq.diagnostic_settings(),"loudness_mode":format!("{:?}",self.loudness_mode),"playback_speed":self.playback_speed,"pitch_semitones":self.pitch_semitones,"application_volume":self.volume,"bit_perfect":self.bit_perfect,"spatial_enabled":self.spatial_enabled,"head_yaw":self.head_yaw,"skip_silence":self.skip_silence,"crossfade_seconds":self.crossfade_window_s,"underruns":self.underrun_counter.as_ref().map(|c|c.load(Ordering::Relaxed))})
     }
     pub(super) fn set_state(&mut self, state: crate::PlaybackState) {
         if self.state != state {
@@ -289,6 +291,7 @@ impl MixerState {
             self.head_yaw,
             self.device_rate,
             self.playback_speed,
+            self.pitch_semitones,
             self.skip_silence && self.sound_mode == SoundMode::Enhanced,
             true,
         ) {
@@ -413,6 +416,7 @@ impl MixerState {
             self.head_yaw,
             self.device_rate,
             self.playback_speed,
+            self.pitch_semitones,
             self.skip_silence && self.sound_mode == SoundMode::Enhanced,
             false,
         )?;

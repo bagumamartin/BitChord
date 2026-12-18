@@ -39,6 +39,14 @@ extension PlaybackController {
         nowPlaying.updateRate(isPlaying ? Double(speed) : 0, position: sampledPosition)
     }
 
+    /// Independent pitch shift in semitones, −12…+12. Applied by the native
+    /// engine as a dedicated DSP stage, so pitch and speed are independent.
+    func updatePitch(_ semitones: Float) {
+        let clamped = semitones.isFinite ? min(max(semitones, -12), 12) : 0
+        try? engine.setPitchSemitones(semitones: clamped)
+        pitchSemitones = clamped
+    }
+
     func updateSkipSilence(enabled: Bool) {
         try? engine.setSkipSilence(enabled: enabled)
     }

@@ -51,6 +51,7 @@ struct NowPlayingView: View {
     @State var showPipeline = false
     @State var showLyricsOffset = false
     @State var showLyricsSources = false
+    @State var showSpeedPitch = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.
@@ -91,6 +92,10 @@ struct NowPlayingView: View {
             // (NowPlayingScreen.kt:1970): the picker is about THIS track's
             // lyric, and the sources settings stay in Settings.
             LyricsProviderSheet()
+        }
+        .sheet(isPresented: $showSpeedPitch) {
+            SpeedPitchSheet()
+                .environment(controller)
         }
         // The offset is adjusted *against the track playing*, so the effect has to
         // be visible while the sheet is still open — a control that only took

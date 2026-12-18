@@ -26,6 +26,11 @@ pub(super) struct Voice {
     pub(super) skipped_regions: Vec<bool>,
     pub(super) decoder: SymphoniaDecoder,
     pub(super) resampler: StreamResampler,
+    /// Independent pitch shift (semitones), applied after the resampler and
+    /// before the listener's speed stretch. `None` at neutral (0 semitones).
+    pub(super) pitch_shift: Option<crate::pitch_shift::PitchShifter>,
+    /// The listener's pitch setting in semitones, −12…+12. 0 = passthrough.
+    pub(super) pitch_semitones: f32,
     pub(super) user_stretch: Option<TimeStretch>,
     pub(super) spatial: SpatialRenderer,
     pub(super) filter: TransitionFilter,
@@ -121,6 +126,7 @@ impl Voice {
         head_yaw: f32,
         device_rate: u32,
         playback_speed: f32,
+        pitch_semitones: f32,
         skip_silence: bool,
         cue: bool,
     ) -> Result<Voice, String> {
@@ -188,6 +194,7 @@ impl Voice {
         // nothing to release it. `plan_rate` is recorded either way so the
         // glide has a number to walk from.
         let effective = (playback_speed as f64).clamp(0.5, 2.0) as f32;
+        let pitch = pitch_semitones.clamp(-12.0, 12.0);
         Ok(Voice {
             _source_lease: source_lease,
             head_trim_allowed: request.start_seconds <= 0.0 || cue,
@@ -195,6 +202,8 @@ impl Voice {
             skipped_regions: vec![false; regions.excluded.len()],
             regions,
             resampler: StreamResampler::stereo(src_rate, device_rate),
+            pitch_shift: crate::pitch_shift::PitchShifter::new(pitch, device_rate),
+            pitch_semitones: pitch,
             user_stretch: user_stretcher(device_rate, effective),
             spatial,
             filter: TransitionFilter::new(2, device_rate),
@@ -366,6 +375,73 @@ impl Voice {
         }
     }
 
+    /// Drains the pitch-shift stage through the downstream chain (speed
+    /// stretch, handoff stretch, spatial, filter) without retiring any of
+    /// those stages. Returns the fully-processed tail, ready to be appended
+    /// after any unconsumed `pending_dev`.
+    ///
+    /// The flush tail is audio the shifter was still holding — roughly a
+    /// WSOLA frame of input plus resampler group delays. It has not yet
+    /// passed through the speed stretch, handoff stretch, spatial renderer,
+    /// or transition filter, so running it through them here keeps the chain
+    /// order identical to the steady-state path in `pull_decoded_into`.
+    /// Those downstream stages stay engaged: only the pitch shifter is
+    /// retired or rebuilt.
+    fn drain_pitch_through_downstream(&mut self) -> Vec<f32> {
+        let Some(mut shifter) = self.pitch_shift.take() else {
+            return Vec::new();
+        };
+        let mut tail = shifter.flush();
+        if let Some(stretch) = &mut self.user_stretch {
+            tail = stretch.process_and_take(&tail);
+        }
+        if let Some(stretch) = &mut self.stretch {
+            tail = stretch.process_and_take(&tail);
+        }
+        self.spatial.process(&mut tail);
+        self.filter.process(&mut tail);
+        tail
+    }
+
+    /// Sets the independent pitch shift in semitones, −12…+12.
+    ///
+    /// Engages the pitch-shift stage on the way out of neutral and retires it
+    /// on the way back. Before any ratio change or retirement the old stage
+    /// is drained through the downstream chain and its tail appended after
+    /// the unconsumed `pending_dev`, so no queued or in-flight sample is
+    /// dropped or reordered — the handover is sample-continuous in both
+    /// directions, same pattern as the handoff stretch release.
+    pub(super) fn set_pitch_semitones(&mut self, semitones: f32, device_rate: u32) {
+        let clamped = semitones.clamp(-12.0, 12.0);
+        if (clamped - self.pitch_semitones).abs() < 1e-4 {
+            return;
+        }
+        // Drain the old stage before changing ratio or retiring it. The
+        // previous code overwrote `pending_dev` with the flush tail on the
+        // way to neutral (discarding queued unread samples) and rebuilt the
+        // shifter's internal stages on a ratio change (discarding the
+        // samples it was holding). Both lost audio; both are fixed here.
+        if self.pitch_shift.is_some() {
+            let drained = self.drain_pitch_through_downstream();
+            // Preserve queued unread data: keep the unconsumed tail of
+            // `pending_dev` ahead of the drained audio so nothing already
+            // processed is lost or reordered.
+            let unconsumed = self.pending_dev.split_off(self.pending_dev_cursor);
+            self.pending_dev = unconsumed;
+            self.pending_dev.extend_from_slice(&drained);
+            self.pending_dev_cursor = 0;
+        }
+        self.pitch_semitones = clamped;
+        if clamped.abs() < 1e-4 {
+            self.pitch_shift = None;
+        } else {
+            // The old stage was taken during the drain; build a fresh one at
+            // the new ratio rather than rebuilding in place, so no held
+            // sample from the old ratio survives into the new stage.
+            self.pitch_shift = crate::pitch_shift::PitchShifter::new(clamped, device_rate);
+        }
+    }
+
     /// Moves the automix handoff stretch to `rate`.
     ///
     /// Engages the WSOLA stage on the way up and retires it on the way back to
@@ -495,6 +571,7 @@ impl Voice {
         self.device_rate = device_rate;
         let enabled = self.spatial.enabled();
         self.resampler = StreamResampler::stereo(src, device_rate);
+        self.pitch_shift = crate::pitch_shift::PitchShifter::new(self.pitch_semitones, device_rate);
         self.user_stretch = user_stretcher(device_rate, self.effective_speed);
         self.stretch = None;
         self.stretch_draining = false;
@@ -510,6 +587,9 @@ impl Voice {
     pub(super) fn reset_processing(&mut self) {
         self.region_fade_in = 0;
         self.resampler.reset();
+        if let Some(shifter) = &mut self.pitch_shift {
+            shifter.reset();
+        }
         self.user_stretch = user_stretcher(self.device_rate, self.effective_speed);
         self.stretch = None;
         self.stretch_draining = false;
@@ -534,6 +614,11 @@ impl Voice {
         (decoder
             - self.stretch_latency_seconds()
             - self.resampler.delay_frames() / self.device_rate as f64
+            - self
+                .pitch_shift
+                .as_ref()
+                .map(|s| s.latency_frames() / self.device_rate as f64)
+                .unwrap_or(0.0)
             - self
                 .user_stretch
                 .as_ref()
@@ -837,6 +922,13 @@ impl Voice {
                 self.finished = true;
                 self.pending_dev = self.resampler.flush();
                 self.pending_dev_cursor = 0;
+                // Pitch shift flushes before the speed stretch, matching the
+                // order the stages run in the steady-state path below.
+                if let Some(shifter) = &mut self.pitch_shift {
+                    let mut tail = shifter.process_and_take(&self.pending_dev);
+                    tail.extend(shifter.flush());
+                    self.pending_dev = tail;
+                }
                 if let Some(stretch) = &mut self.user_stretch {
                     let mut tail = stretch.process_and_take(&self.pending_dev);
                     stretch.flush();
@@ -873,6 +965,12 @@ impl Voice {
             crate::diagnostics::capture_voice(0, &self.info.source, &src);
             self.pending_dev = self.resampler.process(&src);
             self.pending_dev_cursor = 0;
+            // Independent pitch shift runs after the source/device resample
+            // and before the listener's speed stretch, so speed and pitch are
+            // fully independent controls.
+            if let Some(shifter) = &mut self.pitch_shift {
+                self.pending_dev = shifter.process_and_take(&self.pending_dev);
+            }
             if let Some(stretch) = &mut self.user_stretch {
                 self.pending_dev = stretch.process_and_take(&self.pending_dev);
             }

@@ -186,6 +186,7 @@ pub fn run_mixer(
         flush_ring,
         bail_flush,
         playback_speed: 1.0,
+        pitch_semitones: 0.0,
         skip_silence: false,
         // The mixer blends to interleaved stereo, so the equaliser is a single
         // stereo instance on the mixed stream.

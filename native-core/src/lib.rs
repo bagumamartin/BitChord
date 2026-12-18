@@ -15,6 +15,7 @@ pub mod eq;
 pub mod metadata;
 pub mod mixer;
 pub mod playback_regions;
+pub mod pitch_shift;
 pub mod sound;
 pub mod spatial;
 pub mod time_stretch;

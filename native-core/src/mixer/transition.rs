@@ -138,6 +138,7 @@ impl MixerState {
             self.head_yaw,
             self.device_rate,
             self.playback_speed,
+            self.pitch_semitones,
             self.skip_silence && self.sound_mode == SoundMode::Enhanced,
             true,
         ) {
@@ -250,6 +251,7 @@ impl MixerState {
             self.head_yaw,
             self.device_rate,
             self.playback_speed,
+            self.pitch_semitones,
             self.skip_silence && self.sound_mode == SoundMode::Enhanced,
             true,
         ) {

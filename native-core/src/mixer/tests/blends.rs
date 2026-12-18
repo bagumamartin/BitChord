@@ -134,9 +134,9 @@ fn a_transition_match_is_settled_before_the_first_audible_frame() {
     let mut incoming_source = transition_source(&quiet);
     incoming_source.loudness_db = Some(-2.0);
     let outgoing =
-        Voice::open(&outgoing_source, false, 0.0, 48_000, 1.0, false, false).unwrap();
+        Voice::open(&outgoing_source, false, 0.0, 48_000, 1.0, 0.0, false, false).unwrap();
     let mut incoming =
-        Voice::open(&incoming_source, false, 0.0, 48_000, 1.0, false, false).unwrap();
+        Voice::open(&incoming_source, false, 0.0, 48_000, 1.0, 0.0, false, false).unwrap();
     incoming.arm_transition_match(Some(&outgoing), false);
     assert!(
         (incoming.match_db + 6.0).abs() < 1e-6,
@@ -298,7 +298,7 @@ fn a_planned_cue_inside_a_quiet_lead_in_starts_at_the_audible_edge() {
     // has to win, not the raw cue.
     request.plan.cue_seconds = 0.5;
     request.plan.playback_rate = 1.0;
-    let mut voice = Voice::open(&request, false, 0.0, 48_000, 1.0, false, true).unwrap();
+    let mut voice = Voice::open(&request, false, 0.0, 48_000, 1.0, 0.0, false, true).unwrap();
     let pcm = voice.pull(512, 48_000);
     let rms = (pcm.iter().map(|s| (*s as f64).powi(2)).sum::<f64>()
         / (pcm.len() / 2).max(1) as f64)

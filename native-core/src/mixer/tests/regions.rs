@@ -29,7 +29,7 @@ fn a_voice_skips_regions_once_and_releases_its_file_reader() {
         loudness_db: None,
         duration_seconds: 3.0,
     };
-    let mut voice = Voice::open(&request, false, 0.0, 44100, 1.0, false, false).unwrap();
+    let mut voice = Voice::open(&request, false, 0.0, 44100, 1.0, 0.0, false, false).unwrap();
     assert!(crate::playback_regions::source_has_playback_readers(
         source.clone()
     ));
@@ -90,7 +90,7 @@ fn aac_region_cuts_advance_without_reseeking_preroll() {
                 loudness_db: None,
                 duration_seconds: 3.0,
             };
-            let mut voice = Voice::open(&request, false, 0.0, 48000, 1.0, false, true).unwrap();
+            let mut voice = Voice::open(&request, false, 0.0, 48000, 1.0, 0.0, false, true).unwrap();
             if late {
                 voice.regions = regions;
                 voice.skipped_regions = vec![false];

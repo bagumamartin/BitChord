@@ -217,6 +217,8 @@ extension NowPlayingView {
             if let current = controller.current {
                 SongActionButtons(entry: current, showSleepTimer: true, showDebugLog: true)
             }
+            Divider()
+            Button("Speed & Pitch…") { showSpeedPitch = true }
             // The output route and live pipeline have their own player control;
             // this menu follows the upstream track-action list.
             if !controller.displayedLyrics.isEmpty {

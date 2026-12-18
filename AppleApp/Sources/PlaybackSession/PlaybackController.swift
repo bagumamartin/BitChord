@@ -560,6 +560,8 @@ final class PlaybackController {
         _ = LaunchReadiness.shared
         let configuredSpeed = Double(PlatformSettings.shared.getFloat(key: "playback_speed", default: 1))
         playbackRate = configuredSpeed.isFinite ? min(max(configuredSpeed, 0.5), 2.0) : 1.0
+        let configuredPitch = PlatformSettings.shared.getFloat(key: "pitch_semitones", default: 0)
+        pitchSemitones = configuredPitch.isFinite ? min(max(configuredPitch, -12), 12) : 0
         engine.registerCallback(callback: EngineCallbacks(controller: self))
         // `didSet` does not run for the initial value: without this the engine
         // plays at its own default of full gain until something moves the slider.
@@ -708,8 +710,10 @@ final class PlaybackController {
         let spatial = PlatformSettings.shared.getBoolean(key: "spatial_audio", default: false) && AudioRouteState.shared.permitsCustomSpatial
         let skip = PlatformSettings.shared.getBoolean(key: "skip_silence", default: false)
         let speed = PlatformSettings.shared.getFloat(key: "playback_speed", default: 1)
+        let pitch = PlatformSettings.shared.getFloat(key: "pitch_semitones", default: 0)
         let startBitPerfect = effectiveBitPerfectOutput
         playbackRate = Double(speed).isFinite ? min(max(Double(speed), 0.5), 2.0) : 1.0
+        pitchSemitones = pitch.isFinite ? min(max(pitch, -12), 12) : 0
         let eq = Self.currentEqTuning()
         engineStartupTask = Task.detached(priority: .utility) { [weak self] in
             do {
@@ -742,6 +746,7 @@ final class PlaybackController {
                 try eng.setSpatialEnabled(enabled: spatial)
                 try eng.setSkipSilence(enabled: skip)
                 try eng.setPlaybackSpeed(speed: speed)
+                try eng.setPitchSemitones(semitones: pitch)
                 try eng.setEqTuning(
                     enabled: eq.enabled,
                     gainsDb: eq.gains,
@@ -1013,7 +1018,9 @@ final class PlaybackController {
     /// When [position] was last read from the engine. See [livePosition].
     @ObservationIgnored var positionSampledAt = Date.distantPast
     /// The engine advances source time at this rate between position polls.
-    @ObservationIgnored var playbackRate = 1.0
+    var playbackRate = 1.0
+    /// Independent pitch shift in semitones, −12…+12. 0 = neutral.
+    var pitchSemitones: Float = 0.0
 
     var resolvedOrigin: [String: ResolvedSource.Origin] = [:]
 

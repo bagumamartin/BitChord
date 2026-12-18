@@ -830,6 +830,19 @@ impl PlayerEngine {
         }))
     }
 
+    /// Independent pitch shift in semitones, −12…+12. 0 = neutral passthrough.
+    ///
+    /// Applied as a dedicated DSP stage (resample × ratio → WSOLA ÷ ratio →
+    /// resample back) between the source/device resampler and the listener's
+    /// speed stretch, so pitch and speed are fully independent controls.
+    pub fn set_pitch_semitones(&self, semitones: f32) -> Result<(), EngineError> {
+        self.send(Command::SetPitchSemitones(if semitones.is_finite() {
+            semitones.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        }))
+    }
+
     pub fn set_skip_silence(&self, enabled: bool) -> Result<(), EngineError> {
         self.send(Command::SetSkipSilence(enabled))
     }

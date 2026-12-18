@@ -19,6 +19,7 @@ mod blends;
 mod cues;
 mod handoff;
 mod levels;
+mod pitch;
 mod regions;
 mod swaps;
 use std::time::Instant;
@@ -107,6 +108,7 @@ fn open_voice(path: &std::path::Path) -> Voice {
         0.0,
         48_000,
         1.0,
+        0.0,
         false,
         false,
     )
@@ -454,6 +456,7 @@ fn armed_test_state(
         0.0,
         44_100,
         1.0,
+        0.0,
         false,
         false,
     )
@@ -464,6 +467,7 @@ fn armed_test_state(
         0.0,
         44_100,
         1.0,
+        0.0,
         false,
         false,
     )
@@ -511,6 +515,7 @@ fn armed_test_state(
         flush_ring: Arc::new(AtomicBool::new(false)),
         bail_flush: Arc::new(AtomicBool::new(false)),
         playback_speed: 1.0,
+        pitch_semitones: 0.0,
         skip_silence: false,
         eq: EqualizerProcessor::new(44_100, 2),
         sound_mode: SoundMode::Transparent,

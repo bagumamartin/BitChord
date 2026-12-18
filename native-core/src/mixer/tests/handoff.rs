@@ -751,10 +751,10 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
         duration_seconds: 8.0,
     };
     let mut current =
-        Voice::open(&request(&a, "A"), false, 0.0, 44_100, 1.0, false, false).unwrap();
+        Voice::open(&request(&a, "A"), false, 0.0, 44_100, 1.0, 0.0, false, false).unwrap();
     current.finished = true;
     let mut incoming =
-        Voice::open(&request(&b, "B"), false, 0.0, 44_100, 1.0, false, false).unwrap();
+        Voice::open(&request(&b, "B"), false, 0.0, 44_100, 1.0, 0.0, false, false).unwrap();
     incoming.emitted_dev_frames = 2 * 44_100;
 
     let mut state = MixerState {
@@ -795,6 +795,7 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
         flush_ring: Arc::new(AtomicBool::new(false)),
         bail_flush: Arc::new(AtomicBool::new(false)),
         playback_speed: 1.0,
+        pitch_semitones: 0.0,
         skip_silence: false,
         eq: EqualizerProcessor::new(44_100, 2),
         sound_mode: SoundMode::Transparent,
@@ -987,7 +988,7 @@ fn a_promoted_voice_drops_the_handoff_tempo_stretch() {
         loudness_db: None,
         duration_seconds: 0.0,
     };
-    let mut voice = Voice::open(&request, false, 0.0, 44_100, 1.0, false, false).unwrap();
+    let mut voice = Voice::open(&request, false, 0.0, 44_100, 1.0, 0.0, false, false).unwrap();
     // The listener's own speed is untouched by the handoff — that is the
     // point of routing the stretch through its own stage. It used to be
     // multiplied by the plan rate, which is the bug in its other form.
@@ -1075,7 +1076,7 @@ fn retiring_the_stretch_drains_rather_than_drops() {
         loudness_db: None,
         duration_seconds: 0.0,
     };
-    let mut voice = Voice::open(&request, false, 0.0, 44_100, 1.0, false, false).unwrap();
+    let mut voice = Voice::open(&request, false, 0.0, 44_100, 1.0, 0.0, false, false).unwrap();
     // Run the blend part of the way so the stage has something buffered.
     for _ in 0..40 {
         let frames = voice.pull(512, 44_100);

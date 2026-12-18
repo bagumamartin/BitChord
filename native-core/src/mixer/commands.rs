@@ -36,6 +36,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 state.head_yaw,
                 state.device_rate,
                 state.playback_speed,
+                state.pitch_semitones,
                 state.skip_silence && state.sound_mode == SoundMode::Enhanced,
                 true,
             ) {
@@ -232,6 +233,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                     state.head_yaw,
                     state.device_rate,
                     state.playback_speed,
+                    state.pitch_semitones,
                     state.skip_silence && state.sound_mode == SoundMode::Enhanced,
                     true,
                 ) {
@@ -502,6 +504,15 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             }
             if let Some(v) = &mut state.incoming {
                 v.set_playback_speed(state.playback_speed, state.device_rate);
+            }
+        }
+        Command::SetPitchSemitones(semitones) => {
+            state.pitch_semitones = semitones.clamp(-12.0, 12.0);
+            if let Some(v) = &mut state.current {
+                v.set_pitch_semitones(state.pitch_semitones, state.device_rate);
+            }
+            if let Some(v) = &mut state.incoming {
+                v.set_pitch_semitones(state.pitch_semitones, state.device_rate);
             }
         }
         Command::SetSkipSilence(enabled) => {

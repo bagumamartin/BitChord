@@ -225,7 +225,7 @@ fn the_recording_duration_takes_precedence_over_its_mix_out_anchor() {
         loudness_db: None,
         duration_seconds: 10.0,
     };
-    let voice = Voice::open(&request, false, 0.0, 44_100, 1.0, false, false).unwrap();
+    let voice = Voice::open(&request, false, 0.0, 44_100, 1.0, 0.0, false, false).unwrap();
     let state = MixerState {
         current: Some(voice),
         incoming: None,
@@ -254,6 +254,7 @@ fn the_recording_duration_takes_precedence_over_its_mix_out_anchor() {
         flush_ring: Arc::new(AtomicBool::new(false)),
         bail_flush: Arc::new(AtomicBool::new(false)),
         playback_speed: 1.0,
+        pitch_semitones: 0.0,
         skip_silence: false,
         eq: EqualizerProcessor::new(44_100, 2),
         sound_mode: SoundMode::Transparent,
