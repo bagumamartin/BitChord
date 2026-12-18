@@ -72,9 +72,10 @@ object AppleMusicCanvas {
             val songArtist = attributes["artistName"]?.jsonPrimitive?.contentOrNull
             val albumName = attributes["albumName"]?.jsonPrimitive?.contentOrNull
             attributes["editorialVideo"]?.jsonObject?.let { video ->
-                motionUrls(video)?.let { (primary, alternate) ->
+                motionUrls(video)?.let { (full, square, alternate) ->
                     return CanvasArtworkDto(
-                        url = primary,
+                        url = full,
+                        squareUrl = square,
                         fallbackUrl = alternate,
                         title = songName,
                         artist = songArtist,
@@ -122,9 +123,10 @@ object AppleMusicCanvas {
             val name = attributes["name"]?.jsonPrimitive?.contentOrNull
             if (name != null && isCompilation(name)) continue
             val video = attributes["editorialVideo"]?.jsonObject ?: continue
-            val (primary, alternate) = motionUrls(video) ?: continue
+            val (full, square, alternate) = motionUrls(video) ?: continue
             return CanvasArtworkDto(
-                url = primary,
+                url = full,
+                squareUrl = square,
                 fallbackUrl = alternate,
                 title = name,
                 artist = attributes["artistName"]?.jsonPrimitive?.contentOrNull,
@@ -151,9 +153,10 @@ object AppleMusicCanvas {
         val albumName = attributes["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (isCompilation(albumName)) return null
         val video = attributes["editorialVideo"]?.jsonObject ?: return null
-        val (primary, alternate) = motionUrls(video) ?: return null
+        val (full, square, alternate) = motionUrls(video) ?: return null
         return CanvasArtworkDto(
-            url = primary,
+            url = full,
+            squareUrl = square,
             fallbackUrl = alternate,
             title = songTitle,
             artist = songArtist ?: attributes["artistName"]?.jsonPrimitive?.contentOrNull,
@@ -176,10 +179,12 @@ object AppleMusicCanvas {
     }
 
     /**
-     * Square rendition first — it fills a square sleeve without cropping.
-     * The tall clip is the same motion framed for a phone, kept as retry.
+     * Three distinct renditions: the full/tall clip for the fullscreen lyrics
+     * backdrop, the square clip for the square sleeve header, and an alternate
+     * rendition of the full clip kept as decode-failure retry. They are
+     * independent cuts of the same motion, not the same URL served twice.
      */
-    private fun motionUrls(video: JsonObject): Pair<String, String?>? {
+    private fun motionUrls(video: JsonObject): Triple<String, String?, String?>? {
         fun link(key: String): String? = video[key]?.jsonObject?.let { asset ->
             asset["video"]?.jsonPrimitive?.contentOrNull
                 ?: asset["videoUrl"]?.jsonPrimitive?.contentOrNull
@@ -189,9 +194,13 @@ object AppleMusicCanvas {
         val square = link("motionDetailSquare") ?: link("motionSquareVideo1x1")
         val raw = link("motionDetailRaw")
         val tall = link("motionDetailTall") ?: link("motionTallVideo3x4")
-        val primary = square ?: raw ?: tall ?: return null
-        val alternate = listOfNotNull(square, raw, tall).firstOrNull { it != primary }
-        return primary to alternate
+        // Fullscreen backdrop prefers the tall/raw framing; the square sleeve
+        // prefers the 1:1 cut. When only one rendition exists both fall back
+        // to it rather than leaving a surface without motion.
+        val full = raw ?: tall ?: square ?: return null
+        val squareCover = square ?: raw ?: tall
+        val alternate = listOfNotNull(raw, tall, square).firstOrNull { it != full }
+        return Triple(full, squareCover, alternate)
     }
 
     private fun score(

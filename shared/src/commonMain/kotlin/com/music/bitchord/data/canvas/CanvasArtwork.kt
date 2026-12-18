@@ -3,7 +3,11 @@ package com.music.bitchord.data.canvas
 /**
  * A looping video that stands in for a track's cover art — Spotify Canvas or
  * Apple Music motion artwork. [fallbackUrl] is a second rendition of the same
- * clip, tried once if the preferred one will not decode.
+ * clip, tried once if the preferred one will not decode. [squareUrl] is an
+ * independent square-format motion cover for the square sleeve/header.
+ * [backdropUrl] is the dedicated fullscreen lyrics backdrop; it always prefers
+ * Spotify's clip when Spotify matched, so the backdrop and the square cover can
+ * come from different providers simultaneously (cross-provider pairing).
  */
 data class CanvasArtworkDto(
     val url: String,
@@ -12,6 +16,8 @@ data class CanvasArtworkDto(
     val album: String? = null,
     val source: String,
     val fallbackUrl: String? = null,
+    val squareUrl: String? = null,
+    val backdropUrl: String? = null,
 ) {
     fun matches(wantTitle: String, wantArtist: String, wantAlbum: String?): Boolean {
         val titleOk = title == null || wantTitle.isBlank() || when (source) {

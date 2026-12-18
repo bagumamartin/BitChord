@@ -50,6 +50,7 @@ object TidalCanvas {
             val videoUrl = coverUrl(videoCover) ?: continue
             return CanvasArtworkDto(
                 url = videoUrl,
+                squareUrl = videoUrl,
                 title = trackTitle,
                 artist = artists.joinToString(", ").ifBlank { null },
                 album = albumObj["title"]?.jsonPrimitive?.contentOrNull,
@@ -92,6 +93,7 @@ object TidalCanvas {
             val videoUrl = coverUrl(videoCover) ?: continue
             return CanvasArtworkDto(
                 url = videoUrl,
+                squareUrl = videoUrl,
                 title = recordTitle,
                 artist = artists.joinToString(", ").ifBlank { null },
                 album = recordTitle,

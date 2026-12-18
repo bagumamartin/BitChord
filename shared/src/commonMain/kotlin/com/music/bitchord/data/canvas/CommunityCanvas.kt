@@ -40,6 +40,7 @@ object CommunityCanvas {
         } ?: return null
         return CanvasArtworkDto(
             url = hit.url,
+            squareUrl = hit.url,
             title = hit.song,
             artist = hit.artist,
             source = "community",
@@ -60,6 +61,7 @@ object CommunityCanvas {
         } ?: return null
         return CanvasArtworkDto(
             url = hit.url,
+            squareUrl = hit.url,
             title = hit.album,
             artist = hit.artist,
             album = hit.album,
