@@ -19,6 +19,7 @@ enum NowPlayingMetadataTests {
         try testSameTrackUpdateWithoutFlagKeepsStoredValue()
         try testSameTrackUpdateReplacesStoredValue()
         try testSameTrackNoClaimKeepsNoClaim()
+        try testCanvasRenditionSelection()
         print("now playing metadata tests passed")
     }
 
@@ -91,6 +92,52 @@ enum NowPlayingMetadataTests {
         try expect(
             NowPlayingExplicitPolicy.resolved(stored: nil, incoming: nil, trackChanged: false) == nil,
             "a same-track update with no claim must keep no claim"
+        )
+    }
+
+    private static func testCanvasRenditionSelection() throws {
+        let appleTall = URL(string: "https://example.com/apple-tall.m3u8")!
+        let appleSquare = URL(string: "https://example.com/apple-square.m3u8")!
+        let spotify = URL(string: "https://example.com/spotify.cnvs.mp4")!
+        let tidalSquare = URL(string: "https://example.com/tidal-square.mp4")!
+
+        // Apple-first with cross-provider Spotify backdrop: tall honors Apple's
+        // native 3:4 primary, square uses Apple's 1:1 cover.
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: appleTall, square: appleSquare, backdrop: spotify, tall: true) == appleTall,
+            "tall request with distinct primary must honor primary clip"
+        )
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: appleTall, square: appleSquare, backdrop: spotify, tall: false) == appleSquare,
+            "square request must prefer the independent square cover"
+        )
+        // Spotify-first paired with Apple square: tall uses Spotify, square uses Apple.
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: spotify, square: appleSquare, backdrop: spotify, tall: true) == spotify,
+            "tall request must use Spotify when Spotify is primary"
+        )
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: spotify, square: appleSquare, backdrop: spotify, tall: false) == appleSquare,
+            "square request must keep the independent square cover when Spotify is primary"
+        )
+        // Tidal square primary paired with Spotify backdrop: primary == square,
+        // so tall promotes the dedicated backdrop instead of cropping the square.
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: tidalSquare, square: tidalSquare, backdrop: spotify, tall: true) == spotify,
+            "tall request must prefer backdrop when primary equals square"
+        )
+        // Square-only fallback (e.g. Community / Tidal without backdrop).
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: tidalSquare, square: tidalSquare, backdrop: tidalSquare, tall: true) == tidalSquare,
+            "square-only track must still resolve a clip for tall export"
+        )
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: appleTall, square: nil, backdrop: nil, tall: false) == appleTall,
+            "square request must fall back to primary when square cover is absent"
+        )
+        try expect(
+            NowPlayingCanvasPolicy.videoURL(primary: nil, square: appleSquare, backdrop: nil, tall: true) == appleSquare,
+            "tall request must fall back to square when primary and backdrop are absent"
         )
     }
 

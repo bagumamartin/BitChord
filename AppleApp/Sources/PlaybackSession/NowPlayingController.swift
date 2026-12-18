@@ -29,6 +29,21 @@ enum NowPlayingExplicitPolicy {
     }
 }
 
+/// Selects the rendition matching the system's requested artwork shape (#27).
+/// For tall requests, honor the primary clip when it is distinct from the
+/// square cover (preserving Spotify vs Apple priority), otherwise prefer the
+/// dedicated backdrop clip before falling back to the square cover. Square
+/// requests prefer the independent square cover.
+enum NowPlayingCanvasPolicy {
+    static func videoURL(primary: URL?, square: URL?, backdrop: URL?, tall: Bool) -> URL? {
+        if tall {
+            if let primary, primary != square { return primary }
+            return backdrop ?? primary ?? square
+        }
+        return square ?? primary ?? backdrop
+    }
+}
+
 /// Lock-screen / media-key / Bluetooth controls (spec §3.2 NowPlayingController).
 /// iOS 27 uses NowPlaying; older iOS and macOS use MediaPlayer.
 @MainActor
@@ -41,9 +56,12 @@ final class NowPlayingController {
     private var handlers: [Any] = []
     /// Explicit-content flag from the catalogue, published to system surfaces.
     private var isExplicit: Bool?
-    /// Spotify Canvas URLs for animated lock-screen artwork on iOS 27+.
+    /// Canvas URLs for animated lock-screen artwork on iOS 27+.
     private var canvasURL: URL?
     private var canvasFallbackURL: URL?
+    private var canvasSquareURL: URL?
+    private var canvasBackdropURL: URL?
+    private var canvasPrewarmTask: Task<Void, Never>?
     /// Last metadata published, so auxiliary updates (explicit flag, canvas
     /// arriving after the initial publish) can re-publish a consistent snapshot.
     private var lastTitle: String = ""
@@ -156,7 +174,8 @@ final class NowPlayingController {
             model.prepare(id: id, title: title, artist: artist, duration: duration,
                           artworkData: artworkData, thumbnailUrl: thumbnailUrl, position: position,
                           canNext: canNext, canPrevious: canPrevious, canSeek: canSeek,
-                          isExplicit: isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL)
+                          isExplicit: isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL,
+                          canvasSquareURL: canvasSquareURL, canvasBackdropURL: canvasBackdropURL)
         }
 #endif
     }
@@ -182,7 +201,8 @@ final class NowPlayingController {
             model.update(id: id, title: title, artist: artist, duration: duration,
                          artworkData: artworkData, thumbnailUrl: thumbnailUrl,
                          isPlaying: isPlaying, position: position,
-                         isExplicit: self.isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL)
+                         isExplicit: self.isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL,
+                         canvasSquareURL: canvasSquareURL, canvasBackdropURL: canvasBackdropURL)
             return
         }
 #endif
@@ -226,12 +246,17 @@ final class NowPlayingController {
     /// last metadata given to `update`/`prepareForPlayback`. When no metadata
     /// has been published yet for the current track, values are stored and the
     /// next `update` picks them up.
-    func updateAuxiliaryMetadata(isExplicit: Bool?, canvasURL: URL?, canvasFallbackURL: URL?) {
+    func updateAuxiliaryMetadata(isExplicit: Bool?, canvasURL: URL?, canvasFallbackURL: URL?,
+                                 canvasSquareURL: URL? = nil, canvasBackdropURL: URL? = nil) {
         let explicitChanged = isExplicit != nil && isExplicit != self.isExplicit
         let canvasChanged = canvasURL != self.canvasURL || canvasFallbackURL != self.canvasFallbackURL
+            || canvasSquareURL != self.canvasSquareURL || canvasBackdropURL != self.canvasBackdropURL
         if isExplicit != nil { self.isExplicit = isExplicit }
         self.canvasURL = canvasURL
         self.canvasFallbackURL = canvasFallbackURL
+        self.canvasSquareURL = canvasSquareURL
+        self.canvasBackdropURL = canvasBackdropURL
+        if canvasChanged { prewarmLockScreenCanvas() }
         guard hasPublishedMetadata, explicitChanged || canvasChanged,
               let key = metadataKey else { return }
         // Re-publish through the same path `update` uses, so both the MP and
@@ -239,6 +264,33 @@ final class NowPlayingController {
         update(id: key, title: lastTitle, artist: lastArtist, duration: lastDuration,
                artworkData: lastArtworkData, thumbnailUrl: lastThumbnailUrl,
                isPlaying: lastIsPlaying, position: lastPosition)
+    }
+
+    private func prewarmLockScreenCanvas() {
+        canvasPrewarmTask?.cancel()
+        canvasPrewarmTask = nil
+#if os(iOS)
+        guard #available(iOS 27, *) else { return }
+        let compatible = AnimatedArtwork.compatibleAspectRatios
+        let preferTall = compatible.isEmpty || compatible.contains(.tall)
+        let targetRatio: CGFloat = preferTall ? 3.0 / 4.0 : 1.0
+        guard let selected = NowPlayingCanvasPolicy.videoURL(
+            primary: canvasURL, square: canvasSquareURL, backdrop: canvasBackdropURL, tall: preferTall
+        ) else { return }
+        let fallback = canvasFallbackURL
+        canvasPrewarmTask = Task.detached(priority: .utility) {
+            if await CanvasFileCache.shared.cachedLockScreenVideo(
+                for: selected, aspectRatio: targetRatio
+            ) != nil {
+                return
+            }
+            if let fallback, fallback != selected {
+                _ = await CanvasFileCache.shared.cachedLockScreenVideo(
+                    for: fallback, aspectRatio: targetRatio
+                )
+            }
+        }
+#endif
     }
 
     private func rememberMetadata(id: String, title: String, artist: String, duration: Double,
@@ -253,6 +305,10 @@ final class NowPlayingController {
             lastRequestedURL = nil
             canvasURL = nil
             canvasFallbackURL = nil
+            canvasSquareURL = nil
+            canvasBackdropURL = nil
+            canvasPrewarmTask?.cancel()
+            canvasPrewarmTask = nil
         }
         metadataKey = id
         lastTitle = title
@@ -348,6 +404,10 @@ final class NowPlayingController {
             isExplicit = nil
             canvasURL = nil
             canvasFallbackURL = nil
+            canvasSquareURL = nil
+            canvasBackdropURL = nil
+            canvasPrewarmTask?.cancel()
+            canvasPrewarmTask = nil
             metadataKey = nil
             hasPublishedMetadata = false
             return
@@ -357,6 +417,10 @@ final class NowPlayingController {
         isExplicit = nil
         canvasURL = nil
         canvasFallbackURL = nil
+        canvasSquareURL = nil
+        canvasBackdropURL = nil
+        canvasPrewarmTask?.cancel()
+        canvasPrewarmTask = nil
         metadataKey = nil
         hasPublishedMetadata = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -440,6 +504,8 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
     var isExplicit: Bool?
     var canvasURL: URL?
     var canvasFallbackURL: URL?
+    var canvasSquareURL: URL?
+    var canvasBackdropURL: URL?
     var canNext = false
     var canPrevious = false
     var canSeek = false
@@ -476,33 +542,95 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
                 return try ArtworkRepresentation(data: data)
             }
             : nil
-        // Animated lock-screen artwork from the Spotify Canvas lookup. The
-        // system pulls a poster frame via `preview` and the looping video via
-        // `video`; both resolve through the same cache the in-app CanvasPlayer
-        // uses, so a clip already on disk plays instantly. The preview falls
-        // back to the static cover until the video renders its first frame.
+        // Animated lock-screen artwork from the Canvas lookup. The system can
+        // request either square (1:1) or tall (3:4) expanded artwork, and both
+        // preview images and local MP4 videos must match the requested aspect
+        // ratio so iOS accepts and frames them cleanly.
         let animatedArtwork: AnimatedArtwork? = {
-            guard let canvasURL else { return nil }
+            let primary = canvasURL
             let fallback = canvasFallbackURL
+            let canvasSquare = canvasSquareURL
+            let canvasBackdrop = canvasBackdropURL
+            let squareURL = NowPlayingCanvasPolicy.videoURL(
+                primary: primary, square: canvasSquare, backdrop: canvasBackdrop, tall: false
+            )
+            let tallURL = NowPlayingCanvasPolicy.videoURL(
+                primary: primary, square: canvasSquare, backdrop: canvasBackdrop, tall: true
+            )
+            guard squareURL != nil || tallURL != nil else { return nil }
+            let compatible = AnimatedArtwork.compatibleAspectRatios
+            var ratios: [AnimatedArtwork.AspectRatio] = []
+            if squareURL != nil, compatible.isEmpty || compatible.contains(.square) {
+                ratios.append(.square)
+            }
+            if tallURL != nil, compatible.isEmpty || compatible.contains(.tall) {
+                ratios.append(.tall)
+            }
+            if ratios.isEmpty { ratios = [.square] }
             return AnimatedArtwork(
-                id: "\(contentID)|canvas|\(canvasURL.absoluteString)",
-                supportedAspectRatios: [.square],
-                preview: { _, _ in
-                    if let imageData { return try ArtworkRepresentation(data: imageData) }
-                    guard let imageURL else {
+                id: "\(contentID)|canvas-v2|\(squareURL?.absoluteString ?? "")|\(tallURL?.absoluteString ?? "")",
+                supportedAspectRatios: ratios,
+                preview: { requestedSize, aspectRatio in
+                    let targetRatio: CGFloat = aspectRatio == .tall ? 3.0 / 4.0 : 1.0
+                    if let selected = NowPlayingCanvasPolicy.videoURL(
+                        primary: primary, square: canvasSquare, backdrop: canvasBackdrop, tall: aspectRatio == .tall
+                    ), let cachedVideo = await CanvasFileCache.shared.cachedLockScreenVideoIfPresent(
+                        for: selected, aspectRatio: targetRatio
+                    ), let frame = await CanvasPreviewImage.firstFrame(of: cachedVideo, aspectRatio: targetRatio) {
+                        let message = "animated artwork preview ratio=\(aspectRatio) size=\(Int(requestedSize.width))x\(Int(requestedSize.height)) source=videoFrame frame=\(frame.width)x\(frame.height)"
+                        PlaybackDebugLog.shared.record(message)
+                        NSLog("[BitChord] %@", message)
+                        return try ArtworkRepresentation(cgImage: frame)
+                    }
+                    let rawData: Data?
+                    if let imageData {
+                        rawData = imageData
+                    } else if let imageURL {
+                        let sized = SharedArtwork.sized(imageURL, 1080) ?? imageURL
+                        let headers = LocalArtwork.isReference(sized) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: sized)
+                        rawData = await ArtworkRequests.shared.data(url: sized, headers: headers)
+                    } else {
+                        rawData = nil
+                    }
+                    guard let rawData, !rawData.isEmpty else {
                         throw ArtworkRepresentation.ArtworkRepresentationError.noRepresentationAvailable
                     }
-                    let sized = SharedArtwork.sized(imageURL, 544) ?? imageURL
-                    let headers = LocalArtwork.isReference(sized) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: sized)
-                    guard let data = await ArtworkRequests.shared.data(url: sized, headers: headers)
-                    else { throw ArtworkRepresentation.ArtworkRepresentationError.noRepresentationAvailable }
-                    return try ArtworkRepresentation(data: data)
+                    if let cropped = CanvasPreviewImage.centerCropped(from: rawData, aspectRatio: targetRatio) {
+                        let message = "animated artwork preview ratio=\(aspectRatio) size=\(Int(requestedSize.width))x\(Int(requestedSize.height)) source=coverCropped frame=\(cropped.width)x\(cropped.height)"
+                        PlaybackDebugLog.shared.record(message)
+                        NSLog("[BitChord] %@", message)
+                        return try ArtworkRepresentation(cgImage: cropped)
+                    }
+                    return try ArtworkRepresentation(data: rawData)
                 },
-                video: { _, _ in
-                    let local = await CanvasFileCache.shared.cachedFile(for: canvasURL)
-                    if local.isFileURL { return local }
-                    if let fallback { return fallback }
-                    return canvasURL
+                video: { requestedSize, aspectRatio in
+                    let targetRatio: CGFloat = aspectRatio == .tall ? 3.0 / 4.0 : 1.0
+                    guard let selected = NowPlayingCanvasPolicy.videoURL(
+                        primary: primary, square: canvasSquare, backdrop: canvasBackdrop, tall: aspectRatio == .tall
+                    ) else {
+                        throw ArtworkRepresentation.ArtworkRepresentationError.noRepresentationAvailable
+                    }
+                    if let rendition = await CanvasFileCache.shared.cachedLockScreenVideo(
+                        for: selected, aspectRatio: targetRatio, requestedSize: requestedSize
+                    ), rendition.isFileURL {
+                        let message = "animated artwork video ratio=\(aspectRatio) size=\(Int(requestedSize.width))x\(Int(requestedSize.height)) local=true host=\(selected.host ?? "local") file=\(rendition.lastPathComponent)"
+                        PlaybackDebugLog.shared.record(message)
+                        NSLog("[BitChord] %@", message)
+                        return rendition
+                    }
+                    if let fallback, fallback != selected,
+                       let rendition = await CanvasFileCache.shared.cachedLockScreenVideo(
+                           for: fallback, aspectRatio: targetRatio, requestedSize: requestedSize
+                       ), rendition.isFileURL {
+                        let message = "animated artwork video fallback-rendition ratio=\(aspectRatio) size=\(Int(requestedSize.width))x\(Int(requestedSize.height)) local=true host=\(fallback.host ?? "local") file=\(rendition.lastPathComponent)"
+                        PlaybackDebugLog.shared.record(message)
+                        NSLog("[BitChord] %@", message)
+                        return rendition
+                    }
+                    let message = "animated artwork video unavailable ratio=\(aspectRatio) size=\(Int(requestedSize.width))x\(Int(requestedSize.height)) host=\(selected.host ?? "unknown")"
+                    PlaybackDebugLog.shared.record(message)
+                    NSLog("[BitChord] %@", message)
+                    throw ArtworkRepresentation.ArtworkRepresentationError.noRepresentationAvailable
                 }
             )
         }()
@@ -597,11 +725,13 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
     func prepare(id: String, title: String, artist: String, duration: Double,
                  artworkData: Data?, thumbnailUrl: String?, position: Double,
                  canNext: Bool, canPrevious: Bool, canSeek: Bool,
-                 isExplicit: Bool? = nil, canvasURL: URL? = nil, canvasFallbackURL: URL? = nil) {
+                 isExplicit: Bool? = nil, canvasURL: URL? = nil, canvasFallbackURL: URL? = nil,
+                 canvasSquareURL: URL? = nil, canvasBackdropURL: URL? = nil) {
         update(id: id, title: title, artist: artist, duration: duration,
                artworkData: artworkData, thumbnailUrl: thumbnailUrl,
                isPlaying: false, position: position,
-               isExplicit: isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL)
+               isExplicit: isExplicit, canvasURL: canvasURL, canvasFallbackURL: canvasFallbackURL,
+               canvasSquareURL: canvasSquareURL, canvasBackdropURL: canvasBackdropURL)
         self.canNext = canNext
         self.canPrevious = canPrevious
         self.canSeek = canSeek
@@ -620,7 +750,8 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
     func update(id: String, title: String, artist: String, duration: Double,
                 artworkData: Data?, thumbnailUrl: String?, isPlaying: Bool,
                 position: Double?, isExplicit: Bool? = nil,
-                canvasURL: URL? = nil, canvasFallbackURL: URL? = nil) {
+                canvasURL: URL? = nil, canvasFallbackURL: URL? = nil,
+                canvasSquareURL: URL? = nil, canvasBackdropURL: URL? = nil) {
         let elapsed = position ?? (contentID == id ? nil : 0)
         contentID = id
         self.title = title
@@ -635,6 +766,8 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
         self.isExplicit = isExplicit
         self.canvasURL = canvasURL
         self.canvasFallbackURL = canvasFallbackURL
+        self.canvasSquareURL = canvasSquareURL
+        self.canvasBackdropURL = canvasBackdropURL
         let speed = Double(PlatformSettings.shared.getFloat(key: "playback_speed", default: 1))
         updateRate(isPlaying ? speed : 0, position: elapsed)
     }
@@ -668,6 +801,8 @@ private final class ModernNowPlaying: MediaSessionRepresentable {
         isExplicit = nil
         canvasURL = nil
         canvasFallbackURL = nil
+        canvasSquareURL = nil
+        canvasBackdropURL = nil
     }
 
 #if DEBUG

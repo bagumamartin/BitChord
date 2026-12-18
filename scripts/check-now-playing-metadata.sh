@@ -23,8 +23,14 @@ controller="AppleApp/Sources/PlaybackSession/NowPlayingController.swift"
 require "$controller" 'enum NowPlayingExplicitPolicy'
 require "$controller" 'static func resolved(stored: Bool?, incoming: Bool?, trackChanged: Bool) -> Bool?'
 require "$controller" 'NowPlayingExplicitPolicy.resolved('
+require "$controller" 'enum NowPlayingCanvasPolicy'
+require "$controller" 'NowPlayingCanvasPolicy.videoURL('
+require "$controller" 'supportedAspectRatios: ratios'
+require "$controller" 'cachedLockScreenVideo('
 require "$controller" 'NSNumber(value: explicit)'
 require "$controller" 'if let animatedArtwork, let artwork {'
+require AppleApp/Sources/PlaybackSession/PlaybackController+Canvas.swift 'canvasSquareURL: self.canvasSquareURL'
+require AppleApp/Sources/PlaybackSession/PlaybackController+Canvas.swift 'canvasBackdropURL: self.canvasBackdropURL'
 
 # Every track publish/activation passes the entry's flag directly.
 require AppleApp/Sources/PlaybackSession/PlaybackController+LoadResults.swift 'isExplicit: entry.isExplicit'
@@ -50,31 +56,33 @@ for entry in ('func prepareForPlayback(', 'func update(id:'):
     assert 'rememberMetadata(' in body, entry
 remember = source.split('private func rememberMetadata(', 1)[1]
 before_id = remember.split('metadataKey = id', 1)[0].split('if metadataKey != id {', 1)[1].split('}', 1)[0]
-for field in ('artwork', 'artworkURL', 'lastRequestedURL', 'canvasURL', 'canvasFallbackURL'):
+for field in ('artwork', 'artworkURL', 'lastRequestedURL', 'canvasURL', 'canvasFallbackURL', 'canvasSquareURL', 'canvasBackdropURL'):
     assert field + ' = nil' in before_id, field
-start = source.index('enum NowPlayingExplicitPolicy')
-open_brace = source.index('{', start)
-depth = 0
-end = None
-for i in range(open_brace, len(source)):
-    ch = source[i]
-    if ch == '{':
-        depth += 1
-    elif ch == '}':
-        depth -= 1
-        if depth == 0:
-            end = i + 1
-            break
-if end is None:
-    raise SystemExit('NowPlayingExplicitPolicy: unbalanced braces')
-(work / 'NowPlayingExplicitPolicy.swift').write_text(
-    'import Foundation\n' + source[start:end] + '\n'
-)
+for enum_name in ('NowPlayingExplicitPolicy', 'NowPlayingCanvasPolicy'):
+    start = source.index('enum ' + enum_name)
+    open_brace = source.index('{', start)
+    depth = 0
+    end = None
+    for i in range(open_brace, len(source)):
+        ch = source[i]
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if end is None:
+        raise SystemExit(enum_name + ': unbalanced braces')
+    (work / (enum_name + '.swift')).write_text(
+        'import Foundation\n' + source[start:end] + '\n'
+    )
 PY
 
 binary="$work/verify"
 xcrun swiftc -parse-as-library \
   "$work/NowPlayingExplicitPolicy.swift" \
+  "$work/NowPlayingCanvasPolicy.swift" \
   "$repo/AppleApp/tests/NowPlayingMetadataTests.swift" \
   -o "$binary"
 "$binary"

@@ -69,7 +69,9 @@ extension PlaybackController {
                 self.nowPlaying.updateAuxiliaryMetadata(
                     isExplicit: active.isExplicit,
                     canvasURL: self.canvasURL,
-                    canvasFallbackURL: self.canvasFallbackURL
+                    canvasFallbackURL: self.canvasFallbackURL,
+                    canvasSquareURL: self.canvasSquareURL,
+                    canvasBackdropURL: self.canvasBackdropURL
                 )
                 NSLog("[BitChord] animated artwork source=%@ host=%@ for '%@'",
                       payload.source, url.host ?? "unknown", entry.title)
@@ -103,7 +105,9 @@ extension PlaybackController {
                         self.nowPlaying.updateAuxiliaryMetadata(
                             isExplicit: latest.isExplicit,
                             canvasURL: self.canvasURL,
-                            canvasFallbackURL: self.canvasFallbackURL
+                            canvasFallbackURL: self.canvasFallbackURL,
+                            canvasSquareURL: self.canvasSquareURL,
+                            canvasBackdropURL: self.canvasBackdropURL
                         )
                         NSLog("[BitChord] animated artwork source=%@ host=%@ for '%@' after album metadata arrived",
                               payload.source, url.host ?? "unknown", latest.title)

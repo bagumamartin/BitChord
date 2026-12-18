@@ -1,5 +1,8 @@
+import AVFoundation
+import CoreGraphics
 import CryptoKit
 import Foundation
+import ImageIO
 import BitChordShared
 
 /// Disk LRU of completed stream files — Apple stand-in for upstream `AudioCache`
@@ -436,6 +439,8 @@ actor CanvasFileCache {
         var waiters: [UUID: CheckedContinuation<URL, Never>]
     }
     private var inFlight: [URL: InFlightDownload] = [:]
+    private var renditionTasks: [URL: Task<URL?, Never>] = [:]
+    private static let maxLockScreenBytes = 40 * 1024 * 1024
 
     var folder: URL { DiskCache.cachesSubfolder("canvas") }
 
@@ -526,17 +531,579 @@ actor CanvasFileCache {
         if let mimeType = response.mimeType?.lowercased(),
            mimeType.contains("text/") || mimeType.contains("json") { return remote }
         try? data.write(to: dest, options: .atomic)
-        DiskCache.trimFolder(folder, limitBytes: Self.limit)
-        return FileManager.default.fileExists(atPath: dest.path) ? dest : remote
+        if FileManager.default.fileExists(atPath: dest.path) {
+            DiskCache.allowLockedPlayback(dest)
+            DiskCache.trimFolder(folder, limitBytes: Self.limit)
+            return dest
+        }
+        return remote
+    }
+
+    /// Returns an already-cached Lock Screen video on disk without starting a
+    /// download or export. Used by preview handlers to grab the exact first
+    /// frame immediately when the clip is already warm.
+    func cachedLockScreenVideoIfPresent(for remote: URL, aspectRatio: CGFloat) -> URL? {
+        let dest = lockScreenURL(for: remote, aspectRatio: aspectRatio)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            DiskCache.touch(dest)
+            return dest
+        }
+        if !Self.isHLS(remote) {
+            let ext = remote.pathExtension.lowercased()
+            if ["mp4", "m4v", "mov"].contains(ext) {
+                let raw = folder.appendingPathComponent("\(DiskCache.hashName(remote.absoluteString)).\(ext)")
+                if FileManager.default.fileExists(atPath: raw.path), aspectRatio >= 0.95 {
+                    DiskCache.touch(raw)
+                    return raw
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Resolves any canvas URL (direct MP4 or Apple/community HLS `.m3u8`) into
+    /// a local `.mp4` on disk whose aspect ratio matches the system's request
+    /// (1:1 for `.square`, 3:4 for `.tall`). Native matching clips are saved
+    /// without re-encoding; mismatched ratios (e.g. 1:1 or 9:16 -> 3:4) are
+    /// exported with an aspect-fill center crop so no black bars appear.
+    func cachedLockScreenVideo(
+        for remote: URL, aspectRatio: CGFloat, requestedSize: CGSize? = nil
+    ) async -> URL? {
+        let targetRatio = aspectRatio > 0 ? aspectRatio : 1.0
+        let dest = lockScreenURL(for: remote, aspectRatio: targetRatio)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            DiskCache.touch(dest)
+            DiskCache.allowLockedPlayback(dest)
+            return dest
+        }
+        if let existing = renditionTasks[dest] { return await existing.value }
+        let task = Task { [weak self] () -> URL? in
+            guard let self else { return nil }
+            return await self.prepareLockScreenVideo(
+                remote, to: dest, aspectRatio: targetRatio, requestedSize: requestedSize
+            )
+        }
+        renditionTasks[dest] = task
+        let result = await task.value
+        renditionTasks[dest] = nil
+        return result
+    }
+
+    private func lockScreenURL(for remote: URL, aspectRatio: CGFloat) -> URL {
+        let ratioKey = aspectRatio < 1 ? "3x4" : "1x1"
+        return folder.appendingPathComponent(
+            "\(DiskCache.hashName(remote.absoluteString))-ls-v1-\(ratioKey).mp4"
+        )
+    }
+
+    private static func isHLS(_ url: URL) -> Bool {
+        ["m3u", "m3u8"].contains(url.pathExtension.lowercased())
+    }
+
+    private func prepareLockScreenVideo(
+        _ remote: URL, to dest: URL, aspectRatio: CGFloat, requestedSize: CGSize?
+    ) async -> URL? {
+        let source: URL
+        let ownsSource: Bool
+        if Self.isHLS(remote) {
+            guard let resolved = await downloadHLSToTemporaryMP4(
+                remote, targetAspectRatio: aspectRatio, requestedSize: requestedSize
+            ) else { return nil }
+            source = resolved
+            ownsSource = true
+        } else {
+            let local = await cachedFile(for: remote)
+            guard local.isFileURL else { return nil }
+            source = local
+            ownsSource = false
+        }
+        defer {
+            if ownsSource { try? FileManager.default.removeItem(at: source) }
+        }
+
+        let asset = AVURLAsset(url: source)
+        let temporary = folder.appendingPathComponent(".\(UUID().uuidString).mp4")
+        do {
+            let playable = try await asset.load(.isPlayable)
+            guard playable else { return nil }
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            guard let track = tracks.first else { return nil }
+            let naturalSize = try await track.load(.naturalSize)
+            let preferred = try await track.load(.preferredTransform)
+            let oriented = CGRect(origin: .zero, size: naturalSize).applying(preferred)
+            let width = abs(oriented.width)
+            let height = abs(oriented.height)
+            guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+            let sourceRatio = width / height
+            let nominalRate = try await track.load(.nominalFrameRate)
+            let rateWithinLimit = !nominalRate.isFinite || nominalRate <= 60.5
+
+            // Zero-transcode path: keep native matching clips intact.
+            if abs(sourceRatio - aspectRatio) <= 0.05 && rateWithinLimit {
+                if ownsSource {
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: source, to: dest)
+                    DiskCache.allowLockedPlayback(dest)
+                    DiskCache.trimFolder(folder, limitBytes: Self.limit)
+                    return dest
+                }
+                DiskCache.allowLockedPlayback(source)
+                return source
+            }
+
+            let duration = try await asset.load(.duration)
+            guard duration.isValid, !duration.isIndefinite, duration.seconds > 0 else { return nil }
+
+            let composition = AVMutableComposition()
+            guard let compositionTrack = composition.addMutableTrack(
+                withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { return nil }
+            try compositionTrack.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration), of: track, at: .zero
+            )
+
+            let target = CanvasRenditionGeometry.targetSize(
+                sourceWidth: width, sourceHeight: height, aspectRatio: aspectRatio
+            )
+            let transform = CanvasRenditionGeometry.aspectFillTransform(
+                naturalSize: naturalSize, preferredTransform: preferred, targetSize: target
+            )
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionTrack)
+            layer.setTransform(transform, at: .zero)
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+            instruction.layerInstructions = [layer]
+            let videoComposition = AVMutableVideoComposition()
+            videoComposition.renderSize = target
+            let frameRate = nominalRate.isFinite && nominalRate > 0
+                ? max(1, min(60, Int(nominalRate.rounded()))) : 30
+            videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
+            videoComposition.instructions = [instruction]
+
+            guard let exporter = AVAssetExportSession(
+                asset: composition, presetName: AVAssetExportPresetHighestQuality
+            ) else { return nil }
+            exporter.videoComposition = videoComposition
+            exporter.shouldOptimizeForNetworkUse = true
+            try await exporter.export(to: temporary, as: .mp4)
+            guard FileManager.default.fileExists(atPath: temporary.path) else {
+                try? FileManager.default.removeItem(at: temporary)
+                return nil
+            }
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: temporary, to: dest)
+            DiskCache.allowLockedPlayback(dest)
+            DiskCache.trimFolder(folder, limitBytes: Self.limit)
+            return dest
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            PlaybackDebugLog.shared.record(
+                "animated artwork rendition error host=\(remote.host ?? "unknown") ratio=\(aspectRatio) err=\(error.localizedDescription)"
+            )
+            return nil
+        }
+    }
+
+    private func downloadHLSToTemporaryMP4(
+        _ playlistURL: URL, targetAspectRatio: CGFloat, requestedSize: CGSize?
+    ) async -> URL? {
+        guard let initialText = await fetchPlaylistText(playlistURL) else { return nil }
+        let mediaURL: URL
+        let mediaText: String
+        let variants = CanvasHLSResolver.parseMaster(initialText, baseURL: playlistURL)
+        if !variants.isEmpty {
+            guard let picked = CanvasHLSResolver.selectVariant(
+                from: variants, targetAspectRatio: targetAspectRatio, requestedSize: requestedSize
+            ), let variantText = await fetchPlaylistText(picked.url) else { return nil }
+            mediaURL = picked.url
+            mediaText = variantText
+        } else {
+            mediaURL = playlistURL
+            mediaText = initialText
+        }
+
+        guard let playlist = CanvasHLSResolver.parseMedia(mediaText, baseURL: mediaURL) else {
+            PlaybackDebugLog.shared.record(
+                "animated artwork HLS unsupported playlist host=\(playlistURL.host ?? "unknown")"
+            )
+            return nil
+        }
+
+        let temporary = folder.appendingPathComponent(".\(UUID().uuidString).mp4")
+        switch playlist {
+        case .singleFile(let fileURL):
+            guard let data = await fetchBinary(fileURL, byteRange: nil),
+                  !data.isEmpty, data.count <= Self.maxLockScreenBytes else { return nil }
+            do {
+                try data.write(to: temporary, options: .atomic)
+                return temporary
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                return nil
+            }
+        case .segmented(let initSegment, let segments):
+            var combined = Data()
+            if let initSegment {
+                guard let part = await fetchBinary(initSegment.url, byteRange: initSegment.byteRange),
+                      !part.isEmpty else { return nil }
+                combined.append(part)
+            }
+            for segment in segments {
+                guard let part = await fetchBinary(segment.url, byteRange: segment.byteRange),
+                      !part.isEmpty else { return nil }
+                if combined.count + part.count > Self.maxLockScreenBytes { return nil }
+                combined.append(part)
+            }
+            guard !combined.isEmpty else { return nil }
+            do {
+                try combined.write(to: temporary, options: .atomic)
+                return temporary
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                return nil
+            }
+        }
+    }
+
+    private func fetchPlaylistText(_ url: URL) async -> String? {
+        guard let (data, response) = try? await URLSession.shared.data(for: CanvasMediaRequest.download(url)),
+              !data.isEmpty else { return nil }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            PlaybackDebugLog.shared.record(
+                "animated artwork HLS HTTP \(http.statusCode) host=\(url.host ?? "unknown")"
+            )
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func fetchBinary(_ url: URL, byteRange: CanvasHLSResolver.ByteRange?) async -> Data? {
+        var request = CanvasMediaRequest.download(url)
+        if let byteRange {
+            let end = byteRange.offset + byteRange.length - 1
+            request.setValue("bytes=\(byteRange.offset)-\(end)", forHTTPHeaderField: "Range")
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              !data.isEmpty else { return nil }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            PlaybackDebugLog.shared.record(
+                "animated artwork media HTTP \(http.statusCode) host=\(url.host ?? "unknown")"
+            )
+            return nil
+        }
+        if let mime = response.mimeType?.lowercased(),
+           mime.contains("text/") || mime.contains("json") || mime.contains("mpegurl") {
+            return nil
+        }
+        return data
     }
 
     func invalidate(_ remote: URL) {
-        let ext = remote.pathExtension.lowercased()
-        let path = folder.appendingPathComponent("\(DiskCache.hashName(remote.absoluteString)).\(ext)")
-        try? FileManager.default.removeItem(at: path)
+        let prefix = DiskCache.hashName(remote.absoluteString)
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil
+        )) ?? []
+        for url in urls where url.lastPathComponent.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        let matching = renditionTasks.filter { $0.key.lastPathComponent.hasPrefix(prefix) }
+        for (dest, task) in matching {
+            task.cancel()
+            renditionTasks[dest] = nil
+        }
     }
 
-    func clear() { DiskCache.clearFolder(folder) }
+    func clear() {
+        for task in renditionTasks.values { task.cancel() }
+        renditionTasks.removeAll()
+        DiskCache.clearFolder(folder)
+    }
+}
+
+/// Pure HLS playlist parser & variant selector for Lock Screen animated artwork.
+/// Apple Music and community `.m3u8` playlists resolve to a single contiguous
+/// fMP4 file per variant, allowing direct download without transcoding.
+enum CanvasHLSResolver {
+    struct Variant: Equatable {
+        let url: URL
+        let width: Int
+        let height: Int
+        let bandwidth: Int
+        let codecs: String
+        let isSDR: Bool
+
+        var aspectRatio: CGFloat {
+            guard height > 0 else { return 1 }
+            return CGFloat(width) / CGFloat(height)
+        }
+        var maxDimension: Int { max(width, height) }
+        var isH264: Bool { codecs.contains("avc1") }
+        var isHEVC: Bool { codecs.contains("hvc1") || codecs.contains("hev1") }
+    }
+
+    struct ByteRange: Equatable {
+        let length: Int
+        let offset: Int
+    }
+
+    struct Segment: Equatable {
+        let url: URL
+        let byteRange: ByteRange?
+    }
+
+    enum MediaPlaylist: Equatable {
+        case singleFile(URL)
+        case segmented(initSegment: Segment?, segments: [Segment])
+    }
+
+    static func parseMaster(_ text: String, baseURL: URL) -> [Variant] {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var variants: [Variant] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                let attrs = parseAttributes(String(line.dropFirst("#EXT-X-STREAM-INF:".count)))
+                var uriIndex = i + 1
+                while uriIndex < lines.count && (lines[uriIndex].isEmpty || lines[uriIndex].hasPrefix("#")) {
+                    uriIndex += 1
+                }
+                if uriIndex < lines.count,
+                   let resolved = URL(string: lines[uriIndex], relativeTo: baseURL)?.absoluteURL {
+                    let (w, h) = parseResolution(attrs["RESOLUTION"])
+                    let bw = Int(attrs["AVERAGE-BANDWIDTH"] ?? attrs["BANDWIDTH"] ?? "") ?? 0
+                    let codecs = (attrs["CODECS"] ?? "").lowercased()
+                    let range = (attrs["VIDEO-RANGE"] ?? "SDR").uppercased()
+                    variants.append(Variant(
+                        url: resolved, width: w, height: h, bandwidth: bw,
+                        codecs: codecs, isSDR: range.isEmpty || range == "SDR"
+                    ))
+                    i = uriIndex
+                }
+            }
+            i += 1
+        }
+        return variants
+    }
+
+    static func selectVariant(
+        from variants: [Variant], targetAspectRatio: CGFloat, requestedSize: CGSize?
+    ) -> Variant? {
+        let supported = variants.filter { $0.codecs.isEmpty || $0.isH264 || $0.isHEVC }
+        let pool = supported.isEmpty ? variants : supported
+        guard !pool.isEmpty else { return nil }
+
+        let sdr = pool.filter(\.isSDR)
+        let colorPool = sdr.isEmpty ? pool : sdr
+
+        let matchingRatio = colorPool.filter {
+            $0.width > 0 && $0.height > 0 && abs($0.aspectRatio - targetAspectRatio) <= 0.08
+        }
+        let ratioPool = matchingRatio.isEmpty ? colorPool : matchingRatio
+
+        // Cap around 1500px so Lock Screen picks crisp ~1080x1440 / 1080x1080
+        // (~5–10 MB) rather than 2048x2732 (~60 MB).
+        let requestedMax = requestedSize.map { Int(max($0.width, $0.height).rounded()) } ?? 1440
+        let ceiling = max(1440, min(1500, requestedMax))
+        let capped = ratioPool.filter { $0.maxDimension > 0 && $0.maxDimension <= ceiling }
+        let sizedPool: [Variant]
+        if !capped.isEmpty {
+            let bestDim = capped.map(\.maxDimension).max() ?? 0
+            // Keep variants within ~12% of the highest resolution under ceiling.
+            let minDim = Int(Double(bestDim) * 0.88)
+            sizedPool = capped.filter { $0.maxDimension >= minDim }
+        } else {
+            let smallestDim = ratioPool.map(\.maxDimension).filter { $0 > 0 }.min() ?? 0
+            sizedPool = smallestDim > 0
+                ? ratioPool.filter { $0.maxDimension == smallestDim }
+                : ratioPool
+        }
+
+        // Prefer H.264 when available at reasonable bitrate, otherwise HEVC,
+        // and favor moderate bandwidth (~3–6 Mbps) for fast downloads.
+        let h264Reasonable = sizedPool.filter { $0.isH264 && ($0.bandwidth == 0 || $0.bandwidth <= 8_000_000) }
+        let codecPool = h264Reasonable.isEmpty ? sizedPool : h264Reasonable
+        let idealBandwidth = 4_500_000
+        return codecPool.min { a, b in
+            if a.maxDimension != b.maxDimension { return a.maxDimension > b.maxDimension }
+            let da = abs((a.bandwidth > 0 ? a.bandwidth : idealBandwidth) - idealBandwidth)
+            let db = abs((b.bandwidth > 0 ? b.bandwidth : idealBandwidth) - idealBandwidth)
+            return da < db
+        }
+    }
+
+    static func parseMedia(_ text: String, baseURL: URL) -> MediaPlaylist? {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var initSegment: Segment?
+        var segments: [Segment] = []
+        var pendingRange: ByteRange?
+        var runningOffset = 0
+
+        for line in lines {
+            if line.isEmpty { continue }
+            if line.hasPrefix("#EXT-X-MAP:") {
+                let attrs = parseAttributes(String(line.dropFirst("#EXT-X-MAP:".count)))
+                if let uri = attrs["URI"], let resolved = URL(string: uri, relativeTo: baseURL)?.absoluteURL {
+                    let range = attrs["BYTERANGE"].flatMap { parseByteRange($0, fallbackOffset: 0) }
+                    initSegment = Segment(url: resolved, byteRange: range)
+                }
+            } else if line.hasPrefix("#EXT-X-BYTERANGE:") {
+                let raw = String(line.dropFirst("#EXT-X-BYTERANGE:".count))
+                if let range = parseByteRange(raw, fallbackOffset: runningOffset) {
+                    pendingRange = range
+                    runningOffset = range.offset + range.length
+                }
+            } else if !line.hasPrefix("#") {
+                if let resolved = URL(string: line, relativeTo: baseURL)?.absoluteURL {
+                    segments.append(Segment(url: resolved, byteRange: pendingRange))
+                }
+                pendingRange = nil
+            }
+        }
+        guard !segments.isEmpty else { return nil }
+
+        var uniqueURLs: Set<URL> = Set(segments.map(\.url))
+        if let initURL = initSegment?.url { uniqueURLs.insert(initURL) }
+
+        if uniqueURLs.count == 1, let onlyURL = uniqueURLs.first {
+            let ext = onlyURL.pathExtension.lowercased()
+            guard ext != "ts" else { return nil }
+            return .singleFile(onlyURL)
+        }
+
+        let allowed = Set(["m4s", "mp4", "m4v", "cmfv", ""])
+        guard initSegment != nil, segments.count <= 40,
+              segments.allSatisfy({ allowed.contains($0.url.pathExtension.lowercased()) }) else {
+            return nil
+        }
+        return .segmented(initSegment: initSegment, segments: segments)
+    }
+
+    private static func parseAttributes(_ raw: String) -> [String: String] {
+        var result: [String: String] = [:]
+        var key = ""
+        var value = ""
+        var inKey = true
+        var inQuotes = false
+        for ch in raw {
+            if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == "=" && inKey && !inQuotes {
+                inKey = false
+            } else if ch == "," && !inQuotes {
+                let k = key.trimmingCharacters(in: .whitespaces).uppercased()
+                if !k.isEmpty { result[k] = value.trimmingCharacters(in: .whitespaces) }
+                key = ""; value = ""; inKey = true
+            } else if inKey {
+                key.append(ch)
+            } else {
+                value.append(ch)
+            }
+        }
+        let k = key.trimmingCharacters(in: .whitespaces).uppercased()
+        if !k.isEmpty { result[k] = value.trimmingCharacters(in: .whitespaces) }
+        return result
+    }
+
+    private static func parseResolution(_ raw: String?) -> (Int, Int) {
+        guard let raw else { return (0, 0) }
+        let parts = raw.lowercased().split(separator: "x")
+        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return (0, 0) }
+        return (w, h)
+    }
+
+    private static func parseByteRange(_ raw: String, fallbackOffset: Int) -> ByteRange? {
+        let parts = raw.split(separator: "@")
+        guard let length = Int(parts[0]), length > 0 else { return nil }
+        let offset = parts.count > 1 ? (Int(parts[1]) ?? fallbackOffset) : fallbackOffset
+        return ByteRange(length: length, offset: offset)
+    }
+}
+
+/// Pure geometry helpers for aspect-fill Lock Screen video exports.
+enum CanvasRenditionGeometry {
+    static func evenSize(_ size: CGSize) -> CGSize {
+        func even(_ value: CGFloat) -> CGFloat { max(2, (value / 2).rounded(.down) * 2) }
+        return CGSize(width: even(size.width), height: even(size.height))
+    }
+
+    /// Picks an even-dimensioned render size matching `aspectRatio` without
+    /// upscaling beyond source density or exceeding 1440px on the long edge.
+    static func targetSize(
+        sourceWidth: CGFloat, sourceHeight: CGFloat, aspectRatio: CGFloat, maxLongEdge: CGFloat = 1440
+    ) -> CGSize {
+        var targetWidth: CGFloat
+        var targetHeight: CGFloat
+        if sourceWidth / sourceHeight > aspectRatio {
+            targetHeight = sourceHeight
+            targetWidth = sourceHeight * aspectRatio
+        } else {
+            targetWidth = sourceWidth
+            targetHeight = sourceWidth / aspectRatio
+        }
+        let longEdge = max(targetWidth, targetHeight)
+        if longEdge > maxLongEdge {
+            let scale = maxLongEdge / longEdge
+            targetWidth *= scale
+            targetHeight *= scale
+        }
+        return evenSize(CGSize(width: targetWidth, height: targetHeight))
+    }
+
+    /// Computes an aspect-fill transform that normalizes `preferredTransform`,
+    /// scales to completely cover `targetSize`, and centers the crop so every
+    /// frame fills edge-to-edge with zero black bars.
+    static func aspectFillTransform(
+        naturalSize: CGSize, preferredTransform: CGAffineTransform, targetSize: CGSize
+    ) -> CGAffineTransform {
+        let sourceRect = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+        let width = abs(sourceRect.width)
+        let height = abs(sourceRect.height)
+        guard width > 0, height > 0 else { return preferredTransform }
+        let normalized = preferredTransform.concatenating(
+            CGAffineTransform(translationX: -sourceRect.minX, y: -sourceRect.minY)
+        )
+        let scale = max(targetSize.width / width, targetSize.height / height)
+        let tx = (targetSize.width - width * scale) / 2
+        let ty = (targetSize.height - height * scale) / 2
+        return normalized
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            .concatenating(CGAffineTransform(translationX: tx, y: ty))
+    }
+}
+
+/// Aspect-matched preview image helpers for Lock Screen animated artwork.
+enum CanvasPreviewImage {
+    static func centerCropped(_ image: CGImage, aspectRatio: CGFloat) -> CGImage {
+        let w = CGFloat(image.width)
+        let h = CGFloat(image.height)
+        guard w > 0, h > 0, aspectRatio > 0 else { return image }
+        let current = w / h
+        if abs(current - aspectRatio) <= 0.02 { return image }
+        let cropRect: CGRect
+        if current > aspectRatio {
+            let newW = max(1, (h * aspectRatio).rounded())
+            cropRect = CGRect(x: ((w - newW) / 2).rounded(), y: 0, width: newW, height: h)
+        } else {
+            let newH = max(1, (w / aspectRatio).rounded())
+            cropRect = CGRect(x: 0, y: ((h - newH) / 2).rounded(), width: w, height: newH)
+        }
+        return image.cropping(to: cropRect) ?? image
+    }
+
+    static func centerCropped(from data: Data, aspectRatio: CGFloat) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return centerCropped(cgImage, aspectRatio: aspectRatio)
+    }
+
+    static func firstFrame(of localVideo: URL, aspectRatio: CGFloat) async -> CGImage? {
+        let asset = AVURLAsset(url: localVideo)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        guard let (image, _) = try? await generator.image(at: .zero) else { return nil }
+        return centerCropped(image, aspectRatio: aspectRatio)
+    }
 }
 
 enum DiskCache {
@@ -549,7 +1116,7 @@ enum DiskCache {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("BitChord/\(name)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if name == "audio" { allowLockedPlayback(dir) }
+        if name == "audio" || name == "canvas" { allowLockedPlayback(dir) }
         return dir
     }
 
