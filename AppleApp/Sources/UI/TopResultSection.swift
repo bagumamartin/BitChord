@@ -58,7 +58,7 @@ struct TopResultSection: View {
                 .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5)
         )
         .contentShape(Rectangle())
-        .onTapGesture(perform: play)
+        .onTapGesture(perform: togglePlayback)
         .liftPreview {
             menu
         } preview: {
@@ -69,7 +69,7 @@ struct TopResultSection: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(hit.title), \(hit.subtitle ?? "")")
-        .accessibilityHint("Plays the top result")
+        .accessibilityHint(isPlayingThis || isBufferingThis ? "Pauses the top result" : "Plays the top result")
     }
 
     @ViewBuilder
@@ -143,11 +143,22 @@ struct TopResultSection: View {
     /// Upstream's `TopResultCard` button pair: Play and Add to Playlist.
     private var actionsRow: some View {
         HStack(spacing: 10) {
-            Button(action: play) {
-                Label("Play", systemImage: "play.fill")
+            Button(action: togglePlayback) {
+                if isBufferingThis {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading")
+                    }
                     .font(.callout.weight(.semibold))
+                } else {
+                    Label(isPlayingThis ? "Pause" : "Play", systemImage: isPlayingThis ? "pause.fill" : "play.fill")
+                        .font(.callout.weight(.semibold))
+                        .contentTransition(.symbolEffect(.replace))
+                }
             }
             .buttonStyle(.bordered)
+            .tint(isPlayingThis || isBufferingThis ? Color.accentColor : nil)
+            .accessibilityLabel(isBufferingThis ? "Pause playback while loading" : (isPlayingThis ? "Pause" : "Play"))
             Button {
                 if let videoId = hit.videoId {
                     RecentSearchStore.record(RecentSearchEntity(
@@ -174,9 +185,31 @@ struct TopResultSection: View {
         // The same three actions every other row offers, so the card is not a
         // place where the queue cannot be reached from.
         let entry = hit.asEntry()
-        Button("Play") { play() }
+        Button(isPlayingThis || isBufferingThis ? "Pause" : "Play") { togglePlayback() }
         Button("Play Next") { controller.playNext(entry) }
         Button("Add to Queue") { controller.addToQueue(entry) }
+    }
+
+    /// Search hits may identify the playing item by its catalogue id or by the
+    /// source id retained after a quality upgrade/addon resolution.
+    private var isCurrentTrack: Bool {
+        guard let current = controller.current else { return false }
+        let entry = hit.asEntry()
+        return current.id == entry.id || (hit.videoId != nil && current.videoId == hit.videoId)
+    }
+
+    private var isPlayingThis: Bool { isCurrentTrack && controller.isPlaying }
+
+    private var isBufferingThis: Bool { isCurrentTrack && controller.isBuffering }
+
+    /// Tapping again pauses or resumes the current track instead of restarting
+    /// the radio; only a different hit starts a new radio.
+    private func togglePlayback() {
+        if isCurrentTrack {
+            controller.togglePlayPause()
+        } else {
+            play()
+        }
     }
 
     /// The top result plays on its own.
