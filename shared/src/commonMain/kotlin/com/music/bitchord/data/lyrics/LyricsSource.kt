@@ -104,8 +104,8 @@ enum class LyricsSource(
     ),
     LRCLIB(
         label = "LRCLIB",
-        detail = "Whole lines only, and always up",
-        wordSynced = false,
+        detail = "Line or word synced, depending on the submission",
+        wordSynced = true,
     ),
     MUSIXMATCH(
         label = "Musixmatch",
@@ -121,6 +121,20 @@ enum class LyricsSource(
         label = "Unison",
         detail = "Community submissions; can be word synced, line synced or plain",
         wordSynced = true,
+    ),
+    /**
+     * YouTube Music's own timed lyrics for the video being played.
+     *
+     * The Lyrics tab browse id comes from `next`; the browse itself uses the
+     * verified ANDROID_MUSIC mobile identity and returns line-stamped
+     * `timedLyricsData`. A response with any untimed entry is rejected here
+     * rather than presented as timed. Ahead of [YOUTUBE_TRANSCRIPT] because
+     * these are the label's own lyric sheet, not auto-generated captions.
+     */
+    YOUTUBE_MUSIC_TIMED(
+        label = "YouTube Music Timed",
+        detail = "YouTube Music's own lyrics, line by line, for this video",
+        wordSynced = false,
     ),
     /**
      * YouTube's own transcript for the video being played.

@@ -103,6 +103,20 @@ class LyricsSourcesPrefTest {
     fun `fresh defaults do not enable SimpMusic`() {
         assertFalse(LyricsSource.SIMP_MUSIC in defaultEnabledLyricsSources())
         assertTrue(LyricsSource.BINI_LYRICS in defaultEnabledLyricsSources())
+        assertTrue(LyricsSource.YOUTUBE_MUSIC_TIMED in defaultEnabledLyricsSources())
+    }
+
+    @Test
+    fun `timed YouTube lyrics is adopted as a new optional source`() {
+        val everything = LyricsSource.entries.toSet()
+        val (enabled, known) = adopt(
+            current = setOf(LyricsSource.LRCLIB),
+            known = everything - LyricsSource.YOUTUBE_MUSIC_TIMED,
+        )
+
+        assertTrue(LyricsSource.YOUTUBE_MUSIC_TIMED in enabled)
+        assertTrue(LyricsSource.LRCLIB in enabled)
+        assertEquals(names(everything), names(known))
     }
 
     @Test

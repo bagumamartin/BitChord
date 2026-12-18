@@ -14,8 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Where the player gets its lyrics. Every enabled source is asked at the same
  * time; answers follow [order] rather than whichever request happens to finish
- * first. When a YouTube video id is available, exact-video sources take
- * precedence over title-matched catalogues.
+ * first. When a YouTube video id is available, exact-video sources are considered
+ * first and supply the reference text for any title-matched timing upgrade.
  *
  * ## Matching on the recording
  *
@@ -35,10 +35,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * `isrc` parameter is for.
  *
  * If the playing item has a YouTube video id, sources keyed to that exact video
- * are considered before title-matched catalogs. A timed transcript for the
- * actual video beats fuzzy lyrics for a nearby version. If the exact-video
- * source has only plain text, another provider's timing is borrowed only when
- * its words substantially agree with that text.
+ * are considered before title-matched catalogs. Another provider's timing is
+ * borrowed only when its words substantially agree with the exact-video text,
+ * so a nearby version cannot displace the actual recording's lyrics.
  *
  * Only run when the user has [LyricsSource.BINI_LYRICS] enabled. It is a request
  * to a third party like any other, and a source somebody has turned off is a
@@ -47,10 +46,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * ## Ordering inside the race
  *
- * A word-timed answer wins within its identity tier. A timed transcript from the
- * exact playing video takes precedence over title-matched timing; with no timed
- * exact-video answer, catalog timings are only used when they agree with any
- * exact-video lyric text.
+ * A word-timed answer wins within its identity tier. Exact-video line timing is
+ * kept as a fallback while catalog word timing is considered, and any catalog
+ * timing is used only when its words agree with the exact-video lyric text.
  */
 object LyricsRepository {
 
@@ -66,9 +64,9 @@ object LyricsRepository {
      *
      * [prioritizeSyllableSync] decides what happens once *something* has come
      * back: off, the first source's answer is taken as-is, word-synced or not. On,
-     * an exact-video transcript is preferred over fuzzy catalog matches, and a
-     * merely line-synced answer is kept as a fallback while the search checks for
-     * word timings that agree with the exact text.
+     * exact-video word sync wins immediately; a merely line-synced exact-video
+     * answer stays as the fallback while the search checks for word timings that
+     * agree with its text. Disagreeing title-matched lyrics cannot displace it.
      */
     suspend fun lyrics(
         videoId: String,
@@ -91,6 +89,39 @@ object LyricsRepository {
         onSourceCancelled: (suspend (LyricsSource) -> Unit)? = null,
         /** A provider-wide refusal is not a per-track miss. */
         onSourceBlocked: (suspend (LyricsSource) -> Unit)? = null,
+    ): Result? = lyrics(
+        videoId = videoId,
+        title = title,
+        artist = artist,
+        durationMs = durationMs,
+        album = album,
+        sources = sources,
+        order = order,
+        prioritizeSyllableSync = prioritizeSyllableSync,
+        isrc = isrc,
+        onSourceStarted = onSourceStarted,
+        onSourceResult = onSourceResult,
+        onSourceCancelled = onSourceCancelled,
+        onSourceBlocked = onSourceBlocked,
+        fetcher = null,
+    )
+
+    /** Internal fixture seam for race-policy tests; production passes null. */
+    internal suspend fun lyrics(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String? = null,
+        sources: Set<LyricsSource> = LyricsSource.entries.toSet(),
+        order: List<LyricsSource> = LyricsSource.entries,
+        prioritizeSyllableSync: Boolean = true,
+        isrc: String? = null,
+        onSourceStarted: (suspend (LyricsSource) -> Unit)? = null,
+        onSourceResult: (suspend (LyricsSource, Result?) -> Unit)? = null,
+        onSourceCancelled: (suspend (LyricsSource) -> Unit)? = null,
+        onSourceBlocked: (suspend (LyricsSource) -> Unit)? = null,
+        fetcher: (suspend (LyricsSource) -> List<LyricLineDto>?)?,
     ): Result? = coroutineScope {
         val configuredSequence = order.filter { it in sources } +
             LyricsSource.entries.filter { it in sources && it !in order }
@@ -121,10 +152,15 @@ object LyricsRepository {
             source to async(Dispatchers.Default) {
                 onSourceStarted?.invoke(source)
                 try {
-                    val found = fetch(
-                        source, videoId, searchTitle, searchArtist, durationMs, album,
-                        recording, hit,
-                    )?.let { rawLines ->
+                    val fetched = if (fetcher != null) {
+                        fetcher(source)
+                    } else {
+                        fetch(
+                            source, videoId, searchTitle, searchArtist, durationMs, album,
+                            recording, hit,
+                        )
+                    }
+                    val found = fetched?.let { rawLines ->
                         val lines = LyricsMatching.normalize(rawLines.withBackgroundVocals())
                         lines.takeIf { LyricsMatching.hasPlausibleDuration(it, durationMs) }
                             ?.let { Result(source, it) }
@@ -153,7 +189,7 @@ object LyricsRepository {
         try {
             if (!prioritizeSyllableSync) {
                 for ((_, job) in racing) {
-                    val found = runCatching { job.await() }.getOrNull() ?: continue
+                    val found = job.awaitResult() ?: continue
                     return@coroutineScope found
                 }
                 return@coroutineScope null
@@ -164,7 +200,7 @@ object LyricsRepository {
             var exactVideoLineSynced: Result? = null
             var exactVideoUnsynced: Result? = null
             for ((_, job) in exactVideoSources) {
-                val found = runCatching { job.await() }.getOrNull() ?: continue
+                val found = job.awaitResult() ?: continue
                 if (found.lines.any { it.isWordSynced }) return@coroutineScope found
                 if (found.lines.any(::hasAnyTiming)) {
                     if (exactVideoLineSynced == null) exactVideoLineSynced = found
@@ -173,16 +209,15 @@ object LyricsRepository {
                 }
             }
 
-            // A timestamped transcript for the exact playing video is stronger
-            // evidence than a word-timed fuzzy catalogue match for a nearby cut.
-            exactVideoLineSynced?.let { return@coroutineScope it }
-
+            // Keep exact-video timing as the fallback while looking for word
+            // timings. A title-matched upgrade must agree with the exact text,
+            // so a nearby recording cannot displace it merely by being word-synced.
+            val exactText = exactVideoUnsynced ?: exactVideoLineSynced
             var catalogTimedFallback: Result? = null
             var catalogUnsyncedFallback: Result? = null
             for ((_, job) in catalogSources) {
-                val found = runCatching { job.await() }.getOrNull() ?: continue
+                val found = job.awaitResult() ?: continue
                 if (found.lines.any { it.isWordSynced }) {
-                    val exactText = exactVideoUnsynced
                     if (exactText != null && !LyricsMatching.documentsAgree(exactText.lines, found.lines)) {
                         DebugLog.d("ignoring title-matched timed lyrics: words disagree with exact-video lyrics")
                         continue
@@ -190,7 +225,6 @@ object LyricsRepository {
                     return@coroutineScope found
                 }
                 if (found.lines.any(::hasAnyTiming)) {
-                    val exactText = exactVideoUnsynced
                     if (catalogTimedFallback == null &&
                         (exactText == null || LyricsMatching.documentsAgree(exactText.lines, found.lines))
                     ) {
@@ -201,7 +235,7 @@ object LyricsRepository {
                 }
             }
 
-            catalogTimedFallback ?: exactVideoUnsynced ?: catalogUnsyncedFallback
+            exactVideoLineSynced ?: catalogTimedFallback ?: exactVideoUnsynced ?: catalogUnsyncedFallback
         } finally {
             // Whoever lost the race is no longer worth waiting on, and
             // `coroutineScope` will not return while they are still running.
@@ -230,6 +264,7 @@ object LyricsRepository {
                 ?.also { remember(videoId, it.isrc) }
                 ?.lines
         LyricsSource.SIMP_MUSIC -> SimpMusicLyrics.lyrics(videoId, durationMs)
+        LyricsSource.YOUTUBE_MUSIC_TIMED -> YouTubeMusicTimedLyrics.lyrics(videoId)
         LyricsSource.YOUTUBE_TRANSCRIPT -> YouTubeTranscriptLyrics.lyrics(videoId)
         LyricsSource.YOUTUBE_MUSIC -> YouTubeMusicLyrics.lyrics(videoId)
         LyricsSource.LRCLIB -> LrcLib.lyrics(title, artist, durationMs)
@@ -245,6 +280,14 @@ object LyricsRepository {
         LyricsSource.GENIUS -> Genius.lyrics(title, artist)
     }
 
+    private suspend fun Deferred<Result?>.awaitResult(): Result? = try {
+        await()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        null
+    }
+
     private fun hasAnyTiming(line: LyricLineDto): Boolean =
         line.timeMs > 0L || line.words.any { it.startMs > 0L || it.endMs > 0L } ||
             line.background?.let(::hasAnyTiming) == true
@@ -256,6 +299,7 @@ object LyricsRepository {
 
     private val VIDEO_ID_SOURCES = setOf(
         LyricsSource.SIMP_MUSIC,
+        LyricsSource.YOUTUBE_MUSIC_TIMED,
         LyricsSource.YOUTUBE_TRANSCRIPT,
         LyricsSource.YOUTUBE_MUSIC,
     )
@@ -297,7 +341,13 @@ object LyricsRepository {
         if (!title.isUsableLyricsQuery()) return null
         val hit = withTimeoutOrNull(IDENTIFY_TIMEOUT_MS) {
             withContext(Dispatchers.Default) {
-                runCatching { BiniLyrics.identify(title, artist, durationMs, album) }.getOrNull()
+                try {
+                    BiniLyrics.identify(title, artist, durationMs, album)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    null
+                }
             }
         }
         if (hit == null) return null

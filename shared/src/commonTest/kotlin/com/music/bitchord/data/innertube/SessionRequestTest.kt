@@ -4,6 +4,8 @@ import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.http.HttpStatusException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.*
 
 class SessionRequestTest {
@@ -72,6 +74,47 @@ class SessionRequestTest {
                 "{}"
             }
             Innertube.search("fixture")
+        }
+    }
+    @Test fun watchNextCarriesVerifiedLyricsTabParameters() = runTest {
+        fixture {
+            Innertube.musicTransport = { request ->
+                assertEquals("json", request.query["alt"])
+                val body = Json.parseToJsonElement(request.body).jsonObject
+                assertEquals("true", body["enablePersistentPlaylistPanel"]?.jsonPrimitive?.content)
+                assertEquals("dQw4w9WgXcQ", body["videoId"]?.jsonPrimitive?.content)
+                assertEquals("RDAMVMdQw4w9WgXcQ", body["playlistId"]?.jsonPrimitive?.content)
+                assertEquals("true", body["isAudioOnly"]?.jsonPrimitive?.content)
+                assertEquals("AUTOMIX_SETTING_NORMAL", body["tunerSettingValue"]?.jsonPrimitive?.content)
+                val config = body["watchEndpointMusicSupportedConfigs"]?.jsonObject
+                    ?.get("watchEndpointMusicConfig")?.jsonObject
+                assertEquals("true", config?.get("hasPersistentPlaylistPanel")?.jsonPrimitive?.content)
+                assertEquals("MUSIC_VIDEO_TYPE_ATV", config?.get("musicVideoType")?.jsonPrimitive?.content)
+                "{}"
+            }
+
+            Innertube.next("dQw4w9WgXcQ")
+        }
+    }
+    @Test fun mobileLyricsBrowseUsesVerifiedClientAndParams() = runTest {
+        fixture {
+            Innertube.musicTransport = { request ->
+                assertEquals("https://music.youtube.com/youtubei/v1/browse", request.url)
+                assertEquals("json", request.query["alt"])
+                val body = Json.parseToJsonElement(request.body).jsonObject
+                val client = body["context"]?.jsonObject?.get("client")?.jsonObject
+                assertEquals("ANDROID_MUSIC", client?.get("clientName")?.jsonPrimitive?.content)
+                assertEquals("7.21.50", client?.get("clientVersion")?.jsonPrimitive?.content)
+                assertEquals("MPLYt_lyrics", body["browseId"]?.jsonPrimitive?.content)
+                assertFalse(body.containsKey("params"))
+                assertEquals("https://music.youtube.com", request.headers["Origin"])
+                // ytmusicapi's as_mobile changes the body client, not these headers.
+                assertFalse(request.headers.containsKey("X-YouTube-Client-Name"))
+                assertFalse(request.headers.containsKey("X-YouTube-Client-Version"))
+                "{}"
+            }
+
+            Innertube.mobileLyricsBrowse("MPLYt_lyrics")
         }
     }
     @Test fun personalReadsRequireIdentity() = runTest {

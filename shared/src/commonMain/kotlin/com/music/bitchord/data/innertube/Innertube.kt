@@ -501,14 +501,53 @@ object Innertube {
     suspend fun accountMenu(): JsonObject = postMusic("account/account_menu", requireIdentity = true) {}
 
     /**
-     * The watch queue that YouTube Music would play after [videoId] — the
-     * "RDAMVM" radio mix. Used to keep AutoPlay going past the last track.
+     * The watch queue and tab endpoints for [videoId]. The persistent-panel and
+     * music-config fields mirror ytmusicapi's `get_watch_playlist`; the Lyrics
+     * tab's `MUSIC_PAGE_TYPE_TRACK_LYRICS` browse id comes from this response.
      */
-    suspend fun next(videoId: String): JsonObject = postMusic("next") {
+    suspend fun next(videoId: String): JsonObject = postMusic(
+        endpoint = "next",
+        query = mapOf("alt" to "json"),
+    ) {
+        put("enablePersistentPlaylistPanel", true)
         put("videoId", videoId)
         put("playlistId", "RDAMVM$videoId")
         put("isAudioOnly", true)
+        put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        putJsonObject("watchEndpointMusicSupportedConfigs") {
+            putJsonObject("watchEndpointMusicConfig") {
+                put("hasPersistentPlaylistPanel", true)
+                put("musicVideoType", "MUSIC_VIDEO_TYPE_ATV")
+            }
+        }
     }
+
+    /**
+     * The mobile Lyrics browse used by ytmusicapi's `get_lyrics(timestamps=True)`.
+     * Only the per-request client identity changes: ANDROID_MUSIC 7.21.50 is the
+     * version in the verified upstream implementation. The web origin, visitor,
+     * and any session credentials stay on this one request snapshot; no shared
+     * client context is mutated, so concurrent lyric lookups cannot leak identities.
+     */
+    suspend fun mobileLyricsBrowse(browseId: String): JsonObject = postMusic(
+        endpoint = "browse",
+        query = mapOf("alt" to "json"),
+        clientOverride = MOBILE_LYRICS_CLIENT,
+    ) {
+        put("browseId", browseId)
+    }
+
+    private data class ClientOverride(
+        val name: String,
+        val version: String,
+        /** Null matches ytmusicapi, which changes the body client but not headers. */
+        val headerId: String? = null,
+    )
+
+    private val MOBILE_LYRICS_CLIENT = ClientOverride(
+        name = "ANDROID_MUSIC",
+        version = "7.21.50",
+    )
 
     /**
      * The `player` response for [videoId] as seen by [client] — the audio
@@ -1024,19 +1063,20 @@ object Innertube {
         refreshAllowed: Boolean = true,
         requireIdentity: Boolean = false,
         anonymous: Boolean = false,
+        clientOverride: ClientOverride? = null,
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
         val generation = sessionGeneration
         ensureSessionScope()
         checkSession(generation)
         val session = requestSession()
-        val clientVersion = session.clientVersion
+        val clientVersion = clientOverride?.version ?: session.clientVersion
         val safeRead = endpoint in SAFE_MUSIC_READS
         if ((!safeRead || requireIdentity) && session.cookie == null) throw NotSignedInException()
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
-                    put("clientName", "WEB_REMIX")
+                    put("clientName", clientOverride?.name ?: "WEB_REMIX")
                     put("clientVersion", clientVersion)
                     put("hl", "en")
                     put("gl", "US")
@@ -1059,8 +1099,11 @@ object Innertube {
             put("X-Origin", MUSIC_ORIGIN)
             put("Origin", MUSIC_ORIGIN)
             put("Referer", "$MUSIC_ORIGIN/")
-            put("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-            put("X-YouTube-Client-Version", clientVersion)
+            val headerId = clientOverride?.headerId
+            if (clientOverride == null || headerId != null) {
+                put("X-YouTube-Client-Name", headerId ?: WEB_REMIX_CLIENT_ID)
+                put("X-YouTube-Client-Version", clientVersion)
+            }
             session.visitor?.let { put("X-Goog-Visitor-Id", it) }
             if (!anonymous) putAll(authHeaders(session, MUSIC_ORIGIN))
         }
@@ -1075,7 +1118,15 @@ object Innertube {
                 if (safeRead && refreshAllowed) {
                     checkSession(generation)
                     updateSession { if (it.generation == generation) it.copy(scope = null) else it }
-                    return postMusic(endpoint, query, refreshAllowed = false, requireIdentity = requireIdentity, anonymous = anonymous, bodyExtras = bodyExtras)
+                    return postMusic(
+                        endpoint = endpoint,
+                        query = query,
+                        refreshAllowed = false,
+                        requireIdentity = requireIdentity,
+                        anonymous = anonymous,
+                        clientOverride = clientOverride,
+                        bodyExtras = bodyExtras,
+                    )
                 }
                 throw AuthenticationException()
             }

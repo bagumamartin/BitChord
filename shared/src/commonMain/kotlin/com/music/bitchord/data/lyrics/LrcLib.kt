@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.http.Http
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -9,7 +10,11 @@ import kotlin.math.abs
 
 /**
  * Port of upstream `data/lyrics/LrcLib.kt` — LRCLIB, free and key-less.
- * Exact `get` first, then fuzzy `search`. Line-synced LRC only.
+ * Exact `get` first, then fuzzy `search`. Plain LRC is line-synced; Enhanced LRC
+ * `<mm:ss.xx>` stamps supply word-level timings when the submission carries them.
+ *
+ * Answers are deliberately not cached in a process-wide static map. A lyric
+ * submission can change, and one lookup must never reuse another race's stale answer.
  */
 object LrcLib {
 
@@ -25,15 +30,33 @@ object LrcLib {
         val cleanTitle = title.forLyricsSearch()
         val cleanArtist = artist.artistForLyricsSearch()
         val seconds = (durationMs / 1000).toInt()
-        val exact = runCatching { exactMatch(cleanTitle, cleanArtist, seconds) }.getOrNull()
-            ?.takeIf { candidateScore(it, cleanTitle, cleanArtist, durationMs) != null }
-            ?.takeIf { !it.syncedLyrics.isNullOrBlank() }
-        val record = exact ?: runCatching {
+        val exact = try {
+            exactMatch(cleanTitle, cleanArtist, seconds)
+                ?.takeIf { candidateScore(it, cleanTitle, cleanArtist, durationMs) != null }
+                ?.takeIf { !it.syncedLyrics.isNullOrBlank() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            null
+        }
+        val record = exact ?: try {
             bestSearchHit(cleanTitle, cleanArtist, seconds, durationMs)
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            null
+        }
         val raw = record?.syncedLyrics?.takeIf { it.isNotBlank() } ?: return null
-        EnhancedLrc.parse(raw).takeIf { it.isNotEmpty() }?.let { return it }
-        return parseLrc(raw).takeIf { it.isNotEmpty() }
+        return parseSyncedLyrics(raw)
+    }
+
+    /**
+     * The `syncedLyrics` string as lyric lines, word-timed when the submission
+     * carries Enhanced LRC stamps and line-timed when it does not.
+     */
+    internal fun parseSyncedLyrics(raw: String): List<LyricLineDto>? {
+        return EnhancedLrc.parse(raw).takeIf { it.isNotEmpty() }
+            ?: parseLrc(raw).takeIf { it.isNotEmpty() }
     }
 
     private suspend fun exactMatch(title: String, artist: String, seconds: Int): Track? {
