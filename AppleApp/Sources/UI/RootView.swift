@@ -995,6 +995,13 @@ struct PlaybackPillMount: ViewModifier {
     /// is up the iPhone's pill rides on top of it instead (the iPad's per-tab
     /// inset does that on its own).
     @State private var keyboardUp = false
+    /// The area the keyboard-up pill floats in, as reported by the probe.
+    @State private var searchProbeAreaSize: CGSize = .zero
+    /// The focused native search field's frame in that area's coordinate space.
+    @State private var focusedSearchFieldFrame: CGRect?
+    /// The pill's measured height, seeded with its resting height so the first
+    /// frame after the keyboard appears is already placed correctly.
+    @State private var keyboardPillHeight: CGFloat = 56
     #endif
 
     func body(content: Content) -> some View {
@@ -1013,22 +1020,31 @@ struct PlaybackPillMount: ViewModifier {
             // down minimizes the tab bar and the pill drops into it, between
             // the selected tab and Search.
             accessory(content.tabBarMinimizeBehavior(.onScrollDown))
-                .overlay(alignment: .bottom) {
-                    if keyboardUp {
-                        PlaybackPill()
-                            // The accessory's glass is the tab bar's; out here
-                            // the pill would otherwise have none.
-                            .chromeGlass(in: Capsule())
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 8)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                .overlay(alignment: .bottom) { keyboardPill }
+                .overlay {
+                    // Fills the same area as the pill overlay, so the field
+                    // frame it reports shares the pill's coordinate space.
+                    NativeSearchFieldProbe { areaSize, fieldFrame in
+                        if searchProbeAreaSize != areaSize {
+                            searchProbeAreaSize = areaSize
+                        }
+                        if focusedSearchFieldFrame != fieldFrame {
+                            withAnimation(.smooth(duration: 0.25)) {
+                                focusedSearchFieldFrame = fieldFrame
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                     withAnimation(.smooth(duration: 0.25)) { keyboardUp = true }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                    withAnimation(.smooth(duration: 0.25)) { keyboardUp = false }
+                    withAnimation(.smooth(duration: 0.25)) {
+                        keyboardUp = false
+                        focusedSearchFieldFrame = nil
+                    }
                 }
         } else {
             fallbackMount(content)
@@ -1041,6 +1057,56 @@ struct PlaybackPillMount: ViewModifier {
     }
 
     #if os(iOS)
+    /// Where the keyboard-up pill goes relative to the focused native search
+    /// field. Both frames are measured in the probe's coordinate space — the
+    /// same space the pill overlay lays out in — so a field anchored at the
+    /// top never moves the pill, a field anchored at the bottom gets the pill
+    /// stacked above it when there is room, and only a collision with no room
+    /// above stands the pill down.
+    private var keyboardPillPlacement: KeyboardPillPlacement {
+        KeyboardPillPlacement.resolve(
+            pillFrame: CGRect(
+                x: 10,
+                y: searchProbeAreaSize.height - 8 - keyboardPillHeight,
+                width: max(searchProbeAreaSize.width - 20, 0),
+                height: keyboardPillHeight
+            ),
+            searchFieldFrame: keyboardUp ? focusedSearchFieldFrame : nil,
+            areaFrame: CGRect(origin: .zero, size: searchProbeAreaSize)
+        )
+    }
+
+    private var keyboardPillLift: CGFloat {
+        guard case .stacked(let lift) = keyboardPillPlacement else { return 0 }
+        return lift
+    }
+
+    private var keyboardPillSuppressed: Bool {
+        guard case .suppressed = keyboardPillPlacement else { return false }
+        return true
+    }
+
+    /// The pill floating above the keyboard, stacked above a bottom-anchored
+    /// search field when one collides with its resting spot.
+    @ViewBuilder
+    private var keyboardPill: some View {
+        if keyboardUp, !keyboardPillSuppressed {
+            PlaybackPill()
+                // The accessory's glass is the tab bar's; out here the pill
+                // would otherwise have none.
+                .chromeGlass(in: Capsule())
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    guard height > 0, height != keyboardPillHeight else { return }
+                    keyboardPillHeight = height
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8 + keyboardPillLift)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .animation(.smooth(duration: 0.25), value: keyboardPillLift)
+
+        }
+    }
+
     /// The bottom accessory, stood down from 26.1 while the pill rides the
     /// keyboard, so there is only ever one pill (and one zoom source for Now
     /// Playing). On 26.0 the covered one stays mounted.
@@ -1071,6 +1137,141 @@ struct PlaybackPillMount: ViewModifier {
     }
     #endif
 }
+
+#if os(iOS)
+/// Reports the frame of the native `.searchable` field that holds the
+/// keyboard, measured in the probe's own coordinate space.
+///
+/// The keyboard-up pill floats at the bottom of its area; whether that
+/// collides with the search field depends on where the system actually
+/// anchored the field — top on some devices and configurations, bottom on
+/// others — so the mount measures it instead of assuming. The probe fills the
+/// same area as the pill overlay, which puts both in one coordinate space. It
+/// draws nothing and takes no touches, and it reports nil whenever the
+/// keyboard belongs to some other field, so nothing changes for anyone not
+/// typing in a search field.
+private struct NativeSearchFieldProbe: UIViewRepresentable {
+    /// `areaSize` is the probe's bounds size; `fieldFrame` is the focused
+    /// search field's frame in the probe's coordinate space, nil when no
+    /// search field holds the keyboard.
+    var onUpdate: (CGSize, CGRect?) -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView(frame: .zero)
+        view.onUpdate = onUpdate
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.onUpdate = onUpdate
+        DispatchQueue.main.async { [weak uiView] in uiView?.recompute() }
+    }
+
+    final class ProbeView: UIView {
+        var onUpdate: ((CGSize, CGRect?) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        private var keyboardShown = false
+        private var lastReportedSize: CGSize?
+        private var lastWalk = Date.distantPast
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isOpaque = false
+            backgroundColor = .clear
+            for name in [
+                UIResponder.keyboardWillShowNotification,
+                UIResponder.keyboardDidShowNotification,
+                UIResponder.keyboardWillHideNotification,
+                UIResponder.keyboardDidHideNotification,
+            ] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    guard let self else { return }
+                    self.keyboardShown = name == UIResponder.keyboardWillShowNotification
+                        || name == UIResponder.keyboardDidShowNotification
+                    self.recompute()
+                    // The field rides up with the keyboard; re-measure as it
+                    // settles so the pill tracks the real placement.
+                    for delay in [0.05, 0.15, 0.3, 0.5] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                            self?.recompute()
+                        }
+                    }
+                })
+            }
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        deinit {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recompute()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // Walking the window's hierarchy on every layout pass while the
+            // keyboard is down would tax every scroll frame for nothing.
+            guard keyboardShown else {
+                reportSizeIfChanged()
+                return
+            }
+            // Throttle the walk during the keyboard's own layout churn.
+            guard Date().timeIntervalSince(lastWalk) > 0.05 else { return }
+            recompute()
+        }
+
+        func recompute() {
+            lastWalk = Date()
+            guard let onUpdate else { return }
+            lastReportedSize = bounds.size
+            let size = bounds.size
+            let field = keyboardShown ? Self.focusedSearchFieldFrame(relativeTo: self) : nil
+            DispatchQueue.main.async { onUpdate(size, field) }
+        }
+
+        private func reportSizeIfChanged() {
+            guard let onUpdate, bounds.size != lastReportedSize else { return }
+            lastReportedSize = bounds.size
+            let size = bounds.size
+            DispatchQueue.main.async { onUpdate(size, nil) }
+        }
+
+        /// The `.searchable` field currently holding the keyboard, as a frame
+        /// in `probe`'s coordinate space — nil when the keyboard belongs to
+        /// some other field or window, or to nothing.
+        private static func focusedSearchFieldFrame(relativeTo probe: UIView) -> CGRect? {
+            guard let window = probe.window,
+                  let field = findFocusedSearchField(in: window),
+                  field.window === window,
+                  !field.isHidden,
+                  field.alpha > 0.01
+            else {
+                return nil
+            }
+            return field.convert(field.bounds, to: probe)
+        }
+
+        private static func findFocusedSearchField(in view: UIView) -> UISearchTextField? {
+            if let field = view as? UISearchTextField, field.isFirstResponder {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findFocusedSearchField(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+    }
+}
+#endif
 
 #if os(iOS)
 /// The pill in the iPhone's bottom accessory, told whether the minimized tab
