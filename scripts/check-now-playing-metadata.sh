@@ -43,6 +43,15 @@ import sys
 from pathlib import Path
 repo, work = map(Path, sys.argv[1:])
 source = (repo / 'AppleApp/Sources/PlaybackSession/NowPlayingController.swift').read_text()
+# Preparation and direct updates must both invalidate the old artwork
+# before changing the ID, including when neither track has a thumbnail URL.
+for entry in ('func prepareForPlayback(', 'func update(id:'):
+    body = source.split(entry, 1)[1].split('\n    }', 1)[0]
+    assert 'rememberMetadata(' in body, entry
+remember = source.split('private func rememberMetadata(', 1)[1]
+before_id = remember.split('metadataKey = id', 1)[0].split('if metadataKey != id {', 1)[1].split('}', 1)[0]
+for field in ('artwork', 'artworkURL', 'lastRequestedURL', 'canvasURL', 'canvasFallbackURL'):
+    assert field + ' = nil' in before_id, field
 start = source.index('enum NowPlayingExplicitPolicy')
 open_brace = source.index('{', start)
 depth = 0

@@ -147,13 +147,6 @@ final class NowPlayingController {
                             artworkData: Data?, thumbnailUrl: String?, position: Double,
                             canNext: Bool, canPrevious: Bool, canSeek: Bool,
                             isExplicit: Bool? = nil) {
-        // A preparation for a different track must not carry the previous
-        // track's canvas into the new publish; the new track's lookup arrives
-        // later through updateAuxiliaryMetadata.
-        if metadataKey != id {
-            canvasURL = nil
-            canvasFallbackURL = nil
-        }
         self.isExplicit = isExplicit
         rememberMetadata(id: id, title: title, artist: artist, duration: duration,
                          artworkData: artworkData, thumbnailUrl: thumbnailUrl,
@@ -179,13 +172,6 @@ final class NowPlayingController {
         self.isExplicit = NowPlayingExplicitPolicy.resolved(
             stored: self.isExplicit, incoming: isExplicit, trackChanged: trackChanged
         )
-        if trackChanged {
-            artwork = nil
-            artworkURL = nil
-            lastRequestedURL = nil
-            canvasURL = nil
-            canvasFallbackURL = nil
-        }
         rememberMetadata(id: id, title: title, artist: artist, duration: duration,
                          artworkData: artworkData, thumbnailUrl: thumbnailUrl,
                          isPlaying: isPlaying, position: position)
@@ -258,7 +244,16 @@ final class NowPlayingController {
     private func rememberMetadata(id: String, title: String, artist: String, duration: Double,
                                   artworkData: Data?, thumbnailUrl: String?,
                                   isPlaying: Bool, position: Double?) {
-        if metadataKey != id { hasPublishedMetadata = false }
+        // Preparation can establish the new ID before the first update.
+        // Clear the old track's assets before either path advances the ID.
+        if metadataKey != id {
+            hasPublishedMetadata = false
+            artwork = nil
+            artworkURL = nil
+            lastRequestedURL = nil
+            canvasURL = nil
+            canvasFallbackURL = nil
+        }
         metadataKey = id
         lastTitle = title
         lastArtist = artist
