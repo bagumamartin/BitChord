@@ -14,10 +14,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 
 lyrics_pane="$repo/AppleApp/Sources/UI/NowPlaying/LyricsPane.swift"
+lyrics_rows="$repo/AppleApp/Sources/UI/NowPlaying/LyricsRows.swift"
 share_card="$repo/AppleApp/Sources/UI/NowPlaying/LyricShareCard.swift"
 if ! grep -Fq 'private let maxSharedCharacters = 250' "$lyrics_pane" ||
    ! grep -Fq 'selection.isEmpty || nextTotal <= maxSharedCharacters' "$lyrics_pane" ||
-   ! grep -Fq 'lyricTextIsRightToLeft(line.text)' "$lyrics_pane" ||
+   ! grep -Fq 'lyricTextIsRightToLeft(line.text)' "$lyrics_rows" ||
    ! grep -Fq 'PHAssetCreationRequest.forAsset()' "$lyrics_pane" ||
    ! grep -Fq 'storyFormat: storyCardFormat' "$lyrics_pane" ||
    ! grep -Fq 'renderer.scale = 2' "$lyrics_pane" ||

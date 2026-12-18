@@ -13,10 +13,10 @@ private final class ArtworkFetchCount: @unchecked Sendable {
 }
 
 enum ArtworkChecks {
-    private static func fixture() -> Data {
-        let context = CGContext(data: nil, width: 300, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+    private static func fixture(_ pixelSize: Int = 300) -> Data {
+        let context = CGContext(data: nil, width: pixelSize, height: pixelSize, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: CGFloat(pixelSize), height: CGFloat(pixelSize)))
         let data = NSMutableData()
         let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
         CGImageDestinationAddImage(destination, context.makeImage()!, nil)
@@ -32,36 +32,42 @@ enum ArtworkChecks {
         try Data("owned audio".utf8).write(to: owner)
         let small = "https://offline-artwork.invalid/cover=w88-h88-l90-rj"
         let large = "https://offline-artwork.invalid/cover=w1200-h1200-l90-rj"
-        let image = fixture(), store = OfflineArtworkStore(audioDirectories: [audio], imageDirectory: images)
+        let image = fixture(), upgradedImage = fixture(1200), store = OfflineArtworkStore(audioDirectories: [audio], imageDirectory: images)
         let calls = ArtworkFetchCount()
-        let requests = ArtworkRequests(store: store) { _, _ in calls.increment(); return image }
+        let requests = ArtworkRequests(store: store) { url, _ in
+            calls.increment()
+            return url == small ? image : upgradedImage
+        }
         let first = await requests.data(url: small, headers: [:])
         let second = await requests.data(url: large, headers: [:])
-        check(first != nil && first == second && calls.value == 1, "all cover sizes reuse one downloaded artwork image")
+        check(first != nil && second != nil && first != second && calls.value == 2,
+              "a larger cover request upgrades a smaller downloaded artwork image")
+        let reused = await requests.data(url: large, headers: [:])
+        check(reused != nil && reused == second && calls.value == 2, "the upgraded cover satisfies later requests at the same size")
         await store.retain(data: first!, url: small, headers: [:], audioPath: owner.path)
         DiskCache.clearFolder(images)
         let coldStore = OfflineArtworkStore(audioDirectories: [audio], imageDirectory: images)
         let coldCalls = ArtworkFetchCount()
         let offline = ArtworkRequests(store: coldStore) { _, _ in coldCalls.increment(); return nil }
         let restored = await offline.data(url: large, headers: [:])
-        check(restored != nil && coldCalls.value == 0, "a song's cover survives image-cache clearing and a cold offline relaunch")
+        check(restored != nil && coldCalls.value == 1, "a smaller saved cover survives image-cache clearing after the larger offline request fails")
         let local = await LocalArtwork.shared.data(for: LocalArtwork.reference(path: owner.path))
         check(local != nil, "downloaded-file artwork references read the preserved sidecar offline")
         let copied = audio.appendingPathComponent("copied.wav"); try Data("another owner".utf8).write(to: copied)
         let didCopy = await coldStore.copy(from: owner.path, to: copied.path)
         try FileManager.default.removeItem(at: owner); OfflineArtworkStore.remove(audioPath: owner.path)
-        let afterCopy = await coldStore.cachedData(url: large, headers: [:])
+        let afterCopy = await coldStore.cachedData(url: large, headers: [:], acceptSmaller: true)
         check(didCopy && afterCopy != nil, "copying a cover preserves its original URL identity for another audio owner")
         try FileManager.default.removeItem(at: copied); OfflineArtworkStore.remove(audioPath: copied.path)
-        let removed = await coldStore.cachedData(url: large, headers: [:])
+        let removed = await coldStore.cachedData(url: large, headers: [:], acceptSmaller: true)
         check(removed == nil, "deleted audio cannot keep a stale protected artwork lookup alive")
 
         let privateOwner = audio.appendingPathComponent("private.wav"); try Data("private audio".utf8).write(to: privateOwner)
         await coldStore.retain(data: image, url: small, headers: ["Authorization": "fixture-A"], audioPath: privateOwner.path)
-        let otherAccount = await coldStore.cachedData(url: large, headers: ["Authorization": "fixture-B"])
+        let otherAccount = await coldStore.cachedData(url: small, headers: ["Authorization": "fixture-B"])
         check(otherAccount == nil, "offline artwork remains isolated by request credentials")
         await coldStore.retain(data: image, url: small, headers: ["Authorization": "fixture-B"], audioPath: privateOwner.path)
-        let staleAccount = await coldStore.cachedData(url: large, headers: ["Authorization": "fixture-A"])
+        let staleAccount = await coldStore.cachedData(url: small, headers: ["Authorization": "fixture-A"])
         check(staleAccount == nil, "replacing a protected cover cannot reuse a stale credential alias")
         let invalidOwner = audio.appendingPathComponent("invalid.wav"); try Data("audio".utf8).write(to: invalidOwner)
         let bad = await coldStore.retain(data: Data("not an image".utf8), url: small, headers: [:], audioPath: invalidOwner.path)
@@ -74,9 +80,15 @@ enum ArtworkChecks {
         check(missingCover == nil && repairedReference != missingReference && repaired != nil, "a late cover repair invalidates the earlier missing-artwork cache")
         let legacyURL = "https://legacy-artwork.invalid/cover=w256-h256-l90-rj"
         let legacyKey = SHA256.hash(data: Data(legacyURL.utf8)).map { String(format: "%02x", $0) }.joined()
-        try image.write(to: images.appendingPathComponent(legacyKey))
-        let migrated = await coldStore.cachedData(url: legacyURL.replacingOccurrences(of: "256", with: "1200"), headers: [:])
-        check(migrated != nil, "older cached thumbnails supply a larger offline display without another request")
+        let legacyFile = images.appendingPathComponent(legacyKey)
+        try image.write(to: legacyFile)
+        let largeLegacyURL = legacyURL.replacingOccurrences(of: "256", with: "1200")
+        let notLargeEnough = await coldStore.cachedData(url: largeLegacyURL, headers: [:])
+        try FileManager.default.removeItem(at: legacyFile)
+        let migrated = await coldStore.cachedData(url: largeLegacyURL, headers: [:], acceptSmaller: true)
+        let stillNotLargeEnough = await coldStore.cachedData(url: largeLegacyURL, headers: [:])
+        check(notLargeEnough == nil && migrated != nil && stillNotLargeEnough == nil,
+              "older cached thumbnails migrate as offline stand-ins without satisfying larger requests")
 
         let cacheRoot = root.appendingPathComponent("artwork-stream-cache")
         let cache = StreamFileCache(directory: cacheRoot, artworkStore: coldStore)
