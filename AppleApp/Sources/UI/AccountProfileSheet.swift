@@ -499,29 +499,68 @@ struct Avatar: View {
     let url: String?
     let name: String
     let side: CGFloat
+    /// Where the avatar is mounted, which decides who draws the glass behind
+    /// it. Defaults to the floating chrome every existing call site draws.
+    var host: AvatarHost = .floating
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(.clear)
+        pane(
+            ZStack {
+                Circle()
+                    .fill(.clear)
 
-            Group {
-                if let url, let address = URL(string: url) {
-                    AsyncImage(url: address) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            monogram
+                Group {
+                    if let url, let address = URL(string: url) {
+                        AsyncImage(url: address) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    // Bounded at the image itself, not only by
+                                    // the avatar's outer frame: a resizable
+                                    // image inside AsyncImage takes whatever
+                                    // its host proposes, and a toolbar item's
+                                    // measurement pass can propose unbounded
+                                    // space — which is how a loaded photo
+                                    // rendered oversized and square in the Mac
+                                    // titlebar.
+                                    .frame(width: side, height: side)
+                                    .clipShape(Circle())
+                            } else {
+                                monogram
+                            }
                         }
+                    } else {
+                        monogram
                     }
-                } else {
-                    monogram
                 }
             }
-        }
-        .frame(width: side, height: side)
-        .chromeGlass(in: Circle())
+            .frame(width: side, height: side)
+        )
         .clipShape(Circle())
+    }
+
+    /// The glass behind the avatar, drawn by the avatar itself or left to the
+    /// host toolbar per `AvatarHost`.
+    @ViewBuilder
+    private func pane<Content: View>(_ content: Content) -> some View {
+        if host.drawsOwnPane(liquidGlassOS: Self.liquidGlassOS) {
+            content.chromeGlass(in: Circle())
+        } else {
+            // The toolbar draws its own glass around the item on Liquid Glass
+            // systems; a second lens inside it is what escaped the titlebar.
+            content.toolbarChrome(in: Circle())
+        }
+    }
+
+    /// Liquid Glass availability, read with `#available` and handed to the
+    /// pure `AvatarHost` policy so the policy stays unit-testable.
+    private static var liquidGlassOS: Bool {
+        #if os(macOS)
+        if #available(macOS 26.0, *) { return true } else { return false }
+        #else
+        if #available(iOS 26.0, *) { return true } else { return false }
+        #endif
     }
 
     private var monogram: some View {

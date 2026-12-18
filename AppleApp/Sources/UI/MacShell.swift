@@ -171,10 +171,14 @@ private struct MacAccountToolbarButton: View {
         } label: {
             Group {
                 if auth.signedIn, let photo = auth.accountPhotoUrl {
-                    Avatar(url: photo, name: auth.accountName ?? "Account", side: 24)
+                    // Mounted in the titlebar: the toolbar draws the glass on
+                    // Liquid Glass systems, and the loaded photo is bounded at
+                    // the image itself, so neither the picture nor a second
+                    // glass lens can escape the item (see `AvatarHost`).
+                    Avatar(url: photo, name: auth.accountName ?? "Account", side: 24, host: .macToolbar)
                         .clipShape(Circle())
                 } else if auth.signedIn, let name = auth.accountName, !name.isEmpty {
-                    Avatar(url: nil, name: name, side: 24)
+                    Avatar(url: nil, name: name, side: 24, host: .macToolbar)
                         .clipShape(Circle())
                 } else {
                     Image(systemName: "person.crop.circle")
