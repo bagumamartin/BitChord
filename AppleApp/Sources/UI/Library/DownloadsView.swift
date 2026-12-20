@@ -152,7 +152,9 @@ struct DownloadsView: View {
             local.restoreViewPreferences()
         }
         .sheet(isPresented: $showDownloadManager) { DownloadManagerView() }
+        #if os(iOS)
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Manage downloads", systemImage: "arrow.down.circle") { showDownloadManager = true } } }
+        #endif
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
                 local.scanPicked(url)
@@ -190,10 +192,12 @@ struct DownloadsView: View {
             heroArtworkTile(side: 200)
             VStack(alignment: .leading, spacing: 6) {
                 heroTitleColumn
-                Spacer(minLength: 16)
+                    .padding(.top, 18)
+                Spacer(minLength: 12)
                 heroActionBar
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 200)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -311,6 +315,8 @@ struct DownloadsView: View {
                 .contentShape(Circle())
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .accessibilityLabel("Sort downloads")
     }
 
@@ -334,6 +340,7 @@ struct DownloadsView: View {
 
     private var moreMenuButton: some View {
         Menu {
+            Button("Manage Downloads…") { showDownloadManager = true }
             Button("Downloads Settings") { openDownloadsSettings() }
             Button("Scan Local Folder…") { pickFolder() }
             if !store.items.isEmpty {
@@ -348,6 +355,8 @@ struct DownloadsView: View {
                 .contentShape(Circle())
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .accessibilityLabel("More downloads actions")
     }
 
