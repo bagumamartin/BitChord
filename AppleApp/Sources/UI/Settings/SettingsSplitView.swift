@@ -13,20 +13,22 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
     @ViewBuilder let detail: (Section) -> Detail
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: $selection) {
                 ForEach(sections) { section in
                     sidebarLabel(section)
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 190, ideal: 240)
+            .navigationSplitViewColumnWidth(min: 260, ideal: 290, max: 340)
+            .toolbar(removing: .sidebarToggle)
             #if os(iOS)
             .searchable(
                 text: $searchText,
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Search settings"
             )
+            .navigationBarTitleDisplayMode(.inline)
             #else
             .searchable(
                 text: $searchText,

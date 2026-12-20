@@ -342,23 +342,6 @@ struct SettingsView: View {
             case .about: return "info.circle"
             }
         }
-
-        /// The tint behind this section's sidebar icon, harmonized with the
-        /// app's `#FA2D57` accent. Each category gets a distinct but related
-        /// hue so the sidebar reads at a glance, the way System Settings does.
-        var iconTint: Color {
-            switch self {
-            case .sources: return .orange
-            case .account: return Color.accentColor
-            case .audioQuality: return .purple
-            case .downloads: return .blue
-            case .playback: return .green
-            case .appearance: return .pink
-            case .yourData: return .teal
-            case .advanced: return .gray
-            case .about: return .indigo
-            }
-        }
     }
 
     // MARK: - Rows
@@ -587,7 +570,9 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tint(Color.accentColor)
+            .navigationTitle("Settings")
             #if os(iOS)
+            .navigationBarTitleDisplayMode(.large)
             .searchable(
                 text: $search,
                 placement: .navigationBarDrawer(displayMode: .always),
@@ -650,17 +635,10 @@ struct SettingsView: View {
                 NavigationLink(value: section) {
                     HStack(spacing: 10) {
                         Image(systemName: section.systemImage)
-                            .scaledFont(size: 14, weight: .semibold)
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(section.iconTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(section.title)
-                            Text(sectionSummary(section))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                            .scaledFont(size: 18, weight: .medium)
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 24, height: 24)
+                        Text(section.title)
                     }
                     .padding(.vertical, 2)
                 }
@@ -757,27 +735,6 @@ struct SettingsView: View {
     @ViewBuilder private func settingsSectionPage(_ section: SettingsSection) -> some View {
         if section == .sources { SourcesView() }
         else { settingsSectionForm(section).navigationTitle(section.title) }
-    }
-
-    private func sectionSummary(_ section: SettingsSection) -> String {
-        switch section {
-        case .sources:
-            let state = SourceListState.shared
-            guard state.hasLoaded else { return "Addons, source order, renewal and your libraries" }
-            let enabled = state.configs.filter { $0.enabled }.count
-            let attention = state.loadError != nil || state.configs.contains { config in
-                config.enabled && (state.health[config.id]?.name == "rejected" || state.health[config.id]?.name == "unreachable")
-            }
-            return "\(enabled) enabled" + (attention ? " · needs attention" : "")
-        case .audioQuality: return "Requested quality, decoded format, effects and device output"
-        case .playback: return "Queue, transitions, speed and background playback"
-        case .downloads: return "Offline quality, local folders and temporary storage"
-        case .appearance: return "Player, lyrics, language and visual preferences"
-        case .account: return "Sign-in, sharing and connected services"
-        case .advanced: return "Models, analysis, performance and version alignment"
-        case .yourData: return "Listening history, export and importing a backup"
-        case .about: return "Installed build, latest release and installation"
-        }
     }
 
     private func announceSettingsSearchResults(_ message: String) {

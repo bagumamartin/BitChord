@@ -45,7 +45,7 @@ struct SourcesView: View {
     typealias Health = SourceHealthSnapshot
 
     var body: some View {
-        List {
+        Form {
             if let error = sourceState.loadError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -53,36 +53,78 @@ struct SourcesView: View {
                         .disabled(sourceState.loading)
                 }
             } else if sourceState.loading && configs.isEmpty {
-                ProgressView("Loading sources…")
+                Section {
+                    ProgressView("Loading sources…")
+                }
             }
+
             Section {
                 rowsView
                 Button {
                     editing = .newAddon()
                 } label: {
-                    Label("Add an addon", systemImage: "plus.circle")
+                    Label("Add Source…", systemImage: "plus.circle.fill")
+                        .foregroundStyle(Color.accentColor)
                 }
                 .disabled(sourceState.changing != nil)
             } header: {
-                Text("Sources, tried in this order")
+                Text("Sources")
             } footer: {
-                orderFooter
+                Text("Tried from top to bottom. YouTube Music is the fallback.")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Track Length Tolerance")
+                        Spacer()
+                        Text("\(upgradeLengthSlackSeconds) s")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(upgradeLengthSlackSeconds) },
+                            set: { upgradeLengthSlackSeconds = Int($0.rounded()) }
+                        ),
+                        in: Double(AppSettings.shared.MIN_UPGRADE_LENGTH_SLACK_SECONDS)...Double(AppSettings.shared.MAX_UPGRADE_LENGTH_SLACK_SECONDS),
+                        step: 1
+                    )
+                    .accessibilityLabel("Track Length Tolerance")
+                    .accessibilityValue("\(upgradeLengthSlackSeconds) seconds")
+                    .onChange(of: upgradeLengthSlackSeconds) { _, value in
+                        AppSettings.shared.setUpgradeLengthSlackSeconds(value: Int32(value))
+                    }
+                }
+                .padding(.vertical, 4)
+
+                DisclosureGroup("How source matching works") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Sources are tried from top to bottom.")
+                        Text("A source is skipped when it is disabled, unreachable, or missing the track.")
+                        Text("Sources above YouTube Music can replace its recording when they return a better version.")
+                        Text("Track Length Tolerance sets how closely a replacement must match the original duration.")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                }
+            } header: {
+                Text("Matching")
+            } footer: {
+                Text("Maximum duration difference allowed for a replacement stream.")
             }
 
             Section {
                 webDavRow
             } header: {
-                Text("Your libraries")
+                Text("Self-Hosted Libraries")
             } footer: {
-                Text("A library you host yourself, played from the server rather than from a catalogue. It takes no part in the ranking above — it holds your own files, so it is not standing in for anything.")
-                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                Text("Plays your own hosted library separately from streaming sources.")
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #else
-        .listStyle(.inset)
-        #endif
+        .formStyle(.grouped)
+        .tint(Color.accentColor)
         .navigationTitle("Sources")
         #if os(iOS)
         // The addons' priority is drag-reorderable, so edit mode is needed — but
@@ -134,7 +176,7 @@ struct SourcesView: View {
     /// The rows, one at a time, each carrying its own health and its own switch.
     ///
     /// Broken out of `body` because the row takes eight things and the type
-    /// checker gives up on the whole `List` when it is inlined with them.
+    /// checker gives up on the whole `Form` when it is inlined with them.
     @ViewBuilder
     private var rowsView: some View {
         ForEach(Array(rows.enumerated()), id: \.element.id) { index, config in
@@ -179,39 +221,41 @@ struct SourcesView: View {
         .onMove(perform: moveAddons)
     }
 
-    /// The WebDAV share: its address, whether it answers, and the three things that
+    /// The WebDAV share: its address, whether it answers, and the action that
     /// can be done about it.
     ///
     /// One row rather than a section of controls, because there is exactly one share
     /// and the row answers the only question that has an answer: *is it set up, and
     /// where*. Everything else about it belongs in the editor.
     private var webDavRow: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "cloud")
-                .font(.title3)
-                .foregroundStyle(.primary)
-                .frame(width: 26)
+        HStack(spacing: 12) {
+            Image(systemName: "externaldrive.connected.to.line.below")
+                .scaledFont(size: 18, weight: .medium)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24, height: 24)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("WebDAV")
                     .font(.body)
-                Text(webDavStore.subtitle)
+                Text(webDavStore.isConfigured ? webDavStore.subtitle : "Not set up")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 8)
 
             if webDavStore.isConfigured {
-                Button("Edit") { editingWebDav = true }
+                Button("Manage") { editingWebDav = true }
                     .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
             } else {
                 Button("Set Up") { editingWebDav = true }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
             }
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .onTapGesture { editingWebDav = true }
@@ -223,72 +267,6 @@ struct SourcesView: View {
         var parts = ["WebDAV"]
         parts.append(webDavStore.isConfigured ? "Set up at \(webDavStore.url)" : "Not set up")
         return parts.joined(separator: ", ")
-    }
-
-    @ViewBuilder
-    private var orderFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DisclosureGroup("Why a source may be skipped") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("BitChord can skip a source when it is disabled, unreachable, missing a matching recording, or unable to improve the selected track's audio quality.")
-                    if let current = controller.current {
-                        let decision = controller.sourceDecisionNotes[current.id]
-                            ?? "Playing from \(controller.playbackSourceName ?? "the selected source")."
-                        Text("Current track: \(current.title) · \(decision)")
-                            .font(.caption)
-                    } else {
-                        Text("Play a track to see its source decision here.")
-                            .font(.caption)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-            }
-            Text("Reachable means the provider answered its checks. Audio quality is verified separately for each track.")
-            Text("If a source does not have a track or cannot be reached, BitChord tries the next one. Sources above YouTube can replace its recording when they return a better version.")
-            if !AudioRouteState.shared.carriesLossless {
-                Text("Bluetooth compresses the output. Choosing Lossless still allows lossless sources; addons that require a lossless output need a speaker or wired connection.")
-            }
-            if cappedByQuality {
-                Text("This connection is set below High quality, so streams are transcoded to fit that limit. Downloads are unaffected.")
-            } else if !anyLosslessSource {
-                Text("No enabled source can provide lossless audio. Add an addon to play lossless files without transcoding.")
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Track Length Tolerance")
-                            .foregroundStyle(.primary)
-                        Text("Maximum duration difference allowed for a replacement stream")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Text("\(upgradeLengthSlackSeconds) s")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(upgradeLengthSlackSeconds) },
-                        set: { upgradeLengthSlackSeconds = Int($0.rounded()) }
-                    ),
-                    in: Double(AppSettings.shared.MIN_UPGRADE_LENGTH_SLACK_SECONDS)...Double(AppSettings.shared.MAX_UPGRADE_LENGTH_SLACK_SECONDS),
-                    step: 1
-                )
-                .accessibilityLabel("Track Length Tolerance")
-                .accessibilityValue("\(upgradeLengthSlackSeconds) seconds")
-                .onChange(of: upgradeLengthSlackSeconds) { _, value in
-                    AppSettings.shared.setUpgradeLengthSlackSeconds(value: Int32(value))
-                }
-            }
-            .padding(.top, 6)
-            Text("A larger tolerance accepts more source matches; a smaller tolerance is stricter. The default is 3 seconds.")
-        }
-        .foregroundStyle(.secondary)
-        .lineLimit(nil)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Nil for a source that cannot be switched off, which the row renders as a
@@ -307,7 +285,7 @@ struct SourcesView: View {
     }
 
     private var jioSaavnWarning: String {
-        "JioSaavn matches by searching its own catalogue, which can select a different version of a song — a live take, a remix, the wrong release. YouTube's own recording is what you picked; this is not it."
+        "JioSaavn matches by searching its own catalogue, which can select a different version of a song: a live take, a remix, the wrong release. YouTube's own recording is what you picked; this is not it."
     }
 
     // MARK: - The list
@@ -351,16 +329,8 @@ struct SourcesView: View {
 
     private var ceilingLabel: String { AudioQuality(name: ceilingName).label }
 
-    private var cappedByQuality: Bool { ceilingName != "LOSSLESS" }
-
     private func ceilingPermits(_ kind: String) -> Bool {
         SourceResolverBridge.shared.activeCeilingPermits(kind: kind)
-    }
-
-    /// Asked of the kinds rather than of one source, so a source added later
-    /// answers this on its own terms instead of being invisible to it.
-    private var anyLosslessSource: Bool {
-        configs.contains { $0.enabled && $0.isComplete && $0.canServeLossless }
     }
 
     // MARK: - Loading and probing
@@ -497,19 +467,19 @@ private struct SourceRow: View {
 
         HStack(spacing: 10) {
             Text("\(position)")
-                .font(.body)
+                .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .frame(width: 20, alignment: .trailing)
                 .opacity(dimmed ? 0.4 : 1)
 
             Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(.primary)
-                .frame(width: 26)
+                .scaledFont(size: 18, weight: .medium)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24, height: 24)
                 .opacity(dimmed ? 0.4 : 1)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 if let onClick {
                     Button(action: onClick) { description }
                         .buttonStyle(.plain)
@@ -549,30 +519,41 @@ private struct SourceRow: View {
             }
             if let handle { handle().disabled(changing) }
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
     }
 
     private var description: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(config.displayName).font(.body).lineLimit(1)
-            statusLine.font(.subheadline).foregroundStyle(lineColour).lineLimit(2)
-            if config.kind == "ADDON" {
-                Text(renewalDescription).font(.caption).foregroundStyle(.secondary)
-            }
-            if let checkedAt = health?.checkedAt, config.enabled && !probing {
-                Text("Checked \(checkedAt.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text(statusText)
+                .font(.subheadline)
+                .foregroundStyle(lineColour)
+                .lineLimit(1)
         }
         .opacity(!config.enabled || skippedByQuality ? 0.4 : 1)
     }
 
-    private var renewalDescription: String {
-        if config.refreshUrlUnavailable == true { return "Renewal link unavailable · unlock your device or Keychain" }
-        return config.refreshEnabled == true ? "Automatic renewal on · renews when needed" : "Automatic renewal off · configure in Edit source"
+    /// A concise one-line status: capability plus readiness, never a sentence.
+    private var statusText: String {
+        if !config.enabled { return "Off" }
+        if !config.isComplete { return "Setup needed" }
+        if config.kind == "JIOSAAVN" { return "Use with caution" }
+        if skippedByQuality { return "Quality limited" }
+        if probing { return "Checking…" }
+
+        let capability = config.canServeLossless ? "Lossless" : "Lossy"
+        if let health {
+            switch health.name {
+            case "ok": return "\(capability) · Ready"
+            case "rejected": return "Needs attention"
+            default: return "Unreachable"
+            }
+        }
+        if config.needsServer { return capability }
+        return config.labels.prefix(2).joined(separator: " · ")
     }
 
     private var icon: String {
@@ -580,36 +561,6 @@ private struct SourceRow: View {
         case "ADDON", "MODULE", "CUSTOM_MODULE": return "puzzlepiece.extension"
         case "JIOSAAVN": return "waveform"
         default: return "play.circle"
-        }
-    }
-
-    @ViewBuilder
-    private var statusLine: some View {
-        if !config.enabled {
-            Text("Off · not checked or used for playback")
-        } else if !config.isComplete {
-            Text("Tap to finish setting up")
-        } else if config.kind == "JIOSAAVN" {
-            Text("May match the wrong version of a song. Enable at your own risk.")
-        } else if skippedByQuality {
-            Text("Not used on \(onMetered ? "mobile data" : "Wi-Fi") · quality is set to \(ceiling)")
-        } else if probing {
-            Text("Checking…").foregroundStyle(.secondary)
-        } else if let health {
-            switch health.name {
-            case "ok":
-                Text(["Reachable", health.detail, config.labels.prefix(3).joined(separator: " · ")]
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " · "))
-            case "rejected":
-                Text("Needs attention · \(health.detail)")
-            default:
-                Text("Can’t reach it right now · \(health.detail)")
-            }
-        } else if config.needsServer {
-            Text("Not checked yet").foregroundStyle(.secondary)
-        } else {
-            Text(config.labels.prefix(3).joined(separator: " · "))
         }
     }
 
