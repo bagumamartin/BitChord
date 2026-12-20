@@ -377,6 +377,7 @@ struct RootView: View {
             case .librarySubscriptions: LibraryView(lockedSection: .subscriptions)
             case .libraryMadeForYou: LibraryView(lockedSection: .madeForYou)
             case .libraryDownloads: LibraryView(lockedSection: .downloads)
+            case .libraryOnDevice: LibraryView(lockedSection: .ondevice)
             case .libraryWebDav: LibraryView(lockedSection: .webdav)
             default: LibraryView(lockedSection: .youtube)
             }
@@ -394,6 +395,7 @@ struct RootView: View {
         (.librarySubscriptions, "Subscriptions", "bell"),
         (.libraryMadeForYou, "Made for You", "person.crop.square"),
         (.libraryDownloads, "Downloads", "arrow.down.circle"),
+        (.libraryOnDevice, "On Device", "music.note.house"),
         (.libraryPlaylists, "Playlists", "music.note.list"),
     ]
     #endif
@@ -529,6 +531,7 @@ struct RootView: View {
                 macSideRow(.subscriptions, "Subscriptions", "bell")
                 macSideRow(.madeForYou, "Made for You", "person.crop.square")
                 macSideRow(.downloads, "Downloads", "arrow.down.circle")
+                macSideRow(.onDevice, "On Device", "music.note.house")
                 macSideRow(.playlists, "Playlists", "music.note.list")
                 if WebDavStore.shared.isConfigured {
                     macSideRow(.webdav, "WebDAV", "cloud")
@@ -631,6 +634,8 @@ struct RootView: View {
             LibraryView(lockedSection: .madeForYou)
         case .downloads:
             LibraryView(lockedSection: .downloads)
+        case .onDevice:
+            LibraryView(lockedSection: .ondevice)
         case .webdav:
             LibraryView(lockedSection: .webdav)
         case .search:
@@ -862,7 +867,7 @@ struct RootView: View {
 /// playlists.
 enum MacSide: Hashable {
     case home, explore, recent, songs, albums, artists, playlists
-    case subscriptions, madeForYou, downloads, webdav, search
+    case subscriptions, madeForYou, downloads, onDevice, webdav, search
     case playlist(id: String, title: String)
 
     /// A deep link or a menu item names one of the canonical tabs; the sidebar
@@ -879,6 +884,7 @@ enum MacSide: Hashable {
         case .librarySubscriptions: self = .subscriptions
         case .libraryMadeForYou: self = .madeForYou
         case .libraryDownloads: self = .downloads
+        case .libraryOnDevice: self = .onDevice
         case .libraryWebDav: self = .webdav
         case .search: self = .search
         }
@@ -898,6 +904,7 @@ enum MacSide: Hashable {
         case .subscriptions: .librarySubscriptions
         case .madeForYou: .libraryMadeForYou
         case .downloads: .libraryDownloads
+        case .onDevice: .libraryOnDevice
         case .webdav: .libraryWebDav
         case .search: .search
         }

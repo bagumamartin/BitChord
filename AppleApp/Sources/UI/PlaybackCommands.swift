@@ -205,6 +205,7 @@ struct PlaybackCommands: Commands {
             Button("Artists") { appModel.requestedTab = .libraryArtists }
             Button("Made for You") { appModel.requestedTab = .libraryMadeForYou }
             Button("Subscriptions") { appModel.requestedTab = .librarySubscriptions }
+            Button("On Device") { appModel.requestedTab = .libraryOnDevice }
             Button("WebDAV") { appModel.requestedTab = .libraryWebDav }
 
             Divider()

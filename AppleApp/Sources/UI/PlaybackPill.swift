@@ -185,7 +185,7 @@ struct PlaybackPill: View {
         let compact = pillWidth < 860
         return HStack(spacing: tight ? 10 : 16) {
             HStack(spacing: 4) {
-                pillButton("Shuffle", icon: .bchShuffle) {
+                pillButton("Shuffle", system: "shuffle") {
                     controller.toggleShuffle()
                 }
                 .foregroundStyle(controller.shuffleEnabled ? Color.accentColor : .primary)
@@ -224,11 +224,15 @@ struct PlaybackPill: View {
                 .disabled(!controller.canPlayNext)
 
                 Button {
-                    controller.cycleRepeat()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        controller.cycleRepeat()
+                    }
                 } label: {
-                    RepeatGlyph(mode: controller.repeatMode, size: 15)
+                    Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
+                        .font(.system(size: 15, weight: .semibold))
                         .frame(width: 32, height: 32)
                         .contentShape(.rect)
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(controller.repeatMode == .off ? .primary : Color.accentColor)

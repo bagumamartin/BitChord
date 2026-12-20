@@ -591,6 +591,7 @@ final class AppModel {
         case libraryYouTube = 4, librarySongs = 5, libraryAlbums = 6
         case libraryArtists = 7, libraryDownloads = 8, libraryWebDav = 10
         case libraryPlaylists = 11, librarySubscriptions = 12, libraryMadeForYou = 15
+        case libraryOnDevice = 13
         /// One of the listener's own playlists, opened from the iPad sidebar.
         /// Which one is the sidebar's state; the tab only gives it a page.
         case sidebarPlaylist = 16

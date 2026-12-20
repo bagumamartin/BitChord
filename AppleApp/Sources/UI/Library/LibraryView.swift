@@ -22,13 +22,14 @@ struct LibraryView: View {
     var hostsWindowControls: Bool = false
 
     enum Section: String, CaseIterable, Identifiable {
-        case youtube, songs, albums, artists, playlists, subscriptions, madeForYou, downloads, webdav
+        case youtube, songs, albums, artists, playlists, subscriptions, madeForYou, downloads, ondevice, webdav
         var id: String { rawValue }
         var label: String {
             switch self {
             case .youtube: "Recently Played"
             case .webdav: "WebDAV"
             case .madeForYou: "Made for You"
+            case .ondevice: "On Device"
             default: rawValue.capitalized
             }
         }
@@ -144,6 +145,7 @@ struct LibraryView: View {
         case .subscriptions: SavedShelfView(shelfName: "Subscriptions", title: "Subscriptions", emptySubtitle: "Channels you subscribe to show up here.")
         case .madeForYou: MadeForYouView()
         case .downloads: DownloadsView()
+        case .ondevice: OnDeviceView()
         case .webdav: WebDavLibraryView()
         }
     }
