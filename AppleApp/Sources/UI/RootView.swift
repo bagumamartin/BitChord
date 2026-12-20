@@ -391,10 +391,10 @@ struct RootView: View {
         (.libraryArtists, "Artists", "music.mic"),
         (.libraryAlbums, "Albums", "square.stack"),
         (.librarySongs, "Songs", "music.note"),
-        (.libraryMadeForYou, "Made for You", "person.crop.square"),
-        (.libraryPlaylists, "Playlists", "music.note.list"),
         (.librarySubscriptions, "Subscriptions", "bell"),
+        (.libraryMadeForYou, "Made for You", "person.crop.square"),
         (.libraryDownloads, "Downloads", "arrow.down.circle"),
+        (.libraryPlaylists, "Playlists", "music.note.list"),
     ]
     #endif
 
@@ -514,37 +514,35 @@ struct RootView: View {
     }
 
     private var macSidebar: some View {
-        List(selection: macSideBinding) {
-            Section {
-                sideRow(.home, "Home", "house")
-                sideRow(.explore, "Explore", "square.grid.2x2")
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                macSideRow(.home, "Home", "house")
+                macSideRow(.explore, "Explore", "square.grid.2x2")
                 // Music keeps Search with the top-level destinations.
-                sideRow(.search, "Search", "magnifyingglass")
-            }
-            Section("Library") {
-                sideRow(.recent, "Recently Played", "clock")
-                sideRow(.artists, "Artists", "music.mic")
-                sideRow(.albums, "Albums", "square.stack")
-                sideRow(.songs, "Songs", "music.note")
-                sideRow(.madeForYou, "Made for You", "person.crop.square")
-                sideRow(.playlists, "Playlists", "music.note.list")
-                sideRow(.subscriptions, "Subscriptions", "bell")
-                sideRow(.downloads, "Downloads", "arrow.down.circle")
+                macSideRow(.search, "Search", "magnifyingglass")
+
+                macSectionHeader("Library")
+                macSideRow(.recent, "Recently Played", "clock")
+                macSideRow(.artists, "Artists", "music.mic")
+                macSideRow(.albums, "Albums", "square.stack")
+                macSideRow(.songs, "Songs", "music.note")
+                macSideRow(.subscriptions, "Subscriptions", "bell")
+                macSideRow(.madeForYou, "Made for You", "person.crop.square")
+                macSideRow(.downloads, "Downloads", "arrow.down.circle")
+                macSideRow(.playlists, "Playlists", "music.note.list")
                 if WebDavStore.shared.isConfigured {
-                    sideRow(.webdav, "WebDAV", "cloud")
+                    macSideRow(.webdav, "WebDAV", "cloud")
                 }
-            }
-            // Music's own section. It is the reason this sidebar is a split view:
-            // the adaptable TabView could not draw it.
-            if !macPlaylists.isEmpty {
-                Section("Playlists") {
+
+                // Music's own section. It is the reason this sidebar is a split view:
+                // the adaptable TabView could not draw it.
+                if !macPlaylists.isEmpty {
+                    macSectionHeader("Playlists")
                     // Liked Music heads the list, as it heads the Playlists
                     // page and the iPad sidebar: YouTube's own playlist of
                     // what was liked, which the account's list leaves out.
                     if auth.signedIn {
-                        Label {
-                            Text("Liked Music")
-                        } icon: {
+                        macPlaylistRow(id: "LM", title: "Liked Music") {
                             Image(systemName: "hand.thumbsup.fill")
                                 .foregroundStyle(
                                     LinearGradient(
@@ -557,55 +555,58 @@ struct RootView: View {
                                     )
                                 )
                         }
-                        .tag(MacSide.playlist(id: "LM", title: "Liked Music"))
                     }
                     ForEach(macPlaylists) { playlist in
                         // Each playlist by its own artwork, as the iPad's
                         // sidebar shows them, rather than one shared glyph.
-                        Label {
-                            Text(playlist.title)
-                        } icon: {
+                        macPlaylistRow(id: playlist.browseId, title: playlist.title) {
                             ArtworkView(url: playlist.thumbnailUrl, data: nil, side: 20)
                                 .frame(width: 20, height: 20)
                                 .clipShape(.rect(cornerRadius: 4, style: .continuous))
                         }
-                        .tag(MacSide.playlist(id: playlist.browseId, title: playlist.title))
                     }
                 }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
         }
-        .listStyle(.sidebar)
         .navigationTitle("BitChord")
     }
 
-    private func sideRow(_ side: MacSide, _ title: LocalizedStringKey, _ icon: String) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            Image(systemName: icon)
-                .foregroundStyle(macSide == side ? Color.accentColor : Color.primary)
+    @ViewBuilder
+    private func macSideRow(_ side: MacSide, _ title: LocalizedStringKey, _ icon: String) -> some View {
+        let isSelected = macSide == side
+        MacSidebarRow(
+            isSelected: isSelected,
+            title: Text(title),
+            icon: Image(systemName: icon)
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.85))
+        ) {
+            macSideBinding.wrappedValue = side
         }
-        .tag(side)
-        #if os(macOS)
-        .listRowBackground(sideRowBackground(for: side))
-        #endif
     }
 
-    #if os(macOS)
-    /// The subtle selection pill behind a sidebar row: a translucent neutral
-    /// rounded rect when selected, clear otherwise. Only the leading icon takes
-    /// the accent tint (see `sideRow`); the row itself stays understated.
     @ViewBuilder
-    private func sideRowBackground(for side: MacSide) -> some View {
-        if macSide == side {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.10))
-                .padding(.horizontal, 4)
-        } else {
-            Color.clear
+    private func macPlaylistRow<Icon: View>(id: String, title: String, @ViewBuilder icon: () -> Icon) -> some View {
+        let side = MacSide.playlist(id: id, title: title)
+        MacSidebarRow(
+            isSelected: macSide == side,
+            title: Text(title),
+            icon: icon()
+        ) {
+            macSideBinding.wrappedValue = side
         }
     }
-    #endif
+
+    private func macSectionHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     @ViewBuilder
     private var macDetail: some View {
@@ -902,6 +903,48 @@ enum MacSide: Hashable {
         default:
             false
         }
+    }
+}
+
+/// A sidebar row drawn as a subtle translucent pill rather than AppKit's solid
+/// selection rectangle. The pill fills with `Color.primary` at low opacity when
+/// selected or hovered; the leading icon takes the accent tint when selected.
+private struct MacSidebarRow<Icon: View>: View {
+    let isSelected: Bool
+    let title: Text
+    let icon: Icon
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                icon
+                    .frame(width: 20, height: 20)
+                title
+                    .fontWeight(isSelected ? .medium : .regular)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(backgroundColor)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+
+    private var backgroundColor: Color {
+        if isSelected { return Color.primary.opacity(0.11) }
+        if isHovered { return Color.primary.opacity(0.06) }
+        return .clear
     }
 }
 
