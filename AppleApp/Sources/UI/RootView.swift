@@ -61,6 +61,11 @@ struct RootView: View {
     /// The library section last chosen on the iPad, where a deep link to the
     /// Library lands.
     @SceneStorage("bitchord.iPadLibrary") private var iPadLibraryTab: Int = AppModel.Tab.libraryYouTube.rawValue
+    /// Observable selection mirror for sidebar icon tinting. The system caches
+    /// `Tab` label views, so a label closure capturing `selection` directly
+    /// would not re-evaluate on tab switches. This store lets each sidebar
+    /// icon observe the selection itself and re-tint independently.
+    @State private var tabSelectionStore = TabSelectionStore()
     #endif
     @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
     @State private var onboardingPresented = false
@@ -296,15 +301,22 @@ struct RootView: View {
         macShell
         #else
         contentStack
+        .onAppear {
+            tabSelectionStore.currentTab = resolvedTab(AppModel.Tab(rawValue: selection) ?? .home)
+        }
         .task(id: "\(auth.sessionEpoch)-\(sizeClass == .regular)") { await loadSidebarPlaylists() }
         .onReceive(NotificationCenter.default.publisher(for: .libraryPlaylistsChanged)) { _ in
             Task { await loadSidebarPlaylists() }
         }
         .onChange(of: selection) { _, raw in
-            if let tab = AppModel.Tab(rawValue: raw), Self.isLibrarySection(tab) {
-                iPadLibraryTab = raw
+            if let tab = AppModel.Tab(rawValue: raw) {
+                tabSelectionStore.currentTab = resolvedTab(tab)
+                if Self.isLibrarySection(tab) {
+                    iPadLibraryTab = raw
+                }
             }
         }
+        .environment(tabSelectionStore)
         .environment(\.nowPlayingZoomNamespace, nowPlayingZoom)
         .modifier(NowPlayingTakeover(
             isPresented: Binding(
@@ -398,6 +410,21 @@ struct RootView: View {
         (.libraryOnDevice, "On Device", "music.note.house"),
         (.libraryPlaylists, "Playlists", "music.note.list"),
     ]
+
+    /// A sidebar tab label whose icon takes the accent tint only when its tab
+    /// is the current selection. The system's `systemImage:` parameter applies
+    /// the global accent color to every sidebar icon; an explicit
+    /// `foregroundStyle` via `SidebarIcon` overrides that so only the active
+    /// row is tinted, matching the Mac sidebar and the iPhone tab bar.
+    @ViewBuilder
+    private func sidebarLabel(_ title: LocalizedStringKey, systemImage: String, tab: AppModel.Tab) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            SidebarIcon(systemImage: systemImage, tab: tab)
+        }
+    }
+
     #endif
 
     #if os(macOS)
@@ -691,37 +718,49 @@ struct RootView: View {
                 // the head of the top tab bar opens it, and the one in it closes
                 // it. The bar shows Home, Explore, the Library section and Search;
                 // the playlists are the sidebar's alone.
-                Tab("Home", systemImage: "house", value: RootPage.tab(.home)) {
+                Tab(value: RootPage.tab(.home)) {
                     HomeView(feed: homeFeed)
                         .historyStack(pageHistories.navigator(RootPage.tab(.home)))
                         .modifier(iPadPlaybackChrome())
+                } label: {
+                    sidebarLabel("Home", systemImage: "house", tab: .home)
                 }
-                Tab("Explore", systemImage: "square.grid.2x2", value: RootPage.tab(.explore)) {
+                Tab(value: RootPage.tab(.explore)) {
                     ExploreView()
                         .historyStack(pageHistories.navigator(RootPage.tab(.explore)))
                         .modifier(iPadPlaybackChrome())
+                } label: {
+                    sidebarLabel("Explore", systemImage: "square.grid.2x2", tab: .explore)
                 }
                 TabSection("Library") {
-                    Tab("Library", systemImage: "square.stack", value: RootPage.tab(.library)) {
+                    Tab(value: RootPage.tab(.library)) {
                         LibraryView()
                             .historyStack(pageHistories.navigator(RootPage.tab(.library)))
                             .modifier(iPadPlaybackChrome())
+                    } label: {
+                        sidebarLabel("Library", systemImage: "square.stack", tab: .library)
                     }
                     ForEach(Self.librarySections, id: \.tab) { section in
-                        Tab(section.title, systemImage: section.symbol, value: RootPage.tab(section.tab)) {
+                        Tab(value: RootPage.tab(section.tab)) {
                             librarySection(section.tab)
+                        } label: {
+                            sidebarLabel(section.title, systemImage: section.symbol, tab: section.tab)
                         }
                     }
                     if WebDavStore.shared.isConfigured {
-                        Tab("WebDAV", systemImage: "cloud", value: RootPage.tab(.libraryWebDav)) {
+                        Tab(value: RootPage.tab(.libraryWebDav)) {
                             librarySection(.libraryWebDav)
+                        } label: {
+                            sidebarLabel("WebDAV", systemImage: "cloud", tab: .libraryWebDav)
                         }
                     }
                 }
-                Tab("Search", systemImage: "magnifyingglass", value: RootPage.tab(.search), role: .search) {
+                Tab(value: RootPage.tab(.search), role: .search) {
                     SearchView()
                         .historyStack(pageHistories.navigator(RootPage.tab(.search)))
                         .modifier(iPadPlaybackChrome())
+                } label: {
+                    sidebarLabel("Search", systemImage: "magnifyingglass", tab: .search)
                 }
                 // The listener's own playlists, each by its own artwork, as the
                 // Mac's sidebar has them. Sidebar rows only: each opens inside
@@ -1520,6 +1559,31 @@ extension EnvironmentValues {
     var nowPlayingZoomNamespace: Namespace.ID? {
         get { self[NowPlayingZoomNamespaceKey.self] }
         set { self[NowPlayingZoomNamespaceKey.self] = newValue }
+    }
+}
+
+/// Observable mirror of the current tab selection, injected into the
+/// environment so sidebar tab icons can tint themselves accent-only-when-active.
+/// The system caches `Tab` label views across selection changes, so a label
+/// closure capturing `@SceneStorage` directly would never re-evaluate; an
+/// `@Observable` store lets each icon observe and re-tint on its own.
+@Observable
+final class TabSelectionStore {
+    var currentTab: AppModel.Tab = .home
+}
+
+/// A sidebar tab icon that takes the accent tint only when its tab is the
+/// current selection, and the primary colour at reduced opacity otherwise.
+/// Used inside `Tab` label closures on iPad, where the system's `systemImage:`
+/// parameter would otherwise apply the global accent color to every icon.
+struct SidebarIcon: View {
+    let systemImage: String
+    let tab: AppModel.Tab
+    @Environment(TabSelectionStore.self) private var store
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .foregroundStyle(store.currentTab == tab ? Color.accentColor : Color.primary.opacity(0.85))
     }
 }
 #endif
