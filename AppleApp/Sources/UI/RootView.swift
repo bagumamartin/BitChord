@@ -52,20 +52,13 @@ struct RootView: View {
     /// on Library > Playlists, so the tab bar shows Library rather than a tab
     /// of its own.
     @State private var pageHistories = PageHistories()
+    @State private var sidebarGuard = SidebarSelectionGuard()
     /// The adaptable sidebar only honours a section's default visibility with
     /// customisation on, and it keeps the Playlists section out of the tab bar.
     @State private var tabCustomization = TabViewCustomization()
     /// The playlists' artwork for their sidebar rows, by playlist id. A sidebar
     /// row takes an image, not a view, so it is fetched ahead.
     @State private var sidebarArtwork: [String: UIImage] = [:]
-    /// The library section last chosen on the iPad, where a deep link to the
-    /// Library lands.
-    @SceneStorage("bitchord.iPadLibrary") private var iPadLibraryTab: Int = AppModel.Tab.libraryYouTube.rawValue
-    /// Observable selection mirror for sidebar icon tinting. The system caches
-    /// `Tab` label views, so a label closure capturing `selection` directly
-    /// would not re-evaluate on tab switches. This store lets each sidebar
-    /// icon observe the selection itself and re-tint independently.
-    @State private var tabSelectionStore = TabSelectionStore()
     #endif
     @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
     @State private var onboardingPresented = false
@@ -301,22 +294,10 @@ struct RootView: View {
         macShell
         #else
         contentStack
-        .onAppear {
-            tabSelectionStore.currentTab = resolvedTab(AppModel.Tab(rawValue: selection) ?? .home)
-        }
         .task(id: "\(auth.sessionEpoch)-\(sizeClass == .regular)") { await loadSidebarPlaylists() }
         .onReceive(NotificationCenter.default.publisher(for: .libraryPlaylistsChanged)) { _ in
             Task { await loadSidebarPlaylists() }
         }
-        .onChange(of: selection) { _, raw in
-            if let tab = AppModel.Tab(rawValue: raw) {
-                tabSelectionStore.currentTab = resolvedTab(tab)
-                if Self.isLibrarySection(tab) {
-                    iPadLibraryTab = raw
-                }
-            }
-        }
-        .environment(tabSelectionStore)
         .environment(\.nowPlayingZoomNamespace, nowPlayingZoom)
         .modifier(NowPlayingTakeover(
             isPresented: Binding(
@@ -377,8 +358,6 @@ struct RootView: View {
         tab.rawValue >= AppModel.Tab.libraryYouTube.rawValue
     }
 
-    /// One of the library's sections, as the iPad's sidebar opens it.
-    @ViewBuilder
     private func librarySection(_ section: AppModel.Tab) -> some View {
         Group {
             switch section {
@@ -410,21 +389,6 @@ struct RootView: View {
         (.libraryOnDevice, "On Device", "music.note.house"),
         (.libraryPlaylists, "Playlists", "music.note.list"),
     ]
-
-    /// A sidebar tab label whose icon takes the accent tint only when its tab
-    /// is the current selection. The system's `systemImage:` parameter applies
-    /// the global accent color to every sidebar icon; an explicit
-    /// `foregroundStyle` via `SidebarIcon` overrides that so only the active
-    /// row is tinted, matching the Mac sidebar and the iPhone tab bar.
-    @ViewBuilder
-    private func sidebarLabel(_ title: LocalizedStringKey, systemImage: String, tab: AppModel.Tab) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            SidebarIcon(systemImage: systemImage, tab: tab)
-        }
-    }
-
     #endif
 
     #if os(macOS)
@@ -573,17 +537,7 @@ struct RootView: View {
                     // what was liked, which the account's list leaves out.
                     if auth.signedIn {
                         macPlaylistRow(id: "VLLM", title: "Liked Music") {
-                            Image(systemName: "hand.thumbsup.fill")
-                                .foregroundStyle(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 0.62, green: 0.42, blue: 0.96),
-                                            Color(red: 0.96, green: 0.38, blue: 0.70),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
+                            LikedMusicArtwork(side: 20, cornerRadius: 4, symbolScale: 0.5)
                         }
                     }
                     ForEach(macPlaylists) { playlist in
@@ -711,6 +665,16 @@ struct RootView: View {
         case playlist(String)
     }
 
+    @Environment(\.colorScheme) private var sidebarScheme
+
+    private func sidebarLabel(_ title: LocalizedStringKey, symbol: String, tab: AppModel.Tab) -> some View {
+        let icons = SidebarSymbols.pair(symbol, dark: sidebarScheme == .dark)
+        let active = resolvedTab(AppModel.Tab(rawValue: selection) ?? .home) == tab
+        return Label { Text(title) } icon: {
+            Image(uiImage: active ? icons.active : icons.idle).renderingMode(.original)
+        }
+    }
+
     private var tabShell: some View {
         TabView(selection: tabBinding) {
             if sizeClass == .regular {
@@ -723,35 +687,44 @@ struct RootView: View {
                         .historyStack(pageHistories.navigator(RootPage.tab(.home)))
                         .modifier(iPadPlaybackChrome())
                 } label: {
-                    sidebarLabel("Home", systemImage: "house", tab: .home)
+                    sidebarLabel("Home", symbol: "house.fill", tab: .home)
                 }
                 Tab(value: RootPage.tab(.explore)) {
                     ExploreView()
                         .historyStack(pageHistories.navigator(RootPage.tab(.explore)))
                         .modifier(iPadPlaybackChrome())
                 } label: {
-                    sidebarLabel("Explore", systemImage: "square.grid.2x2", tab: .explore)
+                    sidebarLabel("Explore", symbol: "square.grid.2x2.fill", tab: .explore)
                 }
                 TabSection("Library") {
+                    // Programmatic destination for the group button. No visible
+                    // category owns the landing page or shares its history.
                     Tab(value: RootPage.tab(.library)) {
                         LibraryView()
+                            .environment(\.openLibraryShelf, { tab in
+                                pageHistories.navigator(RootPage.tab(tab)).path = []
+                                selection = tab.rawValue
+                            })
                             .historyStack(pageHistories.navigator(RootPage.tab(.library)))
                             .modifier(iPadPlaybackChrome())
-                    } label: {
-                        sidebarLabel("Library", systemImage: "square.stack", tab: .library)
-                    }
+                    } label: { Text("Library") }
+                    .customizationID("bitchord.library.overview")
+                    .defaultVisibility(.hidden, for: .sidebar)
+                    .customizationBehavior(.disabled, for: .sidebar)
+                    .tabPlacement(.sidebarOnly)
+
                     ForEach(Self.librarySections, id: \.tab) { section in
                         Tab(value: RootPage.tab(section.tab)) {
                             librarySection(section.tab)
                         } label: {
-                            sidebarLabel(section.title, systemImage: section.symbol, tab: section.tab)
+                            sidebarLabel(section.title, symbol: section.symbol, tab: section.tab)
                         }
                     }
                     if WebDavStore.shared.isConfigured {
                         Tab(value: RootPage.tab(.libraryWebDav)) {
                             librarySection(.libraryWebDav)
                         } label: {
-                            sidebarLabel("WebDAV", systemImage: "cloud", tab: .libraryWebDav)
+                            sidebarLabel("WebDAV", symbol: "cloud", tab: .libraryWebDav)
                         }
                     }
                 }
@@ -760,7 +733,7 @@ struct RootView: View {
                         .historyStack(pageHistories.navigator(RootPage.tab(.search)))
                         .modifier(iPadPlaybackChrome())
                 } label: {
-                    sidebarLabel("Search", systemImage: "magnifyingglass", tab: .search)
+                    sidebarLabel("Search", symbol: "magnifyingglass", tab: .search)
                 }
                 // The listener's own playlists, each by its own artwork, as the
                 // Mac's sidebar has them. Sidebar rows only: each opens inside
@@ -810,10 +783,18 @@ struct RootView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabViewCustomization($tabCustomization)
+        .environment(\.sidebarGuard, sidebarGuard)
         .onAppear {
-            SidebarSelectionGuard.shared.onPlaylist = { index in
+            sidebarGuard.onLibrary = { [pageHistories, destination = $selection] in
+                pageHistories.navigator(RootPage.tab(.library)).path = []
+                destination.wrappedValue = AppModel.Tab.library.rawValue
+            }
+            sidebarGuard.onPlaylist = { index in
                 if sidebarPlaylists.indices.contains(index) { openSidebarPlaylist(sidebarPlaylists[index].playlistId) }
             }
+        }
+        .onDisappear {
+            sidebarGuard.onPlaylist = { _ in }
         }
         .tabViewSidebarBottomBar { IPadSidebarFooter() }
         .modifier(PlaybackPillMount())
@@ -825,7 +806,8 @@ struct RootView: View {
         Binding(
             get: {
                 if let passing = passingPlaylist { return .playlist(passing) }
-                return .tab(resolvedTab(AppModel.Tab(rawValue: selection) ?? .home))
+                let tab = resolvedTab(AppModel.Tab(rawValue: selection) ?? .home)
+                return .tab(tab)
             },
             set: { page in
                 guard case .tab(let newTab) = page else {
@@ -840,6 +822,13 @@ struct RootView: View {
                             openSidebarPlaylist(id)
                         }
                     }
+                    return
+                }
+                // SwiftUI can write the group's child after a top-bar retap.
+                // Only an explicit sidebar selection should open a category.
+                if sizeClass == .regular, Self.isLibrarySection(newTab),
+                   sidebarGuard.controller?.sidebar.isHidden == true {
+                    sidebarGuard.onLibrary()
                     return
                 }
                 Self.noteSearchRetap(newTab, current: resolvedTab(AppModel.Tab(rawValue: selection) ?? .home), appModel: appModel)
@@ -1559,31 +1548,6 @@ extension EnvironmentValues {
     var nowPlayingZoomNamespace: Namespace.ID? {
         get { self[NowPlayingZoomNamespaceKey.self] }
         set { self[NowPlayingZoomNamespaceKey.self] = newValue }
-    }
-}
-
-/// Observable mirror of the current tab selection, injected into the
-/// environment so sidebar tab icons can tint themselves accent-only-when-active.
-/// The system caches `Tab` label views across selection changes, so a label
-/// closure capturing `@SceneStorage` directly would never re-evaluate; an
-/// `@Observable` store lets each icon observe and re-tint on its own.
-@Observable
-final class TabSelectionStore {
-    var currentTab: AppModel.Tab = .home
-}
-
-/// A sidebar tab icon that takes the accent tint only when its tab is the
-/// current selection, and the primary colour at reduced opacity otherwise.
-/// Used inside `Tab` label closures on iPad, where the system's `systemImage:`
-/// parameter would otherwise apply the global accent color to every icon.
-struct SidebarIcon: View {
-    let systemImage: String
-    let tab: AppModel.Tab
-    @Environment(TabSelectionStore.self) private var store
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .foregroundStyle(store.currentTab == tab ? Color.accentColor : Color.primary.opacity(0.85))
     }
 }
 #endif

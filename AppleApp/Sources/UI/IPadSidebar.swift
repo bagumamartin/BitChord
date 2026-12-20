@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 extension EnvironmentValues {
+    @Entry var sidebarGuard: SidebarSelectionGuard? = nil
     /// The iPad tab's page history, for its back and forward buttons. Nil on
     /// the phone, whose pages go back with the bar's own button.
     @Entry var pageHistory: PathNavigator?
@@ -152,19 +153,64 @@ enum SidebarArtwork {
 /// the tab bar controller's delegate; this stands in front of it and forwards
 /// the rest.
 final class SidebarSelectionGuard: NSObject, UITabBarControllerDelegate {
-    static let shared = SidebarSelectionGuard()
+    weak var controller: UITabBarController?
     static let sectionTitle = String(localized: "Playlists")
 
     weak var original: UITabBarControllerDelegate?
+    var onLibrary: () -> Void = {}
     var onPlaylist: (Int) -> Void = { _ in }
 
+    func attach(to controller: UITabBarController) {
+        let firstAttachment = self.controller !== controller
+        self.controller = controller
+        if firstAttachment, #available(iOS 26.1, *) {
+            for tab in controller.tabs {
+                let children = (tab as? UITabGroup)?.children ?? [tab]
+                for child in children {
+                    if let icons = SidebarSymbols.images(for: child) {
+                        child.selectedImage = icons.active
+                    }
+                }
+            }
+        }
+        if controller.delegate !== self {
+            original = controller.delegate
+            controller.delegate = self
+        }
+    }
+
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
+        if let group = tab.parent ?? (tab as? UITabGroup),
+           group.title == String(localized: "Library") {
+            if tabBarController.sidebar.isHidden {
+                onLibrary()
+                return false
+            }
+        }
         if let section = tab.parent, section.title == Self.sectionTitle,
            let index = section.children.firstIndex(where: { $0 === tab }) {
             onPlaylist(index)
             return false
         }
-        return original?.tabBarController?(tabBarController, shouldSelectTab: tab) ?? true
+        guard original?.tabBarController?(tabBarController, shouldSelectTab: tab) ?? true else {
+            return false
+        }
+        // Update the two visible images before SwiftUI builds the destination.
+        // The declarative labels still handle restoration and programmatic navigation.
+        if !tabBarController.sidebar.isHidden, tabBarController.selectedTab !== tab {
+            UIView.performWithoutAnimation {
+                if let previous = tabBarController.selectedTab,
+                   let icons = SidebarSymbols.images(for: previous) {
+                    previous.image = icons.idle
+                    tabBarController.sidebar.reconfigureItem(for: previous)
+                }
+                if let icons = SidebarSymbols.images(for: tab) {
+                    tab.image = icons.active
+                    tabBarController.sidebar.reconfigureItem(for: tab)
+                }
+            }
+        }
+        return true
     }
 
     override func responds(to selector: Selector!) -> Bool {
@@ -176,37 +222,81 @@ final class SidebarSelectionGuard: NSObject, UITabBarControllerDelegate {
     }
 }
 
-/// Installs the `SidebarSelectionGuard` on the tab bar controller above it.
+/// Original images keep the system sidebar from applying its template tint.
+/// Render both states once per symbol and appearance, outside the tap path.
+@MainActor
+enum SidebarSymbols {
+    struct Pair {
+        let idle: UIImage
+        let active: UIImage
+    }
+
+    private static var cache: [String: Pair] = [:]
+
+    // UIKit can wrap an original image in a new UIImage while retaining its bitmap.
+    static func images(for tab: UITab) -> Pair? {
+        guard let bitmap = tab.image?.cgImage else { return nil }
+        return cache.values.first { $0.idle.cgImage === bitmap || $0.active.cgImage === bitmap }
+    }
+
+    static func pair(_ symbol: String, dark: Bool) -> Pair {
+        let key = symbol + (dark ? ".dark" : ".light")
+        if let pair = cache[key] { return pair }
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        let config = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28))
+        func render(_ name: String, tint: UIColor) -> UIImage {
+            let image = UIImage(systemName: name, withConfiguration: config)
+                ?? UIImage(systemName: symbol, withConfiguration: config) ?? UIImage()
+            return renderer.image { _ in
+                let origin = CGPoint(x: (28 - image.size.width) / 2, y: (28 - image.size.height) / 2)
+                image.withTintColor(tint.resolvedColor(with: traits), renderingMode: .alwaysOriginal).draw(at: origin)
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        let outline = symbol.hasSuffix(".fill") ? String(symbol.dropLast(5)) : symbol
+        let pair = Pair(idle: render(outline, tint: .label.withAlphaComponent(0.85)),
+                        active: render(outline + ".fill", tint: Theme.accentPlatformColor))
+        cache[key] = pair
+        return pair
+    }
+}
+
+/// SwiftUI can replace its delegates when it rebuilds tabs or changes placement.
+/// Check ownership after layout as well as when the selected page changes.
 struct SidebarSelectionGuardInstaller: UIViewRepresentable {
+    @Environment(\.sidebarGuard) private var guardian
+
     func makeUIView(context: Context) -> ProbeView { ProbeView() }
-    func updateUIView(_ view: ProbeView, context: Context) {}
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.guardian = guardian
+        view.install()
+    }
 
     final class ProbeView: UIView {
+        weak var guardian: SidebarSelectionGuard?
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            install(tries: 10)
+            install()
         }
 
-        func install(tries: Int) {
-            let guardian = SidebarSelectionGuard.shared
-            guard window != nil, tries > 0 else { return }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            install()
+        }
+
+        func install() {
+            guard window != nil, let guardian else { return }
             var responder: UIResponder? = self
             while let next = responder?.next {
                 if let controller = next as? UITabBarController {
-                    if controller.delegate !== guardian {
-                        guardian.original = controller.delegate
-                        controller.delegate = guardian
-                    }
+                    guardian.attach(to: controller)
                     return
                 }
                 responder = next
             }
-            // Not yet in the controller's view: try again once it is.
-            DispatchQueue.main.async { [weak self] in
-                self?.install(tries: tries - 1)
-            }
         }
     }
 }
-
 #endif

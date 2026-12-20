@@ -15,6 +15,20 @@ import UniformTypeIdentifiers
 ///    Recently Played, Artists, Albums, Songs, Subscriptions, Made for You,
 ///    Downloads, On Device, Playlists, and conditional WebDAV.
 struct LibraryLandingView: View {
+    @Environment(\.openLibraryShelf) private var openShelf
+
+    @ViewBuilder
+    private func shelfLink<Destination: View, Label: View>(
+        _ tab: AppModel.Tab, destination: @escaping () -> Destination,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        if let openShelf {
+            Button { openShelf(tab) } label: { label() }
+        } else {
+            PushLink(destination: destination, label: label)
+        }
+    }
+
     var onPickFolder: () -> Void
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
@@ -145,7 +159,7 @@ struct LibraryLandingView: View {
         return VStack(alignment: .leading, spacing: 26) {
             // 1. Recently Played
             if !historySongs.isEmpty {
-                songPreviewShelf(
+                songPreviewShelf(.libraryYouTube,
                     title: "Recently Played",
                     songs: Array(historySongs.prefix(10)),
                     queue: Array(historySongs.prefix(20)),
@@ -158,21 +172,21 @@ struct LibraryLandingView: View {
 
             // 2. Artists
             if let artistsShelf, !artistsShelf.items.isEmpty {
-                cardPreviewShelf(title: "Artists", items: Array(artistsShelf.items.prefix(10)), circular: true) {
+                cardPreviewShelf(.libraryArtists, title: "Artists", items: Array(artistsShelf.items.prefix(10)), circular: true) {
                     UnifiedArtistsView()
                 }
             }
 
             // 3. Albums
             if let albumsShelf, !albumsShelf.items.isEmpty {
-                cardPreviewShelf(title: "Albums", items: Array(albumsShelf.items.prefix(10))) {
+                cardPreviewShelf(.libraryAlbums, title: "Albums", items: Array(albumsShelf.items.prefix(10))) {
                     UnifiedAlbumsView()
                 }
             }
 
             // 4. Songs
             if !librarySongs.isEmpty {
-                songPreviewShelf(
+                songPreviewShelf(.librarySongs,
                     title: "Songs",
                     songs: Array(librarySongs.prefix(10)),
                     queue: Array(librarySongs.prefix(20)),
@@ -185,7 +199,7 @@ struct LibraryLandingView: View {
 
             // 5. Subscriptions
             if let subscriptionsShelf, !subscriptionsShelf.items.isEmpty {
-                cardPreviewShelf(title: "Subscriptions", items: Array(subscriptionsShelf.items.prefix(10)), circular: true) {
+                cardPreviewShelf(.librarySubscriptions, title: "Subscriptions", items: Array(subscriptionsShelf.items.prefix(10)), circular: true) {
                     SavedShelfView(
                         shelfName: "Subscriptions",
                         title: "Subscriptions",
@@ -196,7 +210,7 @@ struct LibraryLandingView: View {
 
             // 6. Made for You
             if !madeForYouCards.isEmpty {
-                cardPreviewShelf(title: "Made for You", items: Array(madeForYouCards.prefix(10))) {
+                cardPreviewShelf(.libraryMadeForYou, title: "Made for You", items: Array(madeForYouCards.prefix(10))) {
                     MadeForYouView()
                 }
             }
@@ -220,6 +234,7 @@ struct LibraryLandingView: View {
     // MARK: - Shelf builders
 
     private func shelfHeader<Destination: View>(
+        _ tab: AppModel.Tab,
         title: String,
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
@@ -227,7 +242,7 @@ struct LibraryLandingView: View {
             Text(title)
                 .font(.title2.weight(.bold))
             Spacer()
-            PushLink(destination: destination()) {
+            shelfLink(tab, destination: destination) {
                 HStack(spacing: 2) {
                     Text("Show all")
                     Image(systemName: "chevron.right")
@@ -242,13 +257,14 @@ struct LibraryLandingView: View {
     }
 
     private func cardPreviewShelf<Destination: View>(
+        _ tab: AppModel.Tab,
         title: String,
         items: [ShelfCard],
         circular: Bool = false,
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            shelfHeader(title: title, destination: destination)
+            shelfHeader(tab, title: title, destination: destination)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     ForEach(items) { card in
@@ -294,6 +310,7 @@ struct LibraryLandingView: View {
     }
 
     private func songPreviewShelf<Destination: View>(
+        _ tab: AppModel.Tab,
         title: String,
         songs: [YouTubeSong],
         queue: [YouTubeSong],
@@ -302,7 +319,7 @@ struct LibraryLandingView: View {
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            shelfHeader(title: title, destination: destination)
+            shelfHeader(tab, title: title, destination: destination)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
@@ -333,13 +350,13 @@ struct LibraryLandingView: View {
     private var downloadsShelf: some View {
         let tracks = Array(downloadStore.items.prefix(10))
         return VStack(alignment: .leading, spacing: 10) {
-            shelfHeader(title: "Downloads") {
+            shelfHeader(.libraryDownloads, title: "Downloads") {
                 DownloadsView()
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     if tracks.isEmpty {
-                        destinationHeroTile(
+                        destinationHeroTile(.libraryDownloads,
                             title: "Downloads",
                             subtitle: "Offline library",
                             symbol: "arrow.down",
@@ -390,13 +407,13 @@ struct LibraryLandingView: View {
     private var onDeviceShelf: some View {
         let tracks = Array(local.visibleTracks.prefix(10))
         return VStack(alignment: .leading, spacing: 10) {
-            shelfHeader(title: "On Device") {
+            shelfHeader(.libraryOnDevice, title: "On Device") {
                 OnDeviceView()
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     if tracks.isEmpty {
-                        destinationHeroTile(
+                        destinationHeroTile(.libraryOnDevice,
                             title: "On Device",
                             subtitle: "Local music",
                             symbol: "music.note.house",
@@ -433,7 +450,7 @@ struct LibraryLandingView: View {
 
     private func playlistsShelf(_ shelf: FeedShelf) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            shelfHeader(title: "Playlists") {
+            shelfHeader(.libraryPlaylists, title: "Playlists") {
                 SavedPlaylistsView()
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -455,12 +472,12 @@ struct LibraryLandingView: View {
 
     private var webDavShelf: some View {
         VStack(alignment: .leading, spacing: 10) {
-            shelfHeader(title: "WebDAV") {
+            shelfHeader(.libraryWebDav, title: "WebDAV") {
                 WebDavLibraryView()
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
-                    destinationHeroTile(
+                    destinationHeroTile(.libraryWebDav,
                         title: "WebDAV",
                         subtitle: "Remote library",
                         symbol: "cloud",
@@ -511,13 +528,14 @@ struct LibraryLandingView: View {
     }
 
     private func destinationHeroTile<Destination: View>(
+        _ tab: AppModel.Tab,
         title: String,
         subtitle: String,
         symbol: String,
         colors: [Color],
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
-        PushLink(destination: destination()) {
+        shelfLink(tab, destination: destination) {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -652,6 +670,29 @@ struct LibraryLandingView: View {
 
 // MARK: - Liked Music tile
 
+struct LikedMusicArtwork: View {
+    let side: CGFloat
+    var cornerRadius: CGFloat = 10
+    var symbolScale: CGFloat = 0.42
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(LinearGradient(
+                colors: [
+                    Color(red: 0.62, green: 0.42, blue: 0.96),
+                    Color(red: 0.96, green: 0.38, blue: 0.70),
+                ],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            ))
+            .frame(width: side, height: side)
+            .overlay {
+                Image(systemName: "hand.thumbsup.fill")
+                    .scaledFont(size: side * symbolScale, weight: .semibold)
+                    .foregroundStyle(.white)
+            }
+    }
+}
+
 /// The Liked Music tile that heads the Playlists row: YouTube's purple-to-pink
 /// gradient with a white thumbs-up, opening the LM browse page.
 struct LikedMusicTile: View {
@@ -662,25 +703,7 @@ struct LikedMusicTile: View {
             DetailView(browseId: "LM", initialTitle: "Liked Music")
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.62, green: 0.42, blue: 0.96),
-                                    Color(red: 0.96, green: 0.38, blue: 0.70),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: side, height: side)
-                    Image(systemName: "hand.thumbsup.fill")
-                        .scaledFont(size: side * 0.42, weight: .semibold)
-                        .foregroundStyle(.white)
-                }
-                .frame(width: side, height: side)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                LikedMusicArtwork(side: side)
                 .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
 
                 Text("Liked Music")
@@ -700,4 +723,8 @@ struct LikedMusicTile: View {
         .modifier(MacCardHoverLift())
         .accessibilityLabel("Liked Music")
     }
+}
+
+extension EnvironmentValues {
+    @Entry var openLibraryShelf: ((AppModel.Tab) -> Void)? = nil
 }
