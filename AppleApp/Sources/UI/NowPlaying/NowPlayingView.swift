@@ -41,6 +41,16 @@ struct NowPlayingView: View {
     @State var lyricsScrubbing = false
     @State var volumeDragging = false
     @State var showOutputDevice = false
+    #if os(iOS)
+    /// The detent the output sheet rests at, held here so a push inside the
+    /// sheet (the audio pipeline) can expand it to .large and the sheet can
+    /// fall back to .medium each time it opens.
+    @State var outputSheetDetent: PresentationDetent = .medium
+    #endif
+    /// Listen Together presents from the player itself: the root-hosted sheet
+    /// cannot rise over Now Playing on iPhone, so the root's flag only
+    /// surfaced after minimizing the player.
+    @State var showListenTogether = false
     /// The same switch as Settings ▸ Playback ▸ Show Music Videos, flipped
     /// from the pill while the track plays.
     @AppStorage("show_music_videos") var showMusicVideos = false
@@ -59,7 +69,6 @@ struct NowPlayingView: View {
     @State var showLyricsTools = false
     @State var lyricsToolDestination: LyricsToolDestination?
     @State var showSpeedPitch = false
-    @State var showMoreSheet = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.
@@ -99,12 +108,31 @@ struct NowPlayingView: View {
             }
         }
         .sheet(isPresented: $showOutputDevice) {
-            OutputDeviceSheet()
-                .environment(controller)
+            // The platform split closes inside a Group so the modifiers below
+            // have a single view to attach to.
+            Group {
                 #if os(iOS)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                OutputDeviceSheet(selectedDetent: $outputSheetDetent)
+                #else
+                OutputDeviceSheet()
                 #endif
+            }
+            .environment(controller)
+            #if os(iOS)
+            .presentationDetents([.medium, .large], selection: $outputSheetDetent)
+            .presentationDragIndicator(.visible)
+            #endif
+        }
+        #if os(iOS)
+        .onChange(of: showOutputDevice) { _, shown in
+            if shown { outputSheetDetent = .medium }
+        }
+        #endif
+        // Listen Together, presented over the player itself — the same
+        // NavigationStack-wrapped presentation RootView mounts, raised here so
+        // it works while Now Playing covers the root on iPhone.
+        .sheet(isPresented: $showListenTogether) {
+            NavigationStack { ListenTogetherView() }
         }
         .sheet(isPresented: $showLyricsTools, onDismiss: {
             let destination = lyricsToolDestination

@@ -81,7 +81,10 @@ final class AudioRouteState {
         }
         if kindLowered.contains("lineout") { return "hifispeaker.fill" }
         if kindLowered.contains("builtreceiver") { return "phone" }
-        if kindLowered.contains("builtspeaker") {
+        // The built-in speaker's port-type raw value is "Speaker" on iOS, not
+        // "builtspeaker", so match the raw value and the lowered form alike.
+        if kind == AVAudioSession.Port.builtInSpeaker.rawValue
+            || kindLowered == "speaker" || kindLowered.contains("builtspeaker") {
             return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
         }
         #else
@@ -89,8 +92,14 @@ final class AudioRouteState {
         if kindLowered.contains("airplay") { return "airplayaudio" }
         if kindLowered.contains("bluetooth") { return "headphones" }
         if kindLowered.contains("usb") { return "cable.connector" }
-        if kindLowered.contains("built-in") || kindLowered.contains("builtin") {
-            return "laptopcomputer"
+        // Built-in speakers report a "Built-in" transport and a device name
+        // like "MacBook Pro Speakers"; show the machine, not a hi-fi speaker.
+        if kindLowered.contains("built-in") || kindLowered.contains("builtin")
+            || lowered.contains("macbook") || lowered.contains("imac") || lowered.contains("mac ") {
+            if lowered.contains("imac") || lowered.contains("mac studio") || lowered.contains("mac mini") {
+                return "desktopcomputer"
+            }
+            return lowered.contains("macbook") ? "macbook" : "laptopcomputer"
         }
         #endif
 
@@ -106,5 +115,27 @@ final class AudioRouteState {
         #else
         return "laptopcomputer"
         #endif
+    }
+
+    /// The route name as shown under the Now Playing pill. The built-in
+    /// speaker reports a generic port name ("Speaker"), so it gets a
+    /// device-appropriate label; a Mac with a descriptive built-in name
+    /// ("MacBook Pro Speakers") keeps it, and every other route keeps the
+    /// name the system reported.
+    var displayName: String {
+        #if os(iOS)
+        if kind == AVAudioSession.Port.builtInSpeaker.rawValue || name == "Speaker" {
+            return UIDevice.current.userInterfaceIdiom == .pad ? "iPad Speaker" : "iPhone Speaker"
+        }
+        #else
+        let lowered = name.lowercased()
+        let kindLowered = kind.lowercased()
+        let isBuiltIn = kindLowered.contains("built-in") || kindLowered.contains("builtin")
+            || lowered.contains("macbook") || lowered.contains("imac") || lowered.contains("mac ")
+        if isBuiltIn && (name.isEmpty || lowered == "speaker" || lowered == "built-in output") {
+            return "Mac Speaker"
+        }
+        #endif
+        return name
     }
 }

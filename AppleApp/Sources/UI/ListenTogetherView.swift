@@ -247,7 +247,7 @@ struct ListenTogetherView: View {
             ShareLink(
                 item: shareText,
                 subject: Text("Listen together"),
-                message: Text("Listen with me on BitChord — party code \(party.code)")
+                message: Text("Listen with me on BitChord, party code \(party.code)")
             ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
@@ -273,7 +273,7 @@ struct ListenTogetherView: View {
     /// server's address is not repeated here beyond what the link needs to carry.
     private var shareText: String {
         guard let link = party.inviteLink else { return party.code }
-        return "\(link)\n\nListen with me on BitChord — party code \(party.code)"
+        return "\(link)\n\nListen with me on BitChord, party code \(party.code)"
     }
 
     private func copyCode() {
@@ -606,7 +606,7 @@ struct ListenTogetherView: View {
         guard let address = party.configuredServer.nonEmpty else { return PartyCopy.serverUsingDefault }
         guard let connection = party.server?.connection else { return address }
         if connection is ServerConnectionCustomOnline { return "\(address) · Connected" }
-        if connection is ServerConnectionCustomFallback { return "\(address) · Unreachable — using the default server" }
+        if connection is ServerConnectionCustomFallback { return "\(address) · Unreachable, using the default server" }
         if connection is ServerConnectionOffline { return "\(address) · Unreachable" }
         if connection is ServerConnectionChecking { return "\(address) · Checking…" }
         return address
@@ -1159,7 +1159,7 @@ enum PartyCopy {
     /// Says their slot is held rather than that they have gone, because the second is
     /// a lie: the server keeps the slot, and a list that shrinks on its own is a list
     /// that adds somebody else's device without asking.
-    static let awaySubtitle: String = "Away — their slot is held"
+    static let awaySubtitle: String = "Away, their slot is held"
 
     /// The host's own controls.
     static let partySizeFooter: String = "Only you can change capacity or remove listeners"
@@ -1188,7 +1188,7 @@ enum PartyCopy {
 
     static let landingTitle: String = "Start a party"
     static let landingSubtitle: String = "Because music sounds better together. Invite friends to listen and add songs in real time, wherever they are."
-    static let landingNoServer: String = "Set a party server first — there isn’t one built in."
+    static let landingNoServer: String = "Set a party server first; there isn’t one built in."
 
     // ---- The server -------------------------------------------------------
 

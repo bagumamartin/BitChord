@@ -21,6 +21,10 @@ struct AudioPipelineSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showDiagnostics = false
 
+    /// When pushed inside `OutputDeviceSheet`'s NavigationStack, the binding
+    /// lets the pipeline expand the hosting sheet to `.large` on appear (iOS only).
+    var selectedDetent: Binding<PresentationDetent>? = nil
+
     private var isAnimating: Bool {
         controller.isPlaying && !reduceMotion
     }
@@ -38,7 +42,8 @@ struct AudioPipelineSheet: View {
                     icon: "doc.text",
                     title: "Source",
                     isActive: true,
-                    badges: sourceBadges
+                    badges: sourceBadges,
+                    railActive: true
                 ) {
                     row("Requested Quality", claimedQuality)
                     row("Measured Stream", measuredStream)
@@ -48,14 +53,13 @@ struct AudioPipelineSheet: View {
                     }
                 }
 
-                signalConnector(isActive: true)
-
                 // Decoder
                 pipelineStage(
                     icon: "waveform",
                     title: "Decoder",
                     isActive: true,
-                    badges: decoderBadges
+                    badges: decoderBadges,
+                    railActive: true
                 ) {
                     row("Decoder", decoderName)
                     row("Format", codec)
@@ -63,34 +67,31 @@ struct AudioPipelineSheet: View {
                     row("Sample Rate", sourceRate)
                 }
 
-                signalConnector(isActive: true)
-
                 // Resampler (conditional — only shown when actually resampling)
                 if isResampling {
                     pipelineStage(
                         icon: "arrow.up.arrow.down",
                         title: "Resampler",
                         isActive: true,
-                        badges: resamplerBadges
+                        badges: resamplerBadges,
+                        railActive: true
                     ) {
                         row("I/O Rate", ioRate)
                         row("Type", resamplerType)
                         row("Quality", resamplerQuality)
                     }
-                    signalConnector(isActive: true)
                 }
 
                 // DSP / Processing — the stage with sub-components
                 dspStage()
-
-                signalConnector(isActive: dspHasActiveComponent)
 
                 // Output Route
                 pipelineStage(
                     icon: AudioRouteState.shared.routeSymbol,
                     title: "Output Route",
                     isActive: nativeOutputReady,
-                    badges: outputBadges
+                    badges: outputBadges,
+                    railActive: false
                 ) {
                     row("Device", deviceName)
                     row("Sample Rate", deviceRate)
@@ -100,14 +101,13 @@ struct AudioPipelineSheet: View {
                     row("Sample Path", samplePathVerdict)
                 }
 
-                signalConnector(isActive: false)
-
-                // Automix / Transition
+                // Automix / Transition — final stage, no rail below
                 pipelineStage(
                     icon: "shuffle",
                     title: "Automix",
                     isActive: controller.automixEnabled,
-                    badges: automixBadges
+                    badges: automixBadges,
+                    showsRail: false
                 ) {
                     row("Next Transition", controller.analysisTier ?? "—")
                     row("Why", controller.transitionReason ?? "—")
@@ -144,6 +144,9 @@ struct AudioPipelineSheet: View {
         .navigationTitle("Audio Pipeline")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            withAnimation { selectedDetent?.wrappedValue = .large }
+        }
         #endif
         .sheet(isPresented: $showDiagnostics) {
             PlaybackDiagnosticsSheet()
@@ -157,68 +160,91 @@ struct AudioPipelineSheet: View {
 
     // MARK: - Stage building blocks
 
-    /// One stage in the signal chain: an icon disc, a title, optional technical
-    /// badges, and the detail rows. Active stages glow in the accent colour;
-    /// inactive ones dim and carry a "Bypassed" pill.
+    /// One stage in the signal chain. A fixed 40pt leading column holds the
+    /// 34pt icon disc at the top and — for every stage except the last — a
+    /// continuous vertical rail drawn from directly below the disc down
+    /// through the full height of the stage content to the top edge of the
+    /// next stage's disc, with zero gap. Every disc and rail shares the same
+    /// center-X (20pt), so the whole pipeline reads as one unbroken vertical
+    /// bus from Source to Automix.
     private func pipelineStage<Content: View>(
         icon: String,
         title: String,
         isActive: Bool,
         badges: [StageBadge],
+        showsRail: Bool = true,
+        railActive: Bool = true,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                ZStack {
+        HStack(alignment: .top, spacing: 12) {
+            // Leading column: fixed 40pt, disc centered at x=20.
+            ZStack {
+                Circle()
+                    .fill(isActive ? Theme.accent.opacity(0.22) : .white.opacity(0.08))
+                    .frame(width: 34, height: 34)
+                if isActive {
                     Circle()
-                        .fill(isActive ? Theme.accent.opacity(0.22) : .white.opacity(0.08))
-                        .frame(width: 36, height: 36)
-                    if isActive {
-                        Circle()
-                            .stroke(Theme.accent.opacity(0.5), lineWidth: 1.5)
-                            .frame(width: 36, height: 36)
-                    }
-                    Image(systemName: icon)
-                        .scaledFont(size: 16, weight: .semibold)
-                        .foregroundStyle(isActive ? Theme.accent : .white.opacity(0.35))
+                        .stroke(Theme.accent.opacity(0.5), lineWidth: 1.5)
+                        .frame(width: 34, height: 34)
                 }
-                .animation(Motion.once(reduceMotion, duration: 0.3), value: isActive)
-
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(isActive ? .white : .white.opacity(0.4))
-
-                Spacer()
-
-                if !isActive {
-                    Text("Bypassed")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.4))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.white.opacity(0.08), in: Capsule())
-                }
+                Image(systemName: icon)
+                    .scaledFont(size: 16, weight: .semibold)
+                    .foregroundStyle(isActive ? Theme.accent : .white.opacity(0.35))
             }
+            .frame(width: 40, height: 34)
+            .animation(Motion.once(reduceMotion, duration: 0.3), value: isActive)
 
-            if !badges.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(badges) { badge in
-                            stageBadge(badge)
+            // Content column: title, badges, detail rows. Bottom padding
+            // lives here (inside the HStack) so the rail overlay spans it.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(isActive ? .white : .white.opacity(0.4))
+
+                    Spacer()
+
+                    if !isActive {
+                        Text("Bypassed")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.4))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(0.08), in: Capsule())
+                    }
+                }
+
+                if !badges.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(badges) { badge in
+                                stageBadge(badge)
+                            }
                         }
                     }
                 }
-                .padding(.leading, 48)
-            }
 
-            VStack(alignment: .leading, spacing: 0) {
-                content()
+                VStack(alignment: .leading, spacing: 0) {
+                    content()
+                }
+                .opacity(isActive ? 1 : 0.45)
+                .animation(Motion.once(reduceMotion, duration: 0.3), value: isActive)
             }
-            .padding(.leading, 48)
-            .opacity(isActive ? 1 : 0.45)
-            .animation(Motion.once(reduceMotion, duration: 0.3), value: isActive)
+            .padding(.bottom, showsRail ? 20 : 4)
         }
-        .padding(.vertical, 4)
+        .overlay {
+            // Rail: from directly below the disc (y=34) to the bottom of this
+            // stage row, which — with VStack spacing: 0 — is exactly the top
+            // edge of the next stage's disc. Zero gap.
+            if showsRail {
+                GeometryReader { geo in
+                    stageRail(isActive: railActive)
+                        .frame(width: 40, height: max(0, geo.size.height - 34))
+                        .offset(y: 34)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
     }
 
     /// A crisp technical badge — codec, sample rate, bit depth, gain, etc.
@@ -244,20 +270,21 @@ struct AudioPipelineSheet: View {
         )
     }
 
-    /// The connector between two stages. When audio is playing and Reduce
-    /// Motion is off, a pulse flows down the line; otherwise it holds as a
-    /// static dimmed rule — a paused engine shows no motion.
-    private func signalConnector(isActive: Bool) -> some View {
+    /// The vertical rail segment below a stage's icon disc. Drawn along the
+    /// leading column's center-X (20pt of the 40pt column) from y=0 to the
+    /// full height of the connector, so it meets the next stage's disc with
+    /// zero gap. When audio is playing and Reduce Motion is off, pulse dots
+    /// flow down the line; otherwise it holds as a static hairline — a paused
+    /// engine shows no motion.
+    private func stageRail(isActive: Bool) -> some View {
         TimelineView(.animation(minimumInterval: 0.03, paused: !isAnimating || !isActive)) { context in
             Canvas { graphics, size in
                 let lineX = size.width / 2
-                let lineTop: CGFloat = 0
-                let lineBottom = size.height
 
-                // The base line
+                // The base hairline, full height.
                 var basePath = Path()
-                basePath.move(to: CGPoint(x: lineX, y: lineTop))
-                basePath.addLine(to: CGPoint(x: lineX, y: lineBottom))
+                basePath.move(to: CGPoint(x: lineX, y: 0))
+                basePath.addLine(to: CGPoint(x: lineX, y: size.height))
                 graphics.stroke(
                     basePath,
                     with: .color(isActive ? Theme.accent.opacity(0.3) : .white.opacity(0.1)),
@@ -266,11 +293,11 @@ struct AudioPipelineSheet: View {
 
                 guard isAnimating, isActive else { return }
 
-                // Flowing pulse dots
+                // Flowing pulse dots along the same center-X.
                 let flowOffset = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
                 for i in 0..<3 {
                     let progress = (flowOffset + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
-                    let y = lineTop + (lineBottom - lineTop) * CGFloat(progress)
+                    let y = size.height * CGFloat(progress)
                     let fade = sin(progress * .pi)
                     var dotPath = Path()
                     dotPath.addArc(
@@ -287,8 +314,6 @@ struct AudioPipelineSheet: View {
                 }
             }
         }
-        .frame(width: 36, height: 28)
-        .padding(.leading, 0)
     }
 
     /// The DSP stage with its sub-components (EQ, Loudness, Spatial, Automix),
@@ -304,7 +329,8 @@ struct AudioPipelineSheet: View {
             icon: "slider.horizontal.3",
             title: "DSP / Processing",
             isActive: anyActive,
-            badges: dspBadges
+            badges: dspBadges,
+            railActive: anyActive
         ) {
             dspSubRow("EQ", isOn: eqOn, detail: eqPreset)
             dspSubRow("Loudness", isOn: loudnessOn, detail: loudness)
@@ -544,18 +570,18 @@ struct AudioPipelineSheet: View {
         if controller.dolbyRenderer != nil { return "Native PCM processing is bypassed by Apple’s renderer" }
         guard nativeOutputReady else { return "—" }
         if device.bitPerfectActive {
-            return "Yes — exclusive integer PCM; engine DSP and system mixing bypassed"
+            return "Yes (exclusive integer PCM; engine DSP and system mixing bypassed)"
         }
         if PlatformSettings.shared.getBoolean(key: "bit_perfect_output", default: false) {
-            return "No — \(device.bitPerfectReason)"
+            return "No (\(device.bitPerfectReason))"
         }
         let src = nerd?.sampleRate ?? 0
         let resampling = src > 0 && device.sampleRate > 0 && src != device.sampleRate
         if nerd?.activeStages.isEmpty == false { return "Processing active: \(nerd!.activeStages.joined(separator: ", "))" }
         if (nerd?.protectionInterventions ?? 0) > 0 { return "Overload protection intervened" }
-        if let gain = nerd?.loudnessGainDb, gain != 0 { return "No — loudness correction active" }
-        if device.sampleFormat == "PCM_16" { return "No — 16-bit quantization at the output" }
-        if resampling { return "No — resampling \(src) → \(device.sampleRate) Hz" }
+        if let gain = nerd?.loudnessGainDb, gain != 0 { return "No (loudness correction active)" }
+        if device.sampleFormat == "PCM_16" { return "No (16-bit quantization at the output)" }
+        if resampling { return "No (resampling \(src) → \(device.sampleRate) Hz)" }
         return "No conversion in engine; CoreAudio path unverified"
     }
 }
@@ -739,6 +765,11 @@ struct OutputDeviceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var routeRevision = 0
 
+    /// Optional binding to the hosting sheet's selected detent. On iOS, pushing
+    /// into `AudioPipelineSheet` expands the sheet to `.large` and popping back
+    /// restores `.medium`. Callers without a binding still compile. Ignored on macOS.
+    var selectedDetent: Binding<PresentationDetent>? = nil
+
     var body: some View {
         NavigationStack {
             Form {
@@ -789,7 +820,7 @@ struct OutputDeviceSheet: View {
                 }
                 Section {
                     NavigationLink {
-                        AudioPipelineSheet()
+                        AudioPipelineSheet(selectedDetent: selectedDetent)
                             .environment(controller)
                     } label: {
                         HStack(spacing: 12) {
@@ -816,6 +847,10 @@ struct OutputDeviceSheet: View {
             .navigationTitle("Audio Output")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                // Restore the compact detent when returning from the pipeline.
+                withAnimation { selectedDetent?.wrappedValue = .medium }
+            }
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -846,14 +881,15 @@ struct OutputDeviceSheet: View {
         }
         return outputs.map { output in
             OutputRouteRowModel(
-                name: output.portName,
+                name: outputDisplayName(output),
                 kind: outputLabel(output.portType),
                 symbol: outputSymbol(output.portType, portName: output.portName)
             )
         }
         #else
         let route = MacAudioRoutes.current()
-        return [OutputRouteRowModel(name: route.name, kind: route.kind, symbol: AudioRouteState.shared.routeSymbol)]
+        let displayName = route.kind == "Built-in" ? "Mac Speaker" : route.name
+        return [OutputRouteRowModel(name: displayName, kind: route.kind, symbol: AudioRouteState.shared.routeSymbol)]
         #endif
     }
 
@@ -869,7 +905,10 @@ struct OutputDeviceSheet: View {
     #if os(iOS)
     private func outputLabel(_ type: AVAudioSession.Port) -> String {
         switch type {
-        case .builtInSpeaker: String(localized: "Speaker")
+        case .builtInSpeaker:
+            UIDevice.current.userInterfaceIdiom == .pad
+                ? String(localized: "iPad Speaker")
+                : String(localized: "iPhone Speaker")
         case .headphones, .headsetMic, .lineOut: String(localized: "Headphones")
         case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: String(localized: "Bluetooth")
         case .airPlay: String(localized: "AirPlay")
@@ -879,6 +918,18 @@ struct OutputDeviceSheet: View {
         case .builtInReceiver: String(localized: "Receiver")
         default: String(localized: "Output")
         }
+    }
+
+    /// The human-readable name for a route row. Built-in speakers get a
+    /// device-specific name ("iPhone Speaker", "iPad Speaker"); everything
+    /// else uses the system-reported port name.
+    private func outputDisplayName(_ output: AVAudioSessionPortDescription) -> String {
+        if output.portType == .builtInSpeaker {
+            return UIDevice.current.userInterfaceIdiom == .pad
+                ? String(localized: "iPad Speaker")
+                : String(localized: "iPhone Speaker")
+        }
+        return output.portName
     }
 
     private func outputSymbol(_ type: AVAudioSession.Port, portName: String) -> String {

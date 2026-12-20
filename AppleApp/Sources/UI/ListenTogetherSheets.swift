@@ -462,7 +462,7 @@ struct InviteSheet: View {
                         ShareLink(
                             item: link,
                             subject: Text("Listen together"),
-                            message: Text("Listen with me on BitChord — party code \(party.code)")
+                            message: Text("Listen with me on BitChord, party code \(party.code)")
                         ) {
                             Label("Share invite", systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity, minHeight: 30)

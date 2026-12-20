@@ -30,6 +30,8 @@ extension NowPlayingView {
                             .font(.system(size: 20, weight: .bold))
                             .tracking(-0.2)
                             .foregroundStyle(.white)
+                            // Legibility shadow: white text over a bright sleeve.
+                            .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
                     }
                     // Only a track YouTube gave an album id for leads anywhere.
                     .contentShape(Rectangle())
@@ -53,6 +55,7 @@ extension NowPlayingView {
                     color: artistColor,
                     marquee: (scrolls, titleCrawls ? 0.6 : 0)
                 )
+                .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .id(current?.id)
@@ -190,7 +193,7 @@ extension NowPlayingView {
                 .frame(width: 26, height: 26)
                 .foregroundStyle(selected ? Theme.accent : .white.opacity(0.75))
                 .frame(width: 44, height: 44)
-                .background(selected ? Theme.accent.opacity(0.22) : .clear, in: Circle())
+                .background(selected ? .white.opacity(0.20) : .clear, in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -226,7 +229,7 @@ extension NowPlayingView {
                         .scaledFont(size: 23, weight: .regular)
                         .foregroundStyle(controller.mixWithOtherAudio ? Theme.accent : .white.opacity(0.75))
                         .frame(width: outputPartyButtonWidth, height: 44)
-                        .background(controller.mixWithOtherAudio ? Theme.accent.opacity(0.18) : .clear)
+                        .background(controller.mixWithOtherAudio ? .white.opacity(0.14) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -253,7 +256,7 @@ extension NowPlayingView {
                         .scaledFont(size: 22, weight: .regular)
                         .foregroundStyle(showMusicVideos ? Theme.accent : .white.opacity(0.75))
                         .frame(width: outputPartyButtonWidth, height: 44)
-                        .background(showMusicVideos ? Theme.accent.opacity(0.18) : .clear)
+                        .background(showMusicVideos ? .white.opacity(0.14) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -268,17 +271,16 @@ extension NowPlayingView {
 
             Button {
                 Haptics.play(.tap)
-                if party.inParty {
-                    appModel.partyMembersPresented = true
-                } else {
-                    appModel.listenTogetherPresented = true
-                }
+                // Presented from the player itself: the root-hosted sheet
+                // cannot rise over Now Playing on iPhone, so the root's flag
+                // only surfaced after minimizing the player.
+                showListenTogether = true
             } label: {
                 Image(systemName: "person.fill")
                     .scaledFont(size: 22, weight: .regular)
                     .foregroundStyle(party.inParty ? Theme.accent : .white.opacity(0.75))
                     .frame(width: outputPartyButtonWidth, height: 44)
-                    .background(party.inParty ? Theme.accent.opacity(0.18) : .clear)
+                    .background(party.inParty ? .white.opacity(0.14) : .clear)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -305,12 +307,11 @@ extension NowPlayingView {
                 Haptics.play(controller.shuffleEnabled ? .toggleOff : .toggleOn)
                 controller.toggleShuffle()
             } label: {
-                Image(.bchShuffle)
-                    .resizable().scaledToFit()
-                    .frame(width: 22, height: 22)
+                Image(systemName: "shuffle")
+                    .scaledFont(size: 20, weight: .regular)
                     .foregroundStyle(controller.shuffleEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
-                    .background(controller.shuffleEnabled ? Theme.accent.opacity(0.18) : .clear)
+                    .background(controller.shuffleEnabled ? .white.opacity(0.14) : .clear)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.shuffleEnabled ? "Shuffle on" : "Shuffle off")
@@ -319,18 +320,16 @@ extension NowPlayingView {
 
             Button {
                 Haptics.play(.select)
-                controller.cycleRepeat()
+                // Inside an animation so the repeat glyph's replace transition
+                // plays as the mode cycles off → all → one.
+                withAnimation(.easeInOut(duration: 0.2)) { controller.cycleRepeat() }
             } label: {
-                Group {
-                    if controller.repeatMode == .one {
-                        Text("1").scaledFont(size: 19, weight: .bold)
-                    } else {
-                        Image(.bchRepeat).resizable().scaledToFit().frame(width: 22, height: 22)
-                    }
-                }
-                .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : Theme.accent)
-                .frame(width: 52, height: 44)
-                .background(controller.repeatMode == .off ? .clear : Theme.accent.opacity(0.18))
+                Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
+                    .scaledFont(size: 20, weight: .regular)
+                    .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : Theme.accent)
+                    .frame(width: 52, height: 44)
+                    .background(controller.repeatMode == .off ? .clear : .white.opacity(0.14))
+                    .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(repeatLabel)
@@ -341,12 +340,11 @@ extension NowPlayingView {
                 Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
                 controller.toggleAutoplay()
             } label: {
-                Image(.bchInfinity)
-                    .resizable().scaledToFit()
-                    .frame(width: 22, height: 22)
+                Image(systemName: "infinity")
+                    .scaledFont(size: 20, weight: .regular)
                     .foregroundStyle(controller.autoplayEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
-                    .background(controller.autoplayEnabled ? Theme.accent.opacity(0.18) : .clear)
+                    .background(controller.autoplayEnabled ? .white.opacity(0.14) : .clear)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.autoplayEnabled ? "AutoPlay on" : "AutoPlay off")
@@ -356,20 +354,20 @@ extension NowPlayingView {
             // AutoMix is the fourth and last slot, at the right end of the pill.
             Button {
                 Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
-                controller.toggleAutomix()
+                withAnimation(.easeInOut(duration: 0.2)) { controller.toggleAutomix() }
             } label: {
-                Image(.bchVinylRecord)
-                    .resizable().scaledToFit()
-                    .frame(width: 22, height: 22)
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .scaledFont(size: 20, weight: .regular)
                     .foregroundStyle(controller.automixEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
-                    .background(controller.automixEnabled ? Theme.accent.opacity(0.18) : .clear)
+                    .background(controller.automixEnabled ? .white.opacity(0.14) : .clear)
+                    .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.automixEnabled ? "AutoMix on" : "AutoMix off")
             .help(controller.automixEnabled
                 ? "AutoMix blends the end of one track into the next"
-                : "AutoMix off — tracks change at the end")
+                : "AutoMix off, tracks change at the end")
         }
         .background(.white.opacity(0.12))
         .clipShape(Capsule())
@@ -381,18 +379,13 @@ extension NowPlayingView {
     }
 
     var outputCaption: String {
-        // The live CoreAudio route, which is the only place the *current*
-        // output is named on iOS: cpal's default device does not follow a
-        // route change, so plugging in AirPods would have kept reporting the
-        // built-in speaker. Read it per render — the player re-renders on every
-        // position tick, so a route change lands without any observer.
-        #if os(iOS)
-        let port = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
-        let routeName = port.trimmingCharacters(in: .whitespacesAndNewlines)
-        #else
-        let routeName = controller.outputDevice.name
+        // The live route as AudioRouteState last refreshed it — refresh runs on
+        // every route-change notification (PlaybackController's route
+        // observers), so the caption names the output actually playing. The
+        // built-in speaker reads "iPhone Speaker" / "iPad Speaker" / "Mac
+        // Speaker" through displayName rather than the generic port name.
+        let routeName = AudioRouteState.shared.displayName
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        #endif
         let lowered = routeName.lowercased()
         if controller.outputDevice.started, !routeName.isEmpty,
            !lowered.contains("default output") {

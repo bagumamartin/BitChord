@@ -711,7 +711,7 @@ struct ReplayBanner: View {
 
     private var bannerDetail: String {
         if model.summary.isEmpty {
-            return "Top songs, artists, albums and genres — counted on this device"
+            return "Top songs, artists, albums and genres, counted on this device"
         }
         return "\(ReplayModel.grouped(model.summary.minutes)) minutes listened · \(model.summary.totalPlays) plays"
     }
@@ -871,7 +871,7 @@ private struct ReplayStoriesView: View {
         let s = model.summary
         switch current {
         case .intro:
-            Text("This is your **Replay** — the year in music you actually played.")
+            Text("This is your **Replay**, the year in music you actually played.")
         case .minutes:
             Text("You listened to **\(ReplayModel.grouped(s.minutes)) minutes** of music.")
         case .songs:

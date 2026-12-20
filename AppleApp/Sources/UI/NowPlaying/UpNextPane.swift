@@ -488,7 +488,7 @@ struct UpNextPane: View {
             .accessibilityLabel("AutoMix")
             .accessibilityValue(controller.automixEnabled ? "On" : "Off")
             .accessibilityAddTraits(controller.automixEnabled ? [.isButton, .isSelected] : .isButton)
-            .help(controller.automixEnabled ? "AutoMix on — blends tracks together" : "AutoMix off")
+            .help(controller.automixEnabled ? "AutoMix on, blends tracks together" : "AutoMix off")
         }
         .padding(.horizontal, 24)
     }
