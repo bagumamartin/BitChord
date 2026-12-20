@@ -583,6 +583,7 @@ final class PlaybackController {
         pitchSemitones = configuredPitch.isFinite ? min(max(configuredPitch, -12), 12) : 0
         engine.registerCallback(callback: EngineCallbacks(controller: self))
         startAnalysisGovernor()
+        ConnectManager.shared.attach(controller: self)
         // `didSet` does not run for the initial value: without this the engine
         // plays at its own default of full gain until something moves the slider.
         applyOutputGain()

@@ -116,6 +116,9 @@ targets:
         # `PlaybackHandoffPayload.activityType`.
         NSUserActivityTypes:
           - app.bitchord.playback
+        NSBonjourServices:
+          - _bitchord._tcp
+        NSLocalNetworkUsageDescription: BitChord uses the local network to find your other devices for BitChord Connect remote control and playback handoff.
         UIBackgroundModes:
           - audio
         UISupportedInterfaceOrientations:
