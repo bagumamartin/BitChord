@@ -36,11 +36,11 @@ struct OnboardingView: View {
     }
 
     /// Onboarding's rose ramp, harmonised with the app's accent (`AccentColor`,
-    /// #D81B60 light / #F06292 dark). Used only in the bottom shade; text is
-    /// always white over the shade or the wall.
+    /// #FA2D57). Used only in the bottom shade; text is always white over the
+    /// shade or the wall.
     private enum Rose {
-        static let deep = Color(red: 0.85, green: 0.11, blue: 0.38)      // #D81B60
-        static let mid = Color(red: 0.94, green: 0.32, blue: 0.55)       // #F0528C
+        static let deep = Color(red: 0.980, green: 0.176, blue: 0.341)    // #FA2D57
+        static let mid = Color(red: 1.000, green: 0.435, blue: 0.525)     // #FF6F86
     }
 
     var body: some View {

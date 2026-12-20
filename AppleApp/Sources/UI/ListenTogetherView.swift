@@ -762,7 +762,7 @@ private struct RoseHaloAvatar: View {
 
     /// A warm rose rather than the app's accent: the halo is meant to read as
     /// light in a room, not as a button.
-    private static let rose = Color(red: 0.96, green: 0.52, blue: 0.60)
+    private static let rose = Color.accentColor
 
     var body: some View {
         ZStack {
