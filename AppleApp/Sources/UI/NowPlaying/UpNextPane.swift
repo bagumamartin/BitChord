@@ -396,7 +396,9 @@ struct UpNextPane: View {
     /// a horizontal row above the queue header. Each is an equal-width capsule
     /// that fills with the accent color when its mode is active, matching the
     /// dark Now Playing glass aesthetic. Tapping fires a haptic and toggles
-    /// the corresponding PlaybackController state.
+    /// the corresponding PlaybackController state. Uses the same four symbols
+    /// as the Now Playing queue-modes pill: `shuffle`, `repeat`/`repeat.1`,
+    /// `infinity`, and the shared `AutomixGlyph`.
     private var playbackControlPills: some View {
         HStack(spacing: 8) {
             // Shuffle
@@ -404,10 +406,8 @@ struct UpNextPane: View {
                 Haptics.play(controller.shuffleEnabled ? .toggleOff : .toggleOn)
                 controller.toggleShuffle()
             } label: {
-                Image(.bchShuffle)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 18, height: 18)
+                Image(systemName: "shuffle")
+                    .scaledFont(size: 16, weight: .regular)
                     .foregroundStyle(controller.shuffleEnabled ? .white : .white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
@@ -423,24 +423,18 @@ struct UpNextPane: View {
             // Repeat — cycles off → all → one
             Button {
                 Haptics.play(.select)
-                controller.cycleRepeat()
-            } label: {
-                Group {
-                    if controller.repeatMode == .one {
-                        Text("1")
-                            .scaledFont(size: 17, weight: .bold, design: .rounded)
-                    } else {
-                        Image(.bchRepeat)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 18, height: 18)
-                    }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    controller.cycleRepeat()
                 }
-                .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : .white)
-                .frame(maxWidth: .infinity)
+            } label: {
+                Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
+                    .scaledFont(size: 16, weight: .regular)
+                    .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : .white)
+                    .frame(maxWidth: .infinity)
                     .frame(height: 36)
-                .background(Capsule().fill(controller.repeatMode == .off ? .white.opacity(0.14) : Color.accentColor))
-                .contentShape(Capsule())
+                    .background(Capsule().fill(controller.repeatMode == .off ? .white.opacity(0.14) : Color.accentColor))
+                    .contentShape(Capsule())
+                    .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Repeat")
@@ -453,10 +447,8 @@ struct UpNextPane: View {
                 Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
                 controller.toggleAutoplay()
             } label: {
-                Image(.bchInfinity)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 18, height: 18)
+                Image(systemName: "infinity")
+                    .scaledFont(size: 16, weight: .regular)
                     .foregroundStyle(controller.autoplayEnabled ? .white : .white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
@@ -472,12 +464,11 @@ struct UpNextPane: View {
             // AutoMix
             Button {
                 Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
-                controller.toggleAutomix()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                    controller.toggleAutomix()
+                }
             } label: {
-                Image(.bchVinylRecord)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 18, height: 18)
+                AutomixGlyph(size: 18)
                     .foregroundStyle(controller.automixEnabled ? .white : .white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)

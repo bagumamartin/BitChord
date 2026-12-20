@@ -320,9 +320,9 @@ extension NowPlayingView {
 
             Button {
                 Haptics.play(.select)
-                // Inside an animation so the repeat glyph's replace transition
-                // plays as the mode cycles off → all → one.
-                withAnimation(.easeInOut(duration: 0.2)) { controller.cycleRepeat() }
+                // Inside a spring animation so the repeat glyph's replace
+                // transition plays smoothly as the mode cycles off → all → one.
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.cycleRepeat() }
             } label: {
                 Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
                     .scaledFont(size: 20, weight: .regular)
@@ -354,14 +354,12 @@ extension NowPlayingView {
             // AutoMix is the fourth and last slot, at the right end of the pill.
             Button {
                 Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
-                withAnimation(.easeInOut(duration: 0.2)) { controller.toggleAutomix() }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.toggleAutomix() }
             } label: {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .scaledFont(size: 20, weight: .regular)
+                AutomixGlyph(size: 20)
                     .foregroundStyle(controller.automixEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
                     .background(controller.automixEnabled ? .white.opacity(0.14) : .clear)
-                    .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.automixEnabled ? "AutoMix on" : "AutoMix off")

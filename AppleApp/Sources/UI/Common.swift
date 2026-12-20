@@ -1141,6 +1141,59 @@ struct RepeatGlyph: View {
     }
 }
 
+/// A filled disc with a centred hole punched out (even-odd fill), used by
+/// `AutomixGlyph` for its solid right disc.
+private struct DiscWithHole: Shape {
+    /// Hole radius as a fraction of the disc radius.
+    var holeRatio: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(rect.width, rect.height) / 2
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        var p = Path()
+        p.addArc(center: center, radius: r, startAngle: .zero, endAngle: .radians(.pi * 2), clockwise: false)
+        p.addArc(center: center, radius: r * holeRatio, startAngle: .zero, endAngle: .radians(.pi * 2), clockwise: true)
+        return p
+    }
+}
+
+/// Two overlapping vinyl discs — the AutoMix glyph shared by every surface.
+///
+/// The left disc is outlined, the right disc solid-filled, each with a small
+/// centre hole, overlapping cleanly in the middle. Built from `Shape` views
+/// rather than an asset so it stays crisp at any size and inherits
+/// `.foregroundStyle` exactly like an SF Symbol, matching the stroke weight
+/// of its neighbours.
+struct AutomixGlyph: View {
+    var size: CGFloat = 18
+
+    var body: some View {
+        let discD = size * 0.76
+        let holeRatio: CGFloat = 0.26
+        let overlap = size * 0.22
+        let stroke = max(1.2, size * 0.07)
+
+        ZStack {
+            // Left disc: outlined ring.
+            Circle()
+                .strokeBorder(lineWidth: stroke)
+                .frame(width: discD, height: discD)
+                .offset(x: -overlap / 2)
+            // Left disc's centre hole.
+            Circle()
+                .strokeBorder(lineWidth: stroke * 0.8)
+                .frame(width: discD * holeRatio, height: discD * holeRatio)
+                .offset(x: -overlap / 2)
+            // Right disc: solid fill with centre hole punched out.
+            DiscWithHole(holeRatio: holeRatio)
+                .frame(width: discD, height: discD)
+                .offset(x: overlap / 2)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Upstream `ThinSlider.kt` — hairline capsule, Automix window marker, mix sheen.
 ///
 /// Hand-drawn rather than a `Slider` because a native one cannot show the Automix
@@ -1170,7 +1223,9 @@ struct ThinSlider: View {
 
     var body: some View {
         GeometryReader { geo in
-            let height: CGFloat = dragging ? 12 : 7
+            // The track breathes 1.5pt taller while a mix is active, so the
+            // bar feels alive without jumping.
+            let height: CGFloat = dragging ? 12 : (mixing ? 8.5 : 7)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.26))
                 // The planned transition zone: a subtle translucent-white band
@@ -1198,15 +1253,16 @@ struct ThinSlider: View {
                         .clipShape(Capsule())
                         .frame(width: max(height, geo.size.width * fraction))
                 }
-                // While a mix is actively running, a subtle luminous white
-                // sheen glides across the ENTIRE bar width — not confined to
-                // the played sliver — so the whole scrubber gently signals
-                // that a blend is in progress.
+                // While a mix is actively running, a fluid liquid-light wave
+                // glides across the ENTIRE bar width — not confined to the
+                // played sliver — so the whole scrubber gently signals that
+                // a blend is in progress. Fades in and out smoothly.
                 if mixing && !dragging {
-                    FullBarMixSheen()
+                    LiquidMixBar()
                         .frame(width: geo.size.width, height: height)
                         .clipShape(Capsule())
                         .allowsHitTesting(false)
+                        .transition(.opacity)
                 }
             }
             .frame(height: height)
@@ -1228,6 +1284,8 @@ struct ThinSlider: View {
                     }
             )
             .animation(Motion.once(reduceMotion, duration: 0.28, curve: .spring(response: 0.28, dampingFraction: 0.72)), value: dragging)
+            .animation(.easeInOut(duration: 0.45), value: mixing)
+            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: height)
         }
         .frame(height: 34)
         .accessibilityElement()
@@ -1248,56 +1306,116 @@ struct ThinSlider: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 }
 
-/// A subtle luminous white sheen that glides across the entire scrubber bar
-/// while a mix is active. Neutral white rather than accent-tinted, so it reads
-/// as a gentle highlight rather than a coloured alert. Under Reduce Motion it
-/// is a static soft highlight across the bar.
-private struct FullBarMixSheen: View {
+/// A fluid liquid-light wave that glides across the entire scrubber bar while
+/// a mix is active. Two overlapping soft radial gradients drift at slightly
+/// different organic speeds over a warm-white/rose ambient base, so the bar
+/// breathes like pearlescent liquid glass rather than flashing a harsh band.
+/// Under Reduce Motion it settles to a calm static pearlescent gradient.
+private struct LiquidMixBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if reduceMotion {
+            // Static pearlescent gradient: warm white bleeding gently into
+            // a whisper of accent, brightest at the centre.
             Capsule()
                 .fill(
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .white.opacity(0.10), location: 0.5),
-                            .init(color: .clear, location: 1),
+                            .init(color: Color.white.opacity(0.08), location: 0),
+                            .init(color: Color.white.opacity(0.22), location: 0.3),
+                            .init(color: Color.accentColor.opacity(0.18), location: 0.5),
+                            .init(color: Color.white.opacity(0.22), location: 0.7),
+                            .init(color: Color.white.opacity(0.08), location: 1),
                         ],
                         startPoint: .leading,
                         endPoint: .trailing
                     )
                 )
+                .shadow(color: .white.opacity(0.28), radius: 6)
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                 Canvas { context, size in
                     guard size.width > 0, size.height > 0 else { return }
-                    // A slow, calm glide — one pass every 2.4 seconds.
-                    let period = 2.4
                     let t = timeline.date.timeIntervalSinceReferenceDate
-                    let phase = t.truncatingRemainder(dividingBy: period) / period
-                    let band = size.width * 0.4
-                    let centre = -band + (size.width + band * 2) * phase
-                    let gradient = Gradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .white.opacity(0.10), location: 0.35),
-                        .init(color: .white.opacity(0.20), location: 0.5),
-                        .init(color: .white.opacity(0.10), location: 0.65),
-                        .init(color: .clear, location: 1),
-                    ])
+                    let w = size.width
+                    let h = size.height
+                    let midY = h / 2
+
+                    // Ambient base: a warm-white wash with a whisper of accent
+                    // rose, luminous but never a solid pink bar.
+                    let baseRect = CGRect(origin: .zero, size: size)
                     context.fill(
-                        Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2),
+                        Path(roundedRect: baseRect, cornerRadius: h / 2),
                         with: .linearGradient(
-                            gradient,
-                            startPoint: CGPoint(x: centre - band / 2, y: 0),
-                            endPoint: CGPoint(x: centre + band / 2, y: 0)
+                            Gradient(stops: [
+                                .init(color: .white.opacity(0.20), location: 0),
+                                .init(color: .accentColor.opacity(0.18), location: 0.5),
+                                .init(color: .white.opacity(0.20), location: 1),
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: w, y: 0)
                         )
+                    )
+
+                    // Primary wave: a soft Gaussian light band gliding end-to-end
+                    // every ~3.2 seconds with sine easing.
+                    let periodA = 3.2
+                    let phaseA = sin((t / periodA) * .pi * 2) * 0.5 + 0.5
+                    let bandA = w * 0.45
+                    let centreA = -bandA + (w + bandA * 2) * phaseA
+                    drawWave(
+                        context: context, size: size,
+                        centreX: centreA, bandWidth: bandA,
+                        peakOpacity: 0.22, midY: midY
+                    )
+
+                    // Secondary harmonic: a slower, softer counter-wave at
+                    // ~4.7 seconds, offset in phase so the two lights chase
+                    // and blend like liquid light.
+                    let periodB = 4.7
+                    let phaseB = sin((t / periodB) * .pi * 2 + 1.3) * 0.5 + 0.5
+                    let bandB = w * 0.55
+                    let centreB = -bandB + (w + bandB * 2) * phaseB
+                    drawWave(
+                        context: context, size: size,
+                        centreX: centreB, bandWidth: bandB,
+                        peakOpacity: 0.14, midY: midY
                     )
                 }
             }
+            .blur(radius: 3)
+            .shadow(color: .white.opacity(0.28), radius: 6)
             .allowsHitTesting(false)
         }
+    }
+
+    /// Draws one soft Gaussian light wave centred at `centreX`, fading to
+    /// clear at the band edges, clipped to the capsule track.
+    private func drawWave(
+        context: GraphicsContext,
+        size: CGSize,
+        centreX: CGFloat,
+        bandWidth: CGFloat,
+        peakOpacity: Double,
+        midY: CGFloat
+    ) {
+        let half = bandWidth / 2
+        let gradient = Gradient(stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .white.opacity(peakOpacity * 0.4), location: 0.25),
+            .init(color: .white.opacity(peakOpacity), location: 0.5),
+            .init(color: .white.opacity(peakOpacity * 0.4), location: 0.75),
+            .init(color: .clear, location: 1),
+        ])
+        context.fill(
+            Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2),
+            with: .linearGradient(
+                gradient,
+                startPoint: CGPoint(x: centreX - half, y: 0),
+                endPoint: CGPoint(x: centreX + half, y: 0)
+            )
+        )
     }
 }
 

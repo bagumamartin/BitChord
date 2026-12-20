@@ -255,6 +255,10 @@ extension NowPlayingView {
                 .background(.white.opacity(0.18), in: Circle())
                 .contentShape(Circle())
         }
+        // .fixed keeps the menu's top-to-bottom order even when it opens
+        // upward from the lower half of the screen; the default .priority
+        // flips the entire menu upside-down in that case.
+        .menuOrder(.fixed)
         .help("More")
     }
 
