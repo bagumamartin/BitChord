@@ -7,6 +7,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Tidal's square looping video cover, via the public embed search token.
@@ -55,6 +56,8 @@ object TidalCanvas {
                 artist = artists.joinToString(", ").ifBlank { null },
                 album = albumObj["title"]?.jsonPrimitive?.contentOrNull,
                 source = "tidal",
+                durationMs = track["duration"]?.jsonPrimitive?.longOrNull?.times(1000),
+                trackId = track["id"]?.jsonPrimitive?.contentOrNull,
             )
         }
         return null
@@ -109,7 +112,7 @@ object TidalCanvas {
         wantName: String,
         wantArtist: String,
     ): Boolean {
-        if (gotName.normalizeForMatch() != wantName.normalizeForMatch()) return false
+        if (!titlesMatchForCanvas(gotName, wantName)) return false
         val wanted = splitArtists(wantArtist)
         val credited = gotArtists.map { it.normalizeForMatch() }.filter { it.isNotBlank() }
         if (wanted.isEmpty() || credited.isEmpty()) return false

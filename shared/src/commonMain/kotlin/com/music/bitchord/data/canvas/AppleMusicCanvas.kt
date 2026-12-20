@@ -11,6 +11,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -81,6 +82,8 @@ object AppleMusicCanvas {
                         artist = songArtist,
                         album = albumName,
                         source = "apple",
+                        durationMs = attributes["durationInMillis"]?.jsonPrimitive?.longOrNull,
+                        trackId = song["id"]?.jsonPrimitive?.contentOrNull,
                     )
                 }
             }

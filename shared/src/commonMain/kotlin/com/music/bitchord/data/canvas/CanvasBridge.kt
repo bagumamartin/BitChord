@@ -70,7 +70,17 @@ object CanvasBridge {
     }
 
     private fun CanvasArtworkDto.encode(): String? =
-        json.encodeToString(Payload.serializer(), Payload(url, source, fallbackUrl, squareUrl, backdropUrl))
+        json.encodeToString(
+            Payload.serializer(),
+            Payload(
+                url, source, fallbackUrl, squareUrl, backdropUrl,
+                candidateTitle = title,
+                candidateArtist = artist,
+                candidateAlbum = album,
+                candidateDurationMs = durationMs,
+                candidateTrackId = trackId,
+            ),
+        )
 
     private suspend fun firstHit(
         vararg sources: suspend () -> CanvasArtworkDto?,
@@ -91,6 +101,13 @@ object CanvasBridge {
         val fallbackUrl: String? = null,
         val squareUrl: String? = null,
         val backdropUrl: String? = null,
+        /** Candidate metadata for the Swift-side confidence matcher. All
+         *  optional so older cached payloads still decode. */
+        val candidateTitle: String? = null,
+        val candidateArtist: String? = null,
+        val candidateAlbum: String? = null,
+        val candidateDurationMs: Long? = null,
+        val candidateTrackId: String? = null,
     )
 }
 

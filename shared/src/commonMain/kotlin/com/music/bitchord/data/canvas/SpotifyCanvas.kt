@@ -8,6 +8,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -27,7 +28,7 @@ object SpotifyCanvas {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val CANVAS_URL_REGEX = Regex("""https://[^"'\s\x00-\x1F]+\.cnvs\.mp4""")
 
-    private data class TrackHit(val uri: String, val title: String, val artist: String, val album: String?)
+    private data class TrackHit(val uri: String, val title: String, val artist: String, val album: String?, val durationMs: Long? = null)
 
     suspend fun search(title: String, artist: String, album: String?): CanvasArtworkDto? {
         val token = SpotifyToken.accessToken() ?: return null
@@ -41,6 +42,8 @@ object SpotifyCanvas {
             artist = hit.artist,
             album = hit.album,
             source = "SPOTIFY",
+            durationMs = hit.durationMs,
+            trackId = hit.uri,
         )
     }
 
@@ -152,7 +155,8 @@ object SpotifyCanvas {
             if (!isMatch(trackTitle, artists, title, artist)) continue
             val uri = track["uri"]?.jsonPrimitive?.contentOrNull ?: continue
             val albumName = track["album"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
-            return TrackHit(uri, trackTitle, artists.joinToString(", ").ifBlank { artist }, albumName)
+            val durationMs = track["duration_ms"]?.jsonPrimitive?.longOrNull
+            return TrackHit(uri, trackTitle, artists.joinToString(", ").ifBlank { artist }, albumName, durationMs)
         }
         return null
     }
@@ -174,7 +178,7 @@ object SpotifyCanvas {
     }
 
     private fun isMatch(gotName: String, gotArtists: List<String>, wantName: String, wantArtist: String): Boolean {
-        if (gotName.normalizeForMatch() != wantName.normalizeForMatch()) return false
+        if (!titlesMatchForCanvas(gotName, wantName)) return false
         val wanted = splitArtists(wantArtist)
         val credited = gotArtists.map { it.normalizeForMatch() }.filter { it.isNotBlank() }
         if (wanted.isEmpty() || credited.isEmpty()) return false

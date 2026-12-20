@@ -28,12 +28,23 @@ struct SleeveArt: View {
     /// supplied one; otherwise it falls back to the fullscreen canvas.
     private var effectiveCanvasURL: URL? { squareCanvasURL ?? canvasURL }
 
+    /// Track identity token for the canvas handover guard: a clip resolved
+    /// for one track is never shown for another.
+    private var canvasToken: String? {
+        entry.map { "\($0.id)|\($0.title)|\($0.artist)" }
+    }
+
     var body: some View {
         ZStack {
             ArtworkView(entry: entry, side: side)
-            if let effectiveCanvasURL {
-                CanvasPlayer(url: effectiveCanvasURL, fallbackURL: fallbackURL, isPlaying: isPlaying && canvasActive)
-            }
+            // Always present so the handover can fade the previous track's
+            // clip out to the still art instead of flashing it away.
+            CanvasPlayer(
+                url: effectiveCanvasURL,
+                fallbackURL: fallbackURL,
+                identityToken: canvasToken,
+                isPlaying: isPlaying && canvasActive
+            )
         }
         .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
@@ -57,6 +68,10 @@ struct HeroArtwork: View {
 
     private let fadeFraction: CGFloat = 0.42
 
+    private var canvasToken: String? {
+        entry.map { "\($0.id)|\($0.title)|\($0.artist)" }
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -64,11 +79,14 @@ struct HeroArtwork: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                     .allowsHitTesting(false)
-                if let canvasURL {
-                    CanvasPlayer(url: canvasURL, fallbackURL: fallbackURL, isPlaying: isPlaying && canvasActive)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .allowsHitTesting(false)
-                }
+                CanvasPlayer(
+                    url: canvasURL,
+                    fallbackURL: fallbackURL,
+                    identityToken: canvasToken,
+                    isPlaying: isPlaying && canvasActive
+                )
+                .frame(width: geo.size.width, height: geo.size.height)
+                .allowsHitTesting(false)
                 // The picture takes the artwork's place edge to edge, cropped
                 // to the hero and dissolving under the same mask: a 16:9 band
                 // across the middle left the cover showing above and below.
@@ -285,14 +303,24 @@ struct CanvasBackdrop: View {
         blurRadius >= 8 ? 4 : (blurRadius >= 3 ? 2 : 1)
     }
 
+    private var canvasToken: String? {
+        entry.map { "\($0.id)|\($0.title)|\($0.artist)" }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let downscale = blurDownscale
             ZStack {
-                if enabled, let canvasURL {
+                // The static blurred cover always sits underneath: the canvas
+                // crossfades in only after its first frame has decoded and
+                // fades back out to this when the track changes or motion is
+                // reduced, so the pane never flashes to a bare gradient.
+                FullArtworkBlurBackdrop(entry: entry)
+                if enabled {
                     CanvasPlayer(
                         url: canvasURL,
                         fallbackURL: fallbackURL,
+                        identityToken: canvasToken,
                         isPlaying: isPlaying
                     )
                     .frame(
@@ -315,8 +343,6 @@ struct CanvasBackdrop: View {
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                } else {
-                    FullArtworkBlurBackdrop(entry: entry)
                 }
             }
         }

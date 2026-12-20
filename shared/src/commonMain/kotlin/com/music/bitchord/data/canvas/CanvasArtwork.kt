@@ -18,14 +18,19 @@ data class CanvasArtworkDto(
     val fallbackUrl: String? = null,
     val squareUrl: String? = null,
     val backdropUrl: String? = null,
+    /** Provider-reported track length; the Swift-side matcher uses it as
+     *  supporting evidence when the playing source also reported one. */
+    val durationMs: Long? = null,
+    /** Provider track id / ISRC when the catalogue exposes one; an explicit
+     *  id match is the strongest validation signal. */
+    val trackId: String? = null,
 ) {
     fun matches(wantTitle: String, wantArtist: String, wantAlbum: String?): Boolean {
-        val titleOk = title == null || wantTitle.isBlank() || when (source) {
-            // Community entries include featured artists in the song title,
-            // while YouTube Music may report them as separate credits.
-            "community" -> title.communityTitleKey() == wantTitle.communityTitleKey()
-            else -> title.normalizeForMatch() == wantTitle.normalizeForMatch()
-        }
+        // Compared with titlesMatchForCanvas so feat. credits and version
+        // suffixes do not drop the candidate here; the Swift-side confidence
+        // matcher makes the final accept/reject call with the full metadata.
+        val titleOk = title == null || wantTitle.isBlank() ||
+            titlesMatchForCanvas(title, wantTitle)
         val titleArtists = splitArtists(wantArtist)
         val ourArtists = splitArtists(artist.orEmpty())
         val artistOk = artist == null || wantArtist.isBlank() || when (source) {
@@ -46,6 +51,46 @@ data class CanvasArtworkDto(
 internal fun String.communityTitleKey(): String = normalizeForMatch()
     .replace(Regex("\\s+(?:feat|featuring|ft)\\s+.+$"), "")
     .trim()
+
+/**
+ * Title key for candidate comparison: normalised with trailing feat. credits
+ * dropped ("song (feat. x)" keys as "song"). Version/edition words are kept
+ * in the key; [titlesMatchForCanvas] decides whether an extended title still
+ * refers to the same recording, and the Swift-side matcher judges version
+ * evidence separately.
+ */
+internal fun String.titleMatchKey(): String {
+    // Strip parenthesised/bracketed asides first so "Song (Live)" and
+    // "Song (feat. Guest)" key as "song", mirroring the Swift-side matcher.
+    val work = replace(Regex("\\([^)]*\\)|\\[[^]]*]|\\{[^}]*}"), " ")
+    var key = work.normalizeForMatch()
+    key = key.replace(Regex("\\s+(?:feat|ft|featuring)\\s+.+$"), "")
+    return key.trim()
+}
+
+/** Version/edition words that may extend a title without changing the recording. */
+private val CANVAS_VERSION_WORDS = setOf(
+    "live", "remix", "remixes", "rmx", "acoustic", "unplugged", "instrumental", "instr",
+    "sped", "spedup", "slowed", "karaoke", "remaster", "remastered", "edit", "radioedit",
+    "version", "mono", "stereo", "deluxe", "extended",
+)
+
+/**
+ * Whether two titles refer to the same recording: equal keys, or one key
+ * extending the other with a version/edition word ("song" matches "song live
+ * at wembley" and "song remastered", but "i live" does not match
+ * "i live more").
+ */
+internal fun titlesMatchForCanvas(a: String, b: String): Boolean {
+    val ka = a.titleMatchKey()
+    val kb = b.titleMatchKey()
+    if (ka.isEmpty() || kb.isEmpty()) return ka == kb
+    if (ka == kb) return true
+    val (shorter, longer) = if (ka.length <= kb.length) ka to kb else kb to ka
+    if (!longer.startsWith("$shorter ")) return false
+    val next = longer.removePrefix("$shorter ").substringBefore(' ')
+    return next in CANVAS_VERSION_WORDS
+}
 
 internal const val CANVAS_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +

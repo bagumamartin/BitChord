@@ -13,7 +13,9 @@ import Foundation
 ///   /tmp/canvas-payload-tests
 @main
 enum CanvasPayloadContractTests {
-    /// Mirrors the private CanvasPayload in PlaybackController+Canvas.swift.
+    /// Mirrors CanvasLookupPayload in
+    /// AppleApp/Sources/PlaybackSession/CanvasLookupStore.swift (which decodes
+    /// the shared Kotlin CanvasBridge payload in PlaybackController+Canvas).
     /// Kept in sync manually; this test catches contract drift.
     private struct CanvasPayload: Codable {
         let url: String
@@ -21,6 +23,11 @@ enum CanvasPayloadContractTests {
         let fallbackUrl: String?
         let squareUrl: String?
         let backdropUrl: String?
+        let candidateTitle: String?
+        let candidateArtist: String?
+        let candidateAlbum: String?
+        let candidateDurationMs: Double?
+        let candidateTrackId: String?
     }
 
     static func main() throws {
@@ -35,6 +42,8 @@ enum CanvasPayloadContractTests {
         try testBackdropUrlFallsBackToUrl()
         try testCrossProviderPairing_backdropSpotify_squareApple()
         try testLegacyPayloadWithoutBackdropUrlStillDecodes()
+        try testCandidateMetadataDecodesWhenPresent()
+        try testCandidateMetadataNilForLegacyPayload()
         print("canvas payload contract tests passed")
     }
 
@@ -155,6 +164,30 @@ enum CanvasPayloadContractTests {
         try expect(payload.url == "https://video.invalid/old.mp4", "legacy url must decode")
         try expect(payload.backdropUrl == nil,
                    "legacy payload must not fail on missing backdropUrl")
+    }
+
+    /// The candidate metadata the Swift-side confidence matcher validates
+    /// against the playing track must round-trip when the provider supplies it.
+    private static func testCandidateMetadataDecodesWhenPresent() throws {
+        let json = #"{"url":"https://video.invalid/canvas.mp4","source":"apple","candidateTitle":"Song","candidateArtist":"Artist","candidateAlbum":"Album","candidateDurationMs":243000,"candidateTrackId":"942002144"}"#
+        let payload = try decode(json)
+        try expect(payload.candidateTitle == "Song", "candidateTitle must round-trip")
+        try expect(payload.candidateArtist == "Artist", "candidateArtist must round-trip")
+        try expect(payload.candidateAlbum == "Album", "candidateAlbum must round-trip")
+        try expect(payload.candidateDurationMs == 243000, "candidateDurationMs must round-trip")
+        try expect(payload.candidateTrackId == "942002144", "candidateTrackId must round-trip")
+    }
+
+    /// Payloads encoded before the candidate fields existed must still decode
+    /// with nil metadata; the matcher treats that as unvalidatable rather
+    /// than rejecting the clip.
+    private static func testCandidateMetadataNilForLegacyPayload() throws {
+        let json = #"{"url":"https://video.invalid/canvas.mp4","source":"SPOTIFY"}"#
+        let payload = try decode(json)
+        try expect(payload.candidateTitle == nil, "legacy payload must not fail on missing candidateTitle")
+        try expect(payload.candidateArtist == nil, "legacy payload must not fail on missing candidateArtist")
+        try expect(payload.candidateDurationMs == nil, "legacy payload must not fail on missing candidateDurationMs")
+        try expect(payload.candidateTrackId == nil, "legacy payload must not fail on missing candidateTrackId")
     }
 
     // ---- helpers -----------------------------------------------------------
