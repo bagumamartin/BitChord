@@ -640,6 +640,7 @@ struct RootView: View {
             )
         case .playlist(let id, let title):
             DetailView(browseId: id, initialTitle: title)
+                .id(id)
         }
     }
 
