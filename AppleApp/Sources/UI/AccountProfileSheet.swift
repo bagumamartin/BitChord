@@ -18,6 +18,7 @@ struct AccountProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showingSignOutConfirm = false
+    @State private var isRefreshing = false
 
     /// The account this sheet is showing, or nil for "whichever is selected".
     let scopedAccountId: String?
@@ -68,6 +69,68 @@ struct AccountProfileSheet: View {
                     }
                 }
 
+                // MARK: - Manage Accounts / Refresh
+                if auth.signedIn {
+                    Section {
+                        NavigationLink {
+                            ManageAccountsView(addAccount: addAccount)
+                                .environment(auth)
+                                .environment(controller)
+                                .environment(appModel)
+                        } label: {
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.gray.opacity(0.18))
+                                        .frame(width: 32, height: 32)
+                                    Image(systemName: "person.2.fill")
+                                        .scaledFont(size: 16, weight: .medium)
+                                        .foregroundStyle(.primary)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Manage Accounts")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text("\(accounts.count) saved · remove or refresh")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        Button {
+                            Task { await refreshChannels() }
+                        } label: {
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.gray.opacity(0.18))
+                                        .frame(width: 32, height: 32)
+                                    if isRefreshing || auth.isRefreshingChannels {
+                                        ProgressView()
+                                            .scaledFont(size: 14)
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .scaledFont(size: 16, weight: .medium)
+                                            .foregroundStyle(.primary)
+                                    }
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Refresh Channels")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text("Re-read every channel under this Google account")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .disabled(isRefreshing || auth.isRefreshingChannels)
+                    }
+                }
+
                 // MARK: - Settings Drill-Down
                 Section {
                     Button {
@@ -104,8 +167,7 @@ struct AccountProfileSheet: View {
                 if auth.signedIn {
                     Section {
                         Button {
-                            dismiss()
-                            Task { @MainActor in auth.loginPresented = true }
+                            addAccount()
                         } label: {
                             Label("Add Another Account", systemImage: "person.badge.plus")
                                 .foregroundStyle(Color.accentColor)
@@ -126,6 +188,7 @@ struct AccountProfileSheet: View {
             .listStyle(.inset)
             #endif
             .navigationTitle("Account")
+            .task(id: auth.listeningAs?.id) { await auth.refreshChannels() }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -235,8 +298,7 @@ struct AccountProfileSheet: View {
             }
 
             Button {
-                dismiss()
-                Task { @MainActor in auth.loginPresented = true }
+                addAccount()
             } label: {
                 HStack {
                     Spacer()
@@ -268,9 +330,19 @@ struct AccountProfileSheet: View {
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(profile.name)
-                        .font(.body)
-                        .foregroundStyle(.primary)
+                    HStack(spacing: 6) {
+                        Text(profile.name)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        if profile.isBrandAccount {
+                            Text("BRAND")
+                                .scaledFont(size: 9, weight: .semibold)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.accentColor.opacity(0.85), in: Capsule())
+                        }
+                    }
                     if !profile.handle.isEmpty {
                         Text(profile.handle)
                             .font(.caption)
@@ -290,6 +362,20 @@ struct AccountProfileSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func addAccount() {
+        dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            auth.loginPresented = true
+        }
+    }
+
+    private func refreshChannels() async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        await auth.refreshChannels()
     }
 }
 
@@ -566,9 +652,26 @@ struct Avatar: View {
     private var monogram: some View {
         Text(name.trimmingCharacters(in: .whitespaces).prefix(1).uppercased())
             .scaledFont(size: side * 0.42, weight: .semibold)
-            .foregroundStyle(.white.opacity(0.9))
+            .foregroundStyle(.white.opacity(0.95))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.white.opacity(0.14))
+            .background(monogramColor)
+    }
+
+    /// A deterministic color for the monogram fallback, derived from the name.
+    ///
+    /// Two channels with no avatar photo must still be tellable apart at a
+    /// glance, and a flat translucent circle made them identical. The hue is
+    /// hashed from the name so the same channel always gets the same color —
+    /// across launches and across devices — without storing anything.
+    private var monogramColor: Color {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return Color.accentColor.opacity(0.7) }
+        var hash: UInt64 = 0
+        for byte in trimmed.utf8 {
+            hash = hash &* 31 &+ UInt64(byte)
+        }
+        let hue = Double(hash % 360) / 360.0
+        return Color(hue: hue, saturation: 0.55, brightness: 0.75)
     }
 }
 

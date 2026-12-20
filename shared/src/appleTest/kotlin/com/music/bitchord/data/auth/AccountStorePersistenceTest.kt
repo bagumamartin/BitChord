@@ -1,5 +1,8 @@
 package com.music.bitchord.data.auth
 
+import com.music.bitchord.data.LikeState
+import com.music.bitchord.data.innertube.Innertube
+import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.settings.SecretStoreBridge
 import com.music.bitchord.data.settings.SecretRead
 import kotlinx.serialization.builtins.ListSerializer
@@ -8,6 +11,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Uses the real Apple PlatformSettings bridge with an in-memory Keychain
@@ -133,5 +137,47 @@ class AccountStorePersistenceTest {
         assertEquals("channel", AccountStore.activeSelection()?.profile?.profileId)
         assertTrue(AccountStore.select("legacy", "channel"))
         assertTrue(secrets["account_sessions"]?.contains("activeAccountId") == true)
+    }
+
+    /**
+     * The store is the one entry point every switch goes through, so the epoch
+     * it moves and the caches it clears are pinned here rather than only at the
+     * Innertube seams: [AccountStore.apply] must bump [Innertube.sessionGeneration]
+     * and clear identity-scoped state on every selection change.
+     */
+    @Test
+    fun switchingAccountsMovesTheSessionEpochAndClearsIdentityState() {
+        assertTrue(AccountStore.record("a", "SAPISID=a-fixture", "A",
+            profiles = listOf(YouTubeProfile(profileId = "one", name = "One", pageId = "page-one"))))
+        val epochA = Innertube.sessionGeneration
+        LikeState.set("track-1", LikeStatus.LIKE)
+
+        assertTrue(AccountStore.record("b", "SAPISID=b-fixture", "B",
+            profiles = listOf(YouTubeProfile(profileId = "two", name = "Two", pageId = "page-two"))))
+        assertTrue(Innertube.sessionGeneration > epochA)
+        assertEquals("SAPISID=b-fixture", Innertube.cookie)
+        assertNull(LikeState.get("track-1"))
+
+        // Switching back is a new era, not a return to the first one.
+        val epochB = Innertube.sessionGeneration
+        assertTrue(AccountStore.select("a", "one"))
+        assertTrue(Innertube.sessionGeneration > epochB)
+        assertEquals("SAPISID=a-fixture", Innertube.cookie)
+    }
+
+    @Test
+    fun forgettingTheLastAccountClearsTheSessionState() {
+        assertTrue(AccountStore.record("a", "SAPISID=a-fixture", "A",
+            profiles = listOf(YouTubeProfile(profileId = "one", name = "One", pageId = "page-one"))))
+        LikeState.set("track-1", LikeStatus.LIKE)
+        val epochA = Innertube.sessionGeneration
+
+        assertTrue(AccountStore.forget("a"))
+
+        assertTrue(Innertube.sessionGeneration > epochA)
+        assertNull(Innertube.cookie)
+        assertNull(Innertube.currentIdentity())
+        assertNull(LikeState.get("track-1"))
+        assertNull(AccountStore.activeSelection())
     }
 }

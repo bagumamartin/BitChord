@@ -18,7 +18,12 @@ final class AuthController {
     private(set) var sharedSessionOffer: SharedSessionCredential?
     /// Home/Explore observe this and reload after sign-in / sign-out.
     var sessionEpoch = 0 {
-        didSet { PageSession.reset(); LikeStore.shared.clear() }
+        didSet {
+            PageSession.reset(); LikeStore.shared.clear()
+            // Upgrade memory holds resolved URLs and verdicts minted under the
+            // previous identity; none of it may be re-offered after a switch.
+            QualityUpgrade.forgetLastSession()
+        }
     }
 
     private var sessionExpiredObserver: NSObjectProtocol?
@@ -209,7 +214,7 @@ final class AuthController {
                     self.accountEmail = info.email
                     self.accountPhotoUrl = info.photoUrl
                     self.publishAccount()
-                    Task { await self.refreshAccount() }
+                    Task { await self.refreshAccount(); await self.refreshChannels() }
                     onComplete?(true)
                 }
             })
@@ -349,7 +354,7 @@ final class AuthController {
                 pageId: profile.pageId,
                 dataSyncId: profile.dataSyncId,
                 authUser: profile.authUser,
-                isBrandAccount: false
+                isBrandAccount: profile.isBrandAccount
             )
         }
         let saved = AccountStore.shared.record(
@@ -398,6 +403,112 @@ final class AuthController {
             Task { await refreshAccount() }
         }
         return moved
+    }
+
+    // ---- Channel discovery ---------------------------------------------------
+
+    /// Whether a channel-list refresh is in flight, for the UI's spinner.
+    private(set) var isRefreshingChannels = false
+
+    /// Discover sibling channels while preserving the verified active identity.
+    func refreshChannels() async {
+        guard signedIn, !isRefreshingChannels else { return }
+        guard let account = AccountStore.shared.activeAccount() else { return }
+        let epoch = sessionEpoch
+        isRefreshingChannels = true
+        defer { isRefreshingChannels = false }
+
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            AccountBridge.shared.channelList(callback: AccountCallbackAdapter { json, message in
+                Task { @MainActor in
+                    guard self.sessionEpoch == epoch, self.signedIn, self.listeningAs?.id == account.accountId else { cont.resume(); return }
+                    guard let json,
+                          let data = json.data(using: .utf8),
+                          let decoded = try? JSONDecoder().decode([DiscoveredProfile].self, from: data)
+                    else {
+                        if let message { self.sessionUnavailableReason = message }
+                        cont.resume()
+                        return
+                    }
+                    guard !decoded.isEmpty else { cont.resume(); return }
+                    let active = AccountStore.shared.activeSelection()?.profile
+                    var profiles = decoded.map { profile in
+                        let previous = account.profiles.first { $0.profileId == profile.profileId }
+                        return YouTubeProfile(
+                            profileId: profile.profileId, name: profile.name,
+                            handle: profile.handle ?? previous?.handle ?? "",
+                            avatar: profile.avatar ?? previous?.avatar,
+                            pageId: profile.pageId ?? previous?.pageId,
+                            dataSyncId: profile.dataSyncId ?? previous?.dataSyncId,
+                            authUser: profile.authUser ?? previous?.authUser ?? active?.authUser,
+                            isBrandAccount: profile.isBrandAccount ?? (profile.pageId != nil)
+                        )
+                    }
+                    if let active, !profiles.contains(where: { $0.profileId == active.profileId }) {
+                        profiles.insert(active, at: 0)
+                    }
+                    if AccountStore.shared.refreshProfiles(accountId: account.accountId, profiles: profiles) {
+                        self.sessionUnavailableReason = nil
+                        self.refreshAccounts()
+                    } else {
+                        self.sessionUnavailableReason =
+                            "The channel list could not be saved. Try again."
+                    }
+                    cont.resume()
+                }
+            })
+        }
+    }
+
+    // ---- Account removal -----------------------------------------------------
+
+    /// Removes a saved account from this device, after the caller has confirmed.
+    ///
+    /// Local only: the Google account itself is untouched, and other devices
+    /// that adopted a shared session keep theirs. When the removed account was
+    /// the active one, the selection moves to whatever remains, exactly as
+    /// sign-out does.
+    @discardableResult
+    func removeAccount(accountId: String) -> Bool {
+        let removingActive = AccountStore.shared.activeAccount()?.accountId == accountId
+        if removingActive && !AuthStore.clear() {
+            sessionUnavailableReason = "Unlock this device and try removing the account again."
+            return false
+        }
+        guard AccountStore.shared.forget(accountId: accountId) else {
+            sessionUnavailableReason =
+                "The account could not be removed from Keychain. Try again after unlocking this device."
+            return false
+        }
+        guard removingActive else {
+            refreshAccounts()
+            return true
+        }
+        // Local removal must not delete iCloud credentials or restore the removed login.
+        UserDefaults.standard.set(true, forKey: "shared_session_sync_suppressed")
+        Task { await PageRequestCoordinator.shared.invalidate() }
+        if let remaining = AccountStore.shared.activeAccount() {
+            AccountStore.shared.restore()
+            _ = AuthStore.save(remaining.cookie)
+            signedIn = true
+            sessionEpoch += 1
+            refreshAccounts()
+            accountName = listeningAs?.displayName
+            accountEmail = listeningAs?.email
+            accountPhotoUrl = listeningAs?.activeProfile?.avatar
+            publishAccount()
+            Task { await refreshAccount() }
+        } else {
+            _ = AuthBridge.shared.applyCookie(cookieHeader: nil)
+            signedIn = false
+            accountName = nil
+            accountEmail = nil
+            accountPhotoUrl = nil
+            sessionEpoch += 1
+            refreshAccounts()
+            publishAccount()
+        }
+        return true
     }
 
     private func refreshAccounts() {
@@ -562,10 +673,12 @@ struct AccountProfile: Identifiable, Hashable {
     let pageId: String?
     let dataSyncId: String?
     let authUser: String?
+    let isBrandAccount: Bool
 
     init(
         profileId: String, name: String, handle: String = "", avatar: String? = nil,
-        pageId: String? = nil, dataSyncId: String? = nil, authUser: String? = nil
+        pageId: String? = nil, dataSyncId: String? = nil, authUser: String? = nil,
+        isBrandAccount: Bool = false
     ) {
         id = profileId
         self.name = name
@@ -574,6 +687,7 @@ struct AccountProfile: Identifiable, Hashable {
         self.pageId = pageId
         self.dataSyncId = dataSyncId
         self.authUser = authUser
+        self.isBrandAccount = isBrandAccount
     }
 
     init(_ profile: YouTubeProfile) {
@@ -584,9 +698,24 @@ struct AccountProfile: Identifiable, Hashable {
         pageId = profile.pageId
         dataSyncId = profile.dataSyncId
         authUser = profile.authUser
+        isBrandAccount = profile.isBrandAccount
     }
 
     var subtitle: String {
         handle.isEmpty ? name : handle
     }
+}
+
+/// The channel list as the server reports it, decoded from the bridge's JSON.
+/// The Kotlin side owns parsing the account menu response; Swift owns what it
+/// does with the answer.
+private struct DiscoveredProfile: Decodable {
+    let profileId: String
+    let name: String
+    let handle: String?
+    let avatar: String?
+    let pageId: String?
+    let dataSyncId: String?
+    let authUser: String?
+    let isBrandAccount: Bool?
 }

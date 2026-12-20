@@ -58,11 +58,23 @@ enum QualityUpgrade {
         var playing: Format?
     }
 
+    /**
+     * A stored candidate together with the account session it was minted
+     * under. A resolved URL and its headers belong to the identity that
+     * resolved them, so a candidate written before an account or channel
+     * switch is invisible to the new identity even if an in-flight upgrade
+     * job re-shelves it after the switch cleared the store.
+     */
+    private struct Stamped {
+        let candidate: Candidate
+        let accountEpoch: Int64
+    }
+
     private final class Store: @unchecked Sendable {
         let lock = NSLock()
         var pending: [String: Pending] = [:]
-        var forced: [String: Candidate] = [:]
-        var shelved: [String: Candidate] = [:]
+        var forced: [String: Stamped] = [:]
+        var shelved: [String: Stamped] = [:]
         var auditioning: Set<String> = []
         var refused: Set<String> = []
         var asked: Set<String> = []
@@ -90,13 +102,15 @@ enum QualityUpgrade {
 
     static func shelve(_ mediaId: String, stream: Candidate) {
         store.lock.lock(); defer { store.lock.unlock() }
-        store.shelved[mediaId] = stream
+        store.shelved[mediaId] = Stamped(candidate: stream, accountEpoch: PageSession.generation())
         store.asked.remove(mediaId)
     }
 
     static func shelvedFor(_ mediaId: String) -> Candidate? {
         store.lock.lock(); defer { store.lock.unlock() }
-        return store.shelved[mediaId]
+        guard let stamped = store.shelved[mediaId],
+              stamped.accountEpoch == PageSession.generation() else { return nil }
+        return stamped.candidate
     }
 
     static func unshelve(_ mediaId: String) {
@@ -289,12 +303,14 @@ enum QualityUpgrade {
 
     static func force(_ mediaId: String, stream: Candidate) {
         store.lock.lock(); defer { store.lock.unlock() }
-        store.forced[mediaId] = stream
+        store.forced[mediaId] = Stamped(candidate: stream, accountEpoch: PageSession.generation())
     }
 
     static func forcedStream(_ mediaId: String) -> Candidate? {
         store.lock.lock(); defer { store.lock.unlock() }
-        return store.forced[mediaId]
+        guard let stamped = store.forced[mediaId],
+              stamped.accountEpoch == PageSession.generation() else { return nil }
+        return stamped.candidate
     }
 
     static func onRaceStart(_ mediaId: String) {

@@ -1,5 +1,7 @@
 package com.music.bitchord.data.innertube
 
+import com.music.bitchord.data.auth.YouTubeProfile
+import com.music.bitchord.data.auth.profileIdOf
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.model.ArtistSubscriptionState
 import com.music.bitchord.data.model.BrowseItem
@@ -828,6 +830,65 @@ object InnertubeParser {
             name = name,
             email = email,
             photoUrl = header.o("accountPhoto").a("thumbnails").best(),
+        )
+    }
+
+    /**
+     * Every YouTube identity under the signed-in Google account, off the
+     * `account/accounts_list` response — the personal channel and any brand
+     * channels, as the channel switcher lists them.
+     *
+     * The response arrives in one of two shapes depending on what the client
+     * asked for: a popup menu (`getMultiPageMenuAction`) where each channel is
+     * an `accountItem` inside section renderers, or a full page
+     * (`updateChannelSwitcherPageAction`) where each channel is an
+     * `accountItemRenderer`. Both carry the same fields; both are read here.
+     *
+     * Each entry's `serviceEndpoint.selectActiveIdentityEndpoint.supportedTokens`
+     * holds the ids that make the channel switchable: `pageIdToken.pageId` is
+     * the delegated page id (sent as `X-Goog-PageId`), and
+     * `datasyncIdToken.datasyncIdToken` is the `onBehalfOfUser` value. A entry
+     * with a page id is a brand channel — the personal channel has no delegated
+     * page — so `isBrandAccount` is read off that rather than guessed from the
+     * name.
+     *
+     * [authUser] is left null on every profile: a brand channel sits under the
+     * same Google account as the personal one, so the shell's own session index
+     * applies and [Innertube.authUserFor] falls back to it. Only a channel
+     * belonging to a *different* signed-in Google account would need its own.
+     */
+    fun parseAccountsList(response: JsonElement): List<YouTubeProfile> {
+        val items = mutableListOf<JsonObject>()
+        // Shape 1: popup menu — actions[].getMultiPageMenuAction.menu...
+        collectRenderers(response, "accountItem").forEach { items += it }
+        // Shape 2: full page — actions[].updateChannelSwitcherPageAction.page...
+        collectRenderers(response, "accountItemRenderer").forEach { items += it }
+        return items.mapNotNull { item -> parseAccountItem(item) }.distinctBy { it.profileId }
+    }
+
+    /** One channel entry from the accounts list, or null when it has no name. */
+    private fun parseAccountItem(item: JsonObject): YouTubeProfile? {
+        val name = item.o("accountName").runs().ifBlank { item.o("accountName").s("simpleText").orEmpty() }
+        if (name.isBlank()) return null
+        val handle = item.o("channelHandle").runs().ifBlank { item.o("channelHandle").s("simpleText").orEmpty() }
+        val avatar = item.o("accountPhoto").a("thumbnails").best()
+        val tokens = item.o("serviceEndpoint")
+            .o("selectActiveIdentityEndpoint")
+            .a("supportedTokens").orEmpty()
+        val pageId = tokens.firstNotNullOfOrNull { it.o("pageIdToken")?.s("pageId") }
+            ?.takeIf { it.isNotBlank() }
+        val dataSyncId = tokens.firstNotNullOfOrNull { it.o("datasyncIdToken")?.s("datasyncIdToken") }
+            ?.takeIf { it.isNotBlank() }
+            ?.let { Innertube.normalizeDataSyncId(it) }
+        return YouTubeProfile(
+            profileId = profileIdOf(pageId, dataSyncId, name),
+            name = name,
+            handle = handle,
+            avatar = avatar,
+            pageId = pageId,
+            dataSyncId = dataSyncId,
+            authUser = null,
+            isBrandAccount = pageId != null,
         )
     }
 

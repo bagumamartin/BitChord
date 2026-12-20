@@ -501,6 +501,38 @@ object Innertube {
     suspend fun accountMenu(): JsonObject = postMusic("account/account_menu", requireIdentity = true) {}
 
     /**
+     * Every YouTube identity under the signed-in Google account — the personal
+     * channel and any brand channels — as the channel switcher lists them.
+     *
+     * This is the `account/accounts_list` endpoint on www.youtube.com, not
+     * music.youtube.com, and it is deliberately **not** bound to the active
+     * identity: `onBehalfOfUser` is omitted from the body so the response
+     * enumerates every channel rather than only the one the session is
+     * currently acting as. The shell fetch in [fetchSessionScope] can only
+     * ever report the default channel; this is how the rest are found.
+     *
+     * The WEB client identity matches what the youtube.com channel switcher
+     * page itself sends. [InnertubeParser.parseAccountsList] reads the result.
+     */
+    suspend fun accountsList(): JsonObject = postMusic(
+        endpoint = "account/accounts_list",
+        requireIdentity = true,
+        bindToActiveIdentity = false,
+        clientOverride = WEB_ACCOUNTS_LIST_CLIENT,
+        apiBase = YT_BASE,
+        origin = YOUTUBE_ORIGIN,
+    ) {
+        put("requestType", "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER")
+        put("callCircumstance", "SWITCHING_USERS_FULL")
+    }
+
+    private val WEB_ACCOUNTS_LIST_CLIENT = ClientOverride(
+        name = "WEB",
+        version = "2.20260708.00.00",
+        headerId = "1",
+    )
+
+    /**
      * The watch queue and tab endpoints for [videoId]. The persistent-panel and
      * music-config fields mirror ytmusicapi's `get_watch_playlist`; the Lyrics
      * tab's `MUSIC_PAGE_TYPE_TRACK_LYRICS` browse id comes from this response.
@@ -521,6 +553,31 @@ object Innertube {
             }
         }
     }
+
+    /**
+     * The `next` endpoint as the plain WEB client on youtube.com sees it.
+     *
+     * WEB_REMIX (`next`) does not always carry the "Most replayed" heatmap;
+     * the WEB client against www.youtube.com returns it more reliably. Used as
+     * a fallback by [BestPartBridge] when the WEB_REMIX response has no
+     * heatmap. Unauthenticated — the heatmap is not account-specific.
+     */
+    suspend fun nextWeb(videoId: String): JsonObject = postMusic(
+        endpoint = "next",
+        query = mapOf("alt" to "json"),
+        anonymous = true,
+        clientOverride = WEB_NEXT_CLIENT,
+        apiBase = YT_BASE,
+        origin = YOUTUBE_ORIGIN,
+    ) {
+        put("videoId", videoId)
+    }
+
+    private val WEB_NEXT_CLIENT = ClientOverride(
+        name = "WEB",
+        version = "2.20260708.00.00",
+        headerId = "1",
+    )
 
     /**
      * The mobile Lyrics browse used by ytmusicapi's `get_lyrics(timestamps=True)`.
@@ -1055,7 +1112,7 @@ object Innertube {
     private val PERSONAL_BROWSE = setOf("FEmusic_history", "FEmusic_liked_videos", "FEmusic_liked_playlists",
         "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_library_non_music_audio_list")
 
-    private val SAFE_MUSIC_READS = setOf("browse", "search", "music/get_search_suggestions", "account/account_menu", "next", "player", "get_transcript")
+    private val SAFE_MUSIC_READS = setOf("browse", "search", "music/get_search_suggestions", "account/account_menu", "account/accounts_list", "next", "player", "get_transcript")
 
     private suspend fun postMusic(
         endpoint: String,
@@ -1063,7 +1120,10 @@ object Innertube {
         refreshAllowed: Boolean = true,
         requireIdentity: Boolean = false,
         anonymous: Boolean = false,
+        bindToActiveIdentity: Boolean = true,
         clientOverride: ClientOverride? = null,
+        apiBase: String = MUSIC_BASE,
+        origin: String = MUSIC_ORIGIN,
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
         val generation = sessionGeneration
@@ -1088,7 +1148,13 @@ object Innertube {
                     // session's dataSyncId without the cookie that goes with it
                     // is a malformed signed-in request, and the server answers
                     // it with nothing. Upstream's postMusicAnonymous omits it too.
-                    if (!anonymous) session.dataSyncId?.let { put("onBehalfOfUser", it) }
+                    // [bindToActiveIdentity] is the same omission for a signed-in
+                    // read that must see every identity rather than one — the
+                    // channel switcher lists all of them, so scoping the request
+                    // to the active one would hide the rest.
+                    if (!anonymous && bindToActiveIdentity) {
+                        session.dataSyncId?.let { put("onBehalfOfUser", it) }
+                    }
                 }
                 putJsonObject("request") { put("useSsl", true) }
             }
@@ -1096,20 +1162,20 @@ object Innertube {
         }
         val headers = buildMap {
             put("User-Agent", WEB_USER_AGENT)
-            put("X-Origin", MUSIC_ORIGIN)
-            put("Origin", MUSIC_ORIGIN)
-            put("Referer", "$MUSIC_ORIGIN/")
+            put("X-Origin", origin)
+            put("Origin", origin)
+            put("Referer", "$origin/")
             val headerId = clientOverride?.headerId
             if (clientOverride == null || headerId != null) {
                 put("X-YouTube-Client-Name", headerId ?: WEB_REMIX_CLIENT_ID)
                 put("X-YouTube-Client-Version", clientVersion)
             }
             session.visitor?.let { put("X-Goog-Visitor-Id", it) }
-            if (!anonymous) putAll(authHeaders(session, MUSIC_ORIGIN))
+            if (!anonymous) putAll(authHeaders(session, origin))
         }
         val text = try { withRetry("postMusic/$endpoint", attempts = if (safeRead) 3 else 1) {
             checkSession(generation)
-            musicTransport(MusicRequest("$MUSIC_BASE/$endpoint",
+            musicTransport(MusicRequest("$apiBase/$endpoint",
                 json.encodeToString(JsonObject.serializer(), body), headers,
                 query + ("prettyPrint" to "false")))
         }
@@ -1124,7 +1190,10 @@ object Innertube {
                         refreshAllowed = false,
                         requireIdentity = requireIdentity,
                         anonymous = anonymous,
+                        bindToActiveIdentity = bindToActiveIdentity,
                         clientOverride = clientOverride,
+                        apiBase = apiBase,
+                        origin = origin,
                         bodyExtras = bodyExtras,
                     )
                 }

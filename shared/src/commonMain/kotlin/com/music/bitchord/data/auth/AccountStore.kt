@@ -148,6 +148,16 @@ object AccountStore {
     }
 
     /** Forgets an account. The selection moves to whatever is left, or to none. */
+    /** Update channel metadata without reapplying cookies or switching listeners. */
+    fun refreshProfiles(accountId: String, profiles: List<YouTubeProfile>): Boolean {
+        val all = accounts()
+        val account = all.firstOrNull { it.accountId == accountId } ?: return false
+        if (activeAccountId != accountId || profiles.isEmpty()) return false
+        if (activeProfileId != null && profiles.none { it.profileId == activeProfileId }) return false
+        if (account.profiles == profiles) return true
+        return save(all.map { if (it.accountId == accountId) it.copy(profiles = profiles) else it })
+    }
+
     fun forget(accountId: String): Boolean {
         val all = accounts().filterNot { it.accountId == accountId }
         if (activeAccountId == accountId) {

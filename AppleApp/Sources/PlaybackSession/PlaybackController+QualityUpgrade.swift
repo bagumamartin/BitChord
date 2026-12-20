@@ -183,6 +183,12 @@ extension PlaybackController {
         let mediaId = entry.id
         upgradeFor = mediaId
         let generation = playGeneration
+        // The account session this job started under. An account or channel
+        // switch moves the epoch, and every guard below fails closed on it the
+        // same way they do on a track change: a stream URL and its headers were
+        // minted under the old identity and must not be installed under the new
+        // one, even when the queue and the track are unchanged.
+        let accountGeneration = PageSession.generation()
         racingLossless = true
         let eng = engine
         let log = debugLog
@@ -241,14 +247,16 @@ extension PlaybackController {
                 }
             }
             let moment = await MainActor.run { [weak self] () -> String in
-                guard let self, self.playGeneration == generation else { return "gone" }
+                guard let self, self.playGeneration == generation,
+                      PageSession.generation() == accountGeneration else { return "gone" }
                 if self.current?.id == mediaId { return "current" }
                 if self.nextEntry?.id == mediaId { return "next" }
                 return "gone"
             }
             guard let better else {
                 await MainActor.run { [weak self] in
-                    guard let self, self.playGeneration == generation, self.current?.id == mediaId else { return }
+                    guard let self, self.playGeneration == generation,
+                          PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
                     self.sourceDecisionNotes[mediaId] = "No verified upgrade was found. Playback continues from the original source."
                 }
                 return
@@ -259,12 +267,12 @@ extension PlaybackController {
             case "current":
                 await self?.performSwap(
                     mediaId: mediaId, stream: better, entry: entry,
-                    generation: generation, engine: eng, log: log
+                    generation: generation, accountGeneration: accountGeneration, engine: eng, log: log
                 )
             case "next":
                 await self?.installUpgradedIncoming(
                     mediaId: mediaId, stream: better, entry: entry,
-                    generation: generation, engine: eng, log: log
+                    generation: generation, accountGeneration: accountGeneration, engine: eng, log: log
                 )
             default:
                 QualityUpgrade.shelve(mediaId, stream: better)
@@ -278,6 +286,7 @@ extension PlaybackController {
         stream: QualityUpgrade.Candidate,
         entry: QueueEntry,
         generation: UInt64,
+        accountGeneration: Int64,
         engine: PlayerEngine,
         log: PlaybackDebugLog
     ) async {
@@ -310,7 +319,8 @@ extension PlaybackController {
         let allowsLosslessSources = await MainActor.run { PlaybackCodecCapabilities.shared.allowLosslessSources }
         guard !stream.format.lossless || allowsLosslessSources else { return }
         let context = await MainActor.run { () -> (String, String, String, String, Bool, Double, [String: String])? in
-            guard self.playGeneration == generation, self.nextEntry?.id == mediaId else { return nil }
+            guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                  self.nextEntry?.id == mediaId else { return nil }
             let outgoing = self.loadedSourcePath ?? ""
             guard !outgoing.isEmpty else { return nil }
             let outgoingId = self.current?.id ?? ""
@@ -324,14 +334,15 @@ extension PlaybackController {
         }
         guard let (outgoing, outgoingId, outgoingText, incomingText, album, outgoingDuration, outgoingHeaders) = context else {
             let nowPlaying = await MainActor.run {
-                self.playGeneration == generation && self.current?.id == mediaId
+                self.playGeneration == generation && PageSession.generation() == accountGeneration &&
+                    self.current?.id == mediaId
             }
             if nowPlaying {
                 var local = stream
                 local.url = path
                 await performSwap(
                     mediaId: mediaId, stream: local, entry: entry,
-                    generation: generation, engine: engine, log: log
+                    generation: generation, accountGeneration: accountGeneration, engine: engine, log: log
                 )
             } else {
                 var local = stream
@@ -362,7 +373,8 @@ extension PlaybackController {
             )
         }
         let target = await MainActor.run { () -> (PlaybackLoadSubmissionGate, UInt64)? in
-            guard self.playGeneration == generation, self.nextEntry?.id == mediaId,
+            guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                  self.nextEntry?.id == mediaId,
                   self.loadedSourcePath == outgoing else { return nil }
             self.queueNextRevision &+= 1
             self.loadSubmissionGate.setQueueRevision(self.queueNextRevision)
@@ -372,6 +384,9 @@ extension PlaybackController {
         guard let (gate, revision) = target else { return }
         do {
             guard try gate.performIfCurrent(generation: generation, revision: revision, {
+                // The gate checks the track generation and queue revision; the
+                // account epoch is checked here because a switch moves neither.
+                guard PageSession.generation() == accountGeneration else { throw CancellationError() }
                 self.pacing.note(plan.style, for: TransitionPair(outgoing: outgoingId, incoming: mediaId))
                 return try engine.queueNextIfCurrent(request: LoadRequest(
                     source: path,
@@ -394,7 +409,8 @@ extension PlaybackController {
         }
         await StreamFileCache.shared.markRecordingVerified(mediaID: mediaId, cacheKey: "\(mediaId)#\(QualityUpgrade.upgraded)", sourcePath: path)
         await MainActor.run { [weak self] in
-            guard let self, self.playGeneration == generation, self.nextEntry?.id == mediaId else { return }
+            guard let self, self.playGeneration == generation,
+                  PageSession.generation() == accountGeneration, self.nextEntry?.id == mediaId else { return }
             self.adoptAutomixPlan(plan)
             self.resolvedOrigin[mediaId] = .substitute
         }
@@ -407,11 +423,13 @@ extension PlaybackController {
         stream: QualityUpgrade.Candidate,
         entry: QueueEntry,
         generation: UInt64,
+        accountGeneration: Int64,
         engine: PlayerEngine,
         log: PlaybackDebugLog
     ) async {
         let snapshot = await MainActor.run { () -> (Double, Double, Bool, Double)? in
-            guard self.playGeneration == generation, self.current?.id == mediaId,
+            guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                  self.current?.id == mediaId,
                   !stream.format.lossless || PlaybackCodecCapabilities.shared.allowLosslessSources else { return nil }
             let planned = self.pendingAutomixPlan?.fadeSeconds ?? 0
             // No plan yet still means a blend is coming. Eight seconds is the
@@ -462,14 +480,16 @@ extension PlaybackController {
             await StreamFileCache.shared.forget(videoId: "\(mediaId)#\(QualityUpgrade.upgraded)")
             log.record("replacement rejected: decoded audio does not verify against the selected YouTube recording", about: mediaId)
             await MainActor.run { [weak self] in
-                guard let self, self.playGeneration == generation, self.current?.id == mediaId else { return }
+                guard let self, self.playGeneration == generation,
+                      PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
                 self.sourceDecisionNotes[mediaId] = "The alternative audio did not match the selected recording. Playback continues from the original."
                 self.racingLossless = false
             }
             return
         }
         let again = await MainActor.run { () -> (Double, Bool, Double?, String?)? in
-            guard self.playGeneration == generation, self.current?.id == mediaId else { return nil }
+            guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                  self.current?.id == mediaId else { return nil }
             if self.smartMixInProgress { return nil }
             return (
                 self.position, self.isPlaying, self.currentLoudnessDb,
@@ -496,7 +516,8 @@ extension PlaybackController {
                     log.record("delaying swap by \(Int(delay * 1000))ms for energy dip at \(Int(dipTime * 1000))ms", about: mediaId)
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     let stillValid = await MainActor.run { () -> Double? in
-                        guard self.playGeneration == generation, self.current?.id == mediaId, self.isPlaying else { return nil }
+                        guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                              self.current?.id == mediaId, self.isPlaying else { return nil }
                         return self.position
                     }
                     guard let updatedPos = stillValid else {
@@ -525,7 +546,10 @@ extension PlaybackController {
             let gate = await MainActor.run { self.loadSubmissionGate }
             try Task.checkCancellation()
             guard let info = try gate.performIfCurrent(generation: generation, {
-                try engine.swapSourceIfCurrent(
+                // The gate checks the track generation; the account epoch is
+                // checked here because a switch does not move the track one.
+                guard PageSession.generation() == accountGeneration else { throw CancellationError() }
+                return try engine.swapSourceIfCurrent(
                     request: LoadRequest(
                         source: path,
                         title: entry.title,
@@ -551,7 +575,8 @@ extension PlaybackController {
             let accepted = await PlaybackSwapConfirmation.wait(
                 isCurrent: {
                     await MainActor.run {
-                        self.playGeneration == generation && self.current?.id == mediaId &&
+                        self.playGeneration == generation && PageSession.generation() == accountGeneration &&
+                            self.current?.id == mediaId &&
                             (self.state == .playing || self.state == .paused)
                     }
                 },
@@ -562,20 +587,23 @@ extension PlaybackController {
                 QualityUpgrade.refuseUpgrades(mediaId)
                 QualityUpgrade.forget(mediaId)
                 await MainActor.run {
-                    guard self.playGeneration == generation, self.current?.id == mediaId else { return }
+                    guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                          self.current?.id == mediaId else { return }
                     self.nerd = engine.nerdStats()
                     self.racingLossless = false
                 }
                 log.record("quality upgrade rejected by mixer; original source remains active", about: mediaId)
                 await MainActor.run { [weak self] in
-                    guard let self, self.playGeneration == generation, self.current?.id == mediaId else { return }
+                    guard let self, self.playGeneration == generation,
+                          PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
                     self.sourceDecisionNotes[mediaId] = "The alternative audio did not match the current recording closely enough."
                 }
                 return
             }
             await StreamFileCache.shared.markRecordingVerified(mediaID: mediaId, cacheKey: "\(mediaId)#\(QualityUpgrade.upgraded)", sourcePath: path)
             await MainActor.run {
-                guard self.playGeneration == generation, self.current?.id == mediaId else { return }
+                guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
+                      self.current?.id == mediaId else { return }
                 QualityUpgrade.unshelve(mediaId)
                 QualityUpgrade.force(mediaId, stream: stream)
                 self.engineLoadedId = entry.id
@@ -618,7 +646,8 @@ extension PlaybackController {
             }
             let note = explanation
             await MainActor.run { [weak self] in
-                guard let self, self.playGeneration == generation, self.current?.id == mediaId else { return }
+                guard let self, self.playGeneration == generation,
+                      PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
                 self.sourceDecisionNotes[mediaId] = note
             }
             log.record("upgrade refused; original source remains active", about: mediaId)

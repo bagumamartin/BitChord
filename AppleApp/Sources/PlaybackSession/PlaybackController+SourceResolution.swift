@@ -703,9 +703,15 @@ extension PlaybackController {
         urlPrefetchTask?.cancel()
         guard !prefetch.isEmpty else { return }
         PlaybackDebugLog.shared.record("latency: prefetch url \(prefetch.count) rows")
+        // The account session this read-ahead runs under. A switch moves the
+        // epoch without moving playGeneration or the queue, so the loop stops
+        // on it rather than resolving URLs under the new identity for a
+        // prefetch armed under the old one.
+        let accountGeneration = PageSession.generation()
         urlPrefetchTask = Task.detached(priority: .utility) { [weak self] in
             for entry in prefetch {
                 guard !Task.isCancelled else { return }
+                guard PageSession.generation() == accountGeneration else { return }
                 let id = entry.id
                 let stillQueued = await MainActor.run { [weak self] in
                     guard let self else { return false }
@@ -719,6 +725,7 @@ extension PlaybackController {
                 guard stillQueued else { continue }
                 let videoId = String(entry.source.dropFirst(3))
                 if await StreamFileCache.shared.path(for: videoId, allowQualityFallback: true) != nil { continue }
+                guard PageSession.generation() == accountGeneration else { return }
                 _ = try? await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: prefs.maxKbps, codecPreference: prefs.ytmCodecPreference)
             }
         }

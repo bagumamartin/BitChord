@@ -39,6 +39,11 @@ extension PlaybackController {
             )
             pending.firstBufferAt = firstBufferAt
             pendingPlaybackLatency = pending
+            // Closes the TrackLoad interval opened at tap time; marks the
+            // first-buffer point (engine confirmed the load, samples flow
+            // immediately after) as the first-audio boundary.
+            PerformanceSignposts.end("TrackLoad", key: entry.id)
+            PerformanceSignposts.event("FirstAudio", key: entry.id)
         }
         NSLog("[BitChord] loaded track at %.2fs (duration %.2fs)", startAt, info.durationSeconds)
         loadingGeneration = nil
@@ -66,6 +71,7 @@ extension PlaybackController {
         refreshArtwork(entry, source: info.source)
         fetchLyrics(for: entry)
         fetchCanvas(for: entry)
+        bestPartItemDidChange()
         applySpatialPreference()
         try? engine.setLoudnessMode(mode: routeAwareLoudnessMode)
         nerd = dolbyRenderer?.nerd ?? engine.nerdStats()
@@ -256,6 +262,13 @@ extension PlaybackController {
         let gate = loadSubmissionGate
         gate.setQueueRevision(revision)
         let generation = playGeneration
+        // The account session this preparation starts under. An account switch
+        // moves the epoch without moving playGeneration or the queue revision,
+        // so every guard in the task below also fails closed on it: a stream
+        // URL and its headers were minted under the old identity and must not
+        // be installed under the new one, even when the queue and the track
+        // are unchanged.
+        let accountGeneration = PageSession.generation()
         let expectedSource = loadedSourcePath ?? ""
         // Clear an obsolete prefetch now, including a voice armed but not audible.
         gate.submit(generation: generation, revision: revision) { [engine] in
@@ -355,10 +368,12 @@ extension PlaybackController {
                         && self.nextEntry?.id == nextId
                         && self.current?.id == outgoingId
                         && self.queueNextRevision == revision
+                        && PageSession.generation() == accountGeneration
                 }
                 guard stillCurrent else { return }
                 await MainActor.run { [weak self] in
-                    guard let self, self.playGeneration == generation, self.queueNextRevision == revision else { return }
+                    guard let self, self.playGeneration == generation, self.queueNextRevision == revision,
+                          PageSession.generation() == accountGeneration else { return }
                     self.noteResolved(next, outcome: outcome, prefs: prefs)
                     self.sourceHeadersByPath = [outcome.source.source: outcome.source.headers]
                     DownloadStore.shared.retainPlayback(paths: Set([outcome.source.source, self.loadedSourcePath ?? ""]))
@@ -380,6 +395,7 @@ extension PlaybackController {
                         && self.nextEntry?.id == nextId
                         && self.current?.id == outgoingId
                         && self.queueNextRevision == revision
+                        && PageSession.generation() == accountGeneration
                 }
                 guard stillQueueTarget else { return }
                 let resolved = outcome.source
@@ -407,7 +423,11 @@ extension PlaybackController {
                 let safetyPlan = initialSafetyPlan
                     .map { constrainAutomixPlanForSources(plan: $0, outgoingSource: currentSource, incomingSource: resolved.source, outgoingDuration: outgoingDuration, incomingDuration: incomingDuration) }
                 guard try gate.performIfCurrent(generation: generation, revision: revision, {
-                    try engine.queueNextIfCurrent(request: LoadRequest(
+                    // The gate checks the track generation and queue revision;
+                    // the account epoch is checked here because a switch moves
+                    // neither.
+                    guard PageSession.generation() == accountGeneration else { throw CancellationError() }
+                    return try engine.queueNextIfCurrent(request: LoadRequest(
                     source: resolved.source, title: next.title, artist: next.artist,
                     startSeconds: 0, plan: safetyPlan, headers: resolved.headers,
                     claimedKbps: Swift.UInt32(resolved.kbps),
@@ -417,7 +437,8 @@ extension PlaybackController {
                 if let safetyPlan {
                     await MainActor.run { [weak self] in
                         guard let self, self.playGeneration == generation,
-                              self.queueNextRevision == revision, self.current?.id == outgoingId else { return }
+                              self.queueNextRevision == revision, self.current?.id == outgoingId,
+                              PageSession.generation() == accountGeneration else { return }
                         self.adoptAutomixPlan(safetyPlan)
                     }
                 }
@@ -445,6 +466,7 @@ extension PlaybackController {
                             && self.nextEntry?.id == nextId
                             && self.current?.id == outgoingId
                             && self.queueNextRevision == revision
+                            && PageSession.generation() == accountGeneration
                     }
                     guard stillPlanning else { return }
                     // An analysis of a file still downloading is thrown away:
@@ -458,6 +480,7 @@ extension PlaybackController {
                     while !(Self.fileSettled(currentSource) && Self.fileSettled(resolved.source)) {
                         let remaining = outgoingDuration - engine.positionSeconds()
                         if outgoingDuration <= 0 || remaining < safetyFade + 60 { break }
+                        if PageSession.generation() != accountGeneration { return }
                         try await Task.sleep(nanoseconds: 2_000_000_000)
                     }
                     // C's instrumentation: a transition is being armed against
@@ -558,6 +581,10 @@ extension PlaybackController {
                         outgoingDuration: outgoingDuration, incomingDuration: incomingDuration
                     )
                     let queued = try gate.performIfCurrent(generation: generation, revision: revision, {
+                        // The gate checks the track generation and queue revision;
+                        // the account epoch is checked here because a switch moves
+                        // neither.
+                        guard PageSession.generation() == accountGeneration else { throw CancellationError() }
                         self.pacing.note(plan.style, for: transitionPair)
                         return try engine.queueNextIfCurrent(request: LoadRequest(
                             source: resolved.source,
@@ -600,7 +627,8 @@ extension PlaybackController {
                             about: nextId
                         )
                         await MainActor.run { [weak self] in
-                            guard let self, self.queueNextRevision == revision else { return }
+                            guard let self, self.queueNextRevision == revision,
+                                  PageSession.generation() == accountGeneration else { return }
                             self.adoptAutomixPlan(plan)
                         }
                     }
@@ -620,6 +648,7 @@ extension PlaybackController {
                     while true {
                         let remaining = outgoingDuration - engine.positionSeconds()
                         if outgoingDuration > 0, remaining < lead { return }
+                        if PageSession.generation() != accountGeneration { return }
                         try await Task.sleep(nanoseconds: 2_000_000_000)
                         if Self.fileSettled(currentSource) && Self.fileSettled(resolved.source) { break }
                         if Self.grewMeaningfully(from: planned.0, to: Self.fileBytes(currentSource))
@@ -634,7 +663,8 @@ extension PlaybackController {
                 // full load and reports any final failure to the listener.
                 await MainActor.run { [weak self] in
                     guard let self, self.playGeneration == generation,
-                          self.queueNextRevision == revision else { return }
+                          self.queueNextRevision == revision,
+                          PageSession.generation() == accountGeneration else { return }
                     PlaybackDebugLog.shared.record("next-track preparation failed: \(error.localizedDescription)", about: nextId)
                     // Found out minutes early, so the track after it is
                     // prepared in its place and the blend still happens.
