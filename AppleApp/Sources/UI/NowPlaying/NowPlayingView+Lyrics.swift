@@ -98,50 +98,34 @@ extension NowPlayingView {
             Haptics.play(.expand)
             pane = pane == .lyrics ? .main : .lyrics
         } label: {
-            Group {
-                if let line = currentLyric {
-                    // Upstream's strip carries a small chevron after the sung
-                    // line (PlayerLyrics.kt:2741): the strip previews a pane,
-                    // and the glyph is the part that says "this opens
-                    // something".
-                    HStack(spacing: 6) {
-                        Text(line)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .multilineTextAlignment(currentLyricIsRightToLeft ? .trailing : .leading)
-                            .layoutPriority(1)
-                        Image(.bchChevronRight)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 9, height: 9)
-                            .foregroundStyle(.white.opacity(0.55))
-                            .scaleEffect(x: currentLyricIsRightToLeft ? -1 : 1)
-                            .accessibilityHidden(true)
-                    }
-                    .environment(
-                        \.layoutDirection,
-                        currentLyricIsRightToLeft ? .rightToLeft : .leftToRight
-                    )
-                } else if controller.lyricsLoading {
-                    Text("Looking for lyrics…")
-                        .foregroundStyle(.white.opacity(0.5))
-                } else if controller.lyricsUnavailable {
-                    Text("No lyrics for this track")
-                        .foregroundStyle(.white.opacity(0.5))
-                } else {
-                    // Nothing has been looked for yet — a track whose lyrics are
-                    // off, or a player with nothing loaded. Saying so is better
-                    // than an empty gap where the words would be.
-                    Text(controller.current == nil ? "" : "Lyrics off")
-                        .foregroundStyle(.white.opacity(0.4))
+            HStack(spacing: 6) {
+                LyricStripView(
+                    lines: controller.displayedLyrics,
+                    clock: lyricsClock,
+                    offsetMs: lyricsOffsetMs,
+                    loading: controller.lyricsLoading,
+                    unavailable: controller.lyricsUnavailable,
+                    hasTrack: controller.current != nil
+                )
+                .layoutPriority(1)
+
+                // The chevron says "this opens something" — shown only when
+                // there is a lyric line to open, not on status messages.
+                if currentLyric != nil {
+                    Image(.bchChevronRight)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 9, height: 9)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .scaleEffect(x: currentLyricIsRightToLeft ? -1 : 1)
+                        .accessibilityHidden(true)
                 }
             }
-            .font(.subheadline.weight(.medium))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .shadow(color: .black.opacity(0.45), radius: 5, y: 1)
+            .environment(
+                \.layoutDirection,
+                currentLyricIsRightToLeft ? .rightToLeft : .leftToRight
+            )
             .padding(.horizontal, 24)
-            .frame(height: 20)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
