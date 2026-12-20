@@ -30,6 +30,8 @@ extension PlaybackController {
             entryID: entry.id, startedAt: latencyStartedAt, initialPosition: startAt ?? 0
         )
         PlaybackLatencySignposts.record("tap", entryID: entry.id, elapsed: 0)
+        // Performance interval: tap -> first buffer (closed in loadDidSucceed).
+        PerformanceSignposts.begin("TrackLoad", key: entry.id)
         let latencyRecorder: PlaybackLatencyRecorder = { [weak self] resolvedAt, cacheState, client in
             await MainActor.run { [weak self] in
                 guard let self, var sample = self.pendingPlaybackLatency,
@@ -41,6 +43,7 @@ extension PlaybackController {
                 PlaybackLatencySignposts.record(
                     "resolved", entryID: entry.id, elapsed: resolvedAt - sample.startedAt
                 )
+                PerformanceSignposts.event("SourceResolved", key: entry.id)
             }
         }
         durationRepairTask?.cancel()
@@ -148,6 +151,21 @@ extension PlaybackController {
                 if OfflinePlaybackPolicy.isEnabled,
                    resolved.origin != .local, resolved.origin != .cache {
                     throw InnertubeStreamResolver.StreamError(message: OfflinePlaybackPolicy.unavailableMessage)
+                }
+                // DASH manifest detection: external sources (addons, modules)
+                // may return MPEG-DASH manifest URLs that the Rust engine
+                // cannot play. Convert to HLS and route through AVPlayer.
+                if resolved.origin == .substitute || resolved.origin == .other,
+                   resolved.source.hasPrefix("http://") || resolved.source.hasPrefix("https://") {
+                    if let dash = try? await Self.resolveDashIfNeeded(
+                        url: resolved.source,
+                        headers: resolved.headers,
+                        prefs: prefs
+                    ) {
+                        _ = try await AudioSessionManager.activate(preferredSampleRate: nil)
+                        try await self.loadDash(dash, entry: entry, index: index, start: resume, generation: generation)
+                        return
+                    }
                 }
                 if PlaybackCodecCapabilities.shared.canRenderDolby(codec: resolved.codec, headers: resolved.headers) {
                     _ = try await AudioSessionManager.activate(preferredSampleRate: nil)

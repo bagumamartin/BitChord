@@ -47,6 +47,12 @@ extension PlaybackController {
     }
 
     func handleHandoff(_ info: TrackInfoRec) {
+        // Performance interval around the Swift-side transition execution
+        // (queue flip, now-playing update). The engine-side blend itself runs
+        // inside the mixer over the preceding seconds; the handoff callback is
+        // its observable boundary here.
+        PerformanceSignposts.begin("TransitionExecution", key: info.source)
+        defer { PerformanceSignposts.end("TransitionExecution", key: info.source) }
         // The engine flipped to the incoming track. Trust-but-verify: the
         // mixer only arms what the gated queueNext asked for, but a manual
         // skip promotes on reply and flips the index itself, so a handoff

@@ -4,6 +4,11 @@ import AudioToolbox
 
 /// Preserve E-AC-3/JOC for Apple's system renderer instead of downmixing it in Rust.
 /// No account headers are handed to AVFoundation's automatic redirect handling.
+///
+/// Also serves as the generic AVPlayer renderer for DASH→HLS sources: callers
+/// can pass a pre-built `AVURLAsset` (with a custom-scheme resource loader
+/// delegate already attached) via `assetOverride`, plus a `formatFallback` for
+/// codecs whose format descriptions HLS does not expose (FLAC, AAC in fMP4).
 @MainActor
 final class AppleDolbyRenderer {
     static var available: Bool { AVURLAsset.isPlayableExtendedMIMEType("audio/mp4; codecs=\"ec-3\"") }
@@ -13,6 +18,9 @@ final class AppleDolbyRenderer {
     private var failureObserver: NSObjectProtocol?
     private var observation: NSKeyValueObservation?
     private(set) var info: TrackInfoRec?
+    /// Optional cleanup invoked from stop() — used by DASH→HLS to unregister
+    /// served playlists when the renderer tears down.
+    private var stopCleanup: (() -> Void)?
     var onEnd: (() -> Void)?
     var onFailure: (() -> Void)?
     var volume: Float = 1 { didSet { player?.volume = volume } }
@@ -32,14 +40,33 @@ final class AppleDolbyRenderer {
         }
     }
 
-    func prepare(source: String, title: String, artist: String, codec: String?, headers: [String: String], startAt: Double, claimedKbps: UInt32) async throws -> TrackInfoRec {
+    /// Metadata fallback for codecs whose ASBD HLS/fMP4 does not expose through
+    /// CMAudioFormatDescriptionGetStreamBasicDescription (FLAC, AAC, etc.).
+    struct FormatFallback: Sendable {
+        let codec: String
+        let sampleRate: UInt32
+        let channels: UInt32
+        let kbps: UInt32
+    }
+
+    func prepare(source: String, title: String, artist: String, codec: String?, headers: [String: String], startAt: Double, claimedKbps: UInt32,
+                 assetOverride: AVURLAsset? = nil, formatFallback: FormatFallback? = nil,
+                 stopCleanup: (() -> Void)? = nil) async throws -> TrackInfoRec {
         stop()
+        self.stopCleanup = stopCleanup
         let revision = preparation
         guard headers.isEmpty else { throw Failure.credentials }
-        let url = source.hasPrefix("http") ? URL(string: source) : URL(fileURLWithPath: source)
-        guard let url, url.user == nil, url.password == nil,
-              url.isFileURL || url.scheme == "https" else { throw Failure.unavailable }
-        let asset = AVURLAsset(url: url)
+        let asset: AVURLAsset
+        if let assetOverride {
+            // Pre-built asset (e.g. DASH→HLS with custom-scheme resource loader).
+            // The asset retains its resource loader delegate for its lifetime.
+            asset = assetOverride
+        } else {
+            let url = source.hasPrefix("http") ? URL(string: source) : URL(fileURLWithPath: source)
+            guard let url, url.user == nil, url.password == nil,
+                  url.isFileURL || url.scheme == "https" else { throw Failure.unavailable }
+            asset = AVURLAsset(url: url)
+        }
         guard try await asset.load(.isPlayable) else { throw Failure.unavailable }
         guard preparation == revision else { throw CancellationError() }
         let item = AVPlayerItem(asset: asset)
@@ -95,13 +122,28 @@ final class AppleDolbyRenderer {
             if format != nil { break }
         }
         guard preparation == revision else { throw CancellationError() }
-        guard let format else { throw Failure.format }
         let seconds = CMTimeGetSeconds(item.duration)
+        let durationSeconds = seconds.isFinite ? max(0, seconds) : 0
         let isDeclaredAtmos = ["eac3-joc", "ec3-joc", "dolby-atmos"].contains(codec?.lowercased() ?? "")
-        let result = TrackInfoRec(title: title, artist: artist, source: source,
-            durationSeconds: seconds.isFinite ? max(0, seconds) : 0,
-            codec: isDeclaredAtmos && format.mFormatID == kAudioFormatEnhancedAC3 ? "EAC3-JOC" : (format.mFormatID == kAudioFormatEnhancedAC3 ? "EAC3" : "AC3"),
-            sampleRate: UInt32(format.mSampleRate), bitDepth: 0, channels: format.mChannelsPerFrame, kbps: bitrate)
+        let result: TrackInfoRec
+        if let format {
+            result = TrackInfoRec(title: title, artist: artist, source: source,
+                durationSeconds: durationSeconds,
+                codec: isDeclaredAtmos && format.mFormatID == kAudioFormatEnhancedAC3 ? "EAC3-JOC" : (format.mFormatID == kAudioFormatEnhancedAC3 ? "EAC3" : "AC3"),
+                sampleRate: UInt32(format.mSampleRate), bitDepth: 0, channels: format.mChannelsPerFrame, kbps: bitrate)
+        } else if let fallback = formatFallback {
+            // HLS/fMP4 may not expose an ASBD for the codec (FLAC, AAC, etc.).
+            // Fall back to the rendition metadata the DASH manifest declared.
+            // The codec string here already encodes Atmos vs non-Atmos
+            // ("EAC3-JOC" only when JOC was declared in the MPD).
+            result = TrackInfoRec(title: title, artist: artist, source: source,
+                durationSeconds: durationSeconds,
+                codec: fallback.codec,
+                sampleRate: fallback.sampleRate, bitDepth: 0,
+                channels: fallback.channels, kbps: fallback.kbps)
+        } else {
+            throw Failure.format
+        }
         info = result
         if startAt > 0 { await instance.seek(to: CMTime(seconds: startAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak instance] _ in
@@ -125,6 +167,9 @@ final class AppleDolbyRenderer {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         endObserver = nil; failureObserver = nil; observation = nil; info = nil
+        let cleanup = stopCleanup
+        stopCleanup = nil
+        cleanup?()
     }
     var nerd: NerdStatsRec? {
         guard let info else { return nil }
