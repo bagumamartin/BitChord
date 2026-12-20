@@ -7,13 +7,12 @@ import UIKit
 import BitChordShared
 import UniformTypeIdentifiers
 
-/// Upstream's unified Library landing page (`LibraryScreen.kt`):
+/// The iPhone's unified Library landing page:
 /// 1. Replay hero banner
-/// 2. Made for You row: the phone's one tap into the personalized mixes
-///    (the Mac and iPad sidebars list the destination on their own)
-/// 3. "On device" shelf: horizontal scroll with cards for Downloads, Local Music, WebDAV, History
-/// 4. Signed-out prompt (if signed out)
-/// 5. Signed-in shelves (if signed in): Playlists (with NewPlaylistTile and pinned first), Albums, Artists
+/// 2. Library sections list: a clean vertical list of every Library
+///    destination, matching the Mac and iPad sidebar structure
+/// 3. Signed-out prompt (if signed out)
+/// 4. Signed-in shelves (if signed in): Playlists (with NewPlaylistTile and pinned first), Albums, Artists
 struct LibraryLandingView: View {
     var onPickFolder: () -> Void
     @Environment(AuthController.self) private var auth
@@ -51,13 +50,11 @@ struct LibraryLandingView: View {
                 // 1. Replay hero: cards when there is listening data, banner before.
                 ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
 
-                // 2. Made for You: the phone's one tap into the personalized mixes.
-                madeForYouEntry
+                // 2. Library sections: the same destinations the Mac and iPad
+                // sidebars list, as a clean vertical list on the phone.
+                librarySectionsList
 
-                // 3. On Device Shelf
-                onDeviceShelf
-
-                // 4. Signed-out prompt or Signed-in shelves
+                // 3. Signed-out prompt or Signed-in shelves
                 if !auth.signedIn {
                     signedInPrompt
                         .padding(.horizontal, inset)
@@ -94,110 +91,92 @@ struct LibraryLandingView: View {
         }
     }
 
-    /// The phone's destination row for the personalized mixes. The Mac and iPad
-    /// sidebars list "Made for You" on their own; the phone's single Library
-    /// page has no sidebar, so its entry lives here, between the Replay hero
-    /// and the On Device shelf. It stays visible signed out — the destination
-    /// itself asks for a sign-in.
-    private var madeForYouEntry: some View {
-        PushLink { MadeForYouView() } label: {
+    /// The phone's Library sections, listed vertically in the same order and
+    /// with the same icons as the Mac and iPad sidebars. Each row is a single
+    /// tappable destination with a tinted SF Symbol, a primary title, and a
+    /// subtle trailing chevron, separated by hairline dividers.
+    private var librarySectionsList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            librarySectionRow(icon: "clock", title: "Recently Played") {
+                YoutubeLibraryView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "music.mic", title: "Artists") {
+                UnifiedArtistsView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "square.stack", title: "Albums") {
+                UnifiedAlbumsView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "music.note", title: "Songs") {
+                UnifiedSongsView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "bell", title: "Subscriptions") {
+                SavedShelfView(
+                    shelfName: "Subscriptions",
+                    title: "Subscriptions",
+                    emptySubtitle: "Channels you subscribe to show up here."
+                )
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "person.crop.square", title: "Made for You") {
+                MadeForYouView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "arrow.down.circle", title: "Downloads") {
+                DownloadsView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "music.note.house", title: "On Device") {
+                OnDeviceView()
+            }
+            librarySectionDivider
+            librarySectionRow(icon: "music.note.list", title: "Playlists") {
+                SavedPlaylistsView()
+            }
+            if WebDavStore.shared.isConfigured {
+                librarySectionDivider
+                librarySectionRow(icon: "cloud", title: "WebDAV") {
+                    WebDavLibraryView()
+                }
+            }
+        }
+        .padding(.horizontal, inset)
+    }
+
+    /// One row in the Library sections list: a tinted SF Symbol in a fixed
+    /// leading frame, the section title, and a trailing chevron.
+    private func librarySectionRow<Destination: View>(
+        icon: String,
+        title: LocalizedStringKey,
+        @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        PushLink(destination: destination()) {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: TileGradient.purpleGradient.colors,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 52, height: 52)
-                    Image(systemName: "person.crop.square")
-                        .scaledFont(size: 24, weight: .semibold)
-                        .foregroundStyle(.white)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Made for You")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("Your mixes, supermixes and recaps")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                Image(systemName: icon)
+                    .scaledFont(size: 19, weight: .medium)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 26, height: 26)
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(12)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5)
-            )
+            .padding(.vertical, 12)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, inset)
     }
 
-    private var onDeviceShelf: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("On Device")
-                .font(.title2.weight(.bold))
-                .padding(.horizontal, inset)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: tileGap) {
-                    // Upstream's On-Device shelf leads with the playlists and
-                    // albums downloaded whole, as artwork cards, before the
-                    // folder destinations — they are the things a listener is
-                    // actually going offline to play.
-                    ForEach(downloadStore.collections) { collection in
-                        if let browseId = collection.browseId {
-                            OnDeviceCard(
-                                title: collection.title,
-                                subtitle: "\(collection.requests.count) saved",
-                                systemImage: "square.and.arrow.down.fill",
-                                gradient: .greenGradient,
-                                side: cardSide,
-                                destination: DetailView(browseId: browseId, initialTitle: collection.title)
-                            )
-                        }
-                    }
-
-                    OnDeviceCard(
-                        title: "Downloads",
-                        subtitle: "\(downloadStore.items.count) downloaded song\(downloadStore.items.count == 1 ? "" : "s")",
-                        systemImage: "arrow.down.circle.fill",
-                        gradient: .blueGradient,
-                        side: cardSide,
-                        destination: DownloadsView()
-                    )
-
-                    OnDeviceCard(
-                        title: "Local Music",
-                        subtitle: local.scanned ? "\(local.tracks.count) song\(local.tracks.count == 1 ? "" : "s")" : "Choose folder",
-                        systemImage: "music.note.house.fill",
-                        gradient: .greenGradient,
-                        side: cardSide,
-                        destination: LocalMusicView(onPickFolder: onPickFolder)
-                    )
-
-                    OnDeviceCard(
-                        title: "WebDAV",
-                        subtitle: WebDavStore.shared.isConfigured ? "Connected" : "Not configured",
-                        systemImage: "cloud.fill",
-                        gradient: .tealGradient,
-                        side: cardSide,
-                        destination: WebDavLibraryView()
-                    )
-                }
-                .padding(.vertical, 2)
-            }
-            .contentMargins(.horizontal, inset, for: .scrollContent)
-        }
+    /// A hairline divider between two Library section rows.
+    private var librarySectionDivider: some View {
+        Divider()
+            .padding(.leading, 40)
     }
 
     private var signedInPrompt: some View {
@@ -334,90 +313,6 @@ struct LibraryLandingView: View {
             self.error = error.localizedDescription
         }
         loading = false
-    }
-}
-
-// MARK: - Tile gradients
-
-/// Saturated gradient pairs for the On Device tiles, in the spirit of the
-/// desired design: rich colour fields with a centered white glyph.
-enum TileGradient {
-    case blueGradient
-    case greenGradient
-    case tealGradient
-    case orangeGradient
-    case purpleGradient
-    case pinkGradient
-    case grayGradient
-
-    var colors: [Color] {
-        switch self {
-        case .blueGradient:
-            [Color(red: 0.16, green: 0.22, blue: 0.55), Color(red: 0.42, green: 0.30, blue: 0.78)]
-        case .greenGradient:
-            [Color(red: 0.10, green: 0.38, blue: 0.30), Color(red: 0.30, green: 0.68, blue: 0.50)]
-        case .tealGradient:
-            [Color(red: 0.08, green: 0.35, blue: 0.40), Color(red: 0.20, green: 0.60, blue: 0.62)]
-        case .orangeGradient:
-            [Color(red: 0.55, green: 0.28, blue: 0.08), Color(red: 0.88, green: 0.52, blue: 0.20)]
-        case .purpleGradient:
-            [Color(red: 0.38, green: 0.20, blue: 0.62), Color(red: 0.62, green: 0.36, blue: 0.86)]
-        case .pinkGradient:
-            [Color(red: 0.62, green: 0.22, blue: 0.50), Color(red: 0.90, green: 0.38, blue: 0.64)]
-        case .grayGradient:
-            [Color(red: 0.18, green: 0.18, blue: 0.20), Color(red: 0.35, green: 0.35, blue: 0.38)]
-        }
-    }
-}
-
-// MARK: - On Device card
-
-/// Upstream's card representation on the "On device" shelf: a saturated
-/// gradient tile with a centered white glyph, title and subtitle below.
-struct OnDeviceCard<Destination: View>: View {
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let gradient: TileGradient
-    var side: CGFloat = 160
-    let destination: Destination
-
-    var body: some View {
-        PushLink(destination: destination) {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: gradient.colors,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: side, height: side)
-                    Image(systemName: systemImage)
-                        .scaledFont(size: side * 0.32, weight: .medium)
-                        .foregroundStyle(.white)
-                }
-                .frame(width: side, height: side)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
-
-                Text(title)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(width: side, alignment: .leading)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .modifier(MacCardHoverLift())
     }
 }
 
