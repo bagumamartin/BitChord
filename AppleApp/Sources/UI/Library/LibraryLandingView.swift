@@ -9,9 +9,11 @@ import UniformTypeIdentifiers
 
 /// Upstream's unified Library landing page (`LibraryScreen.kt`):
 /// 1. Replay hero banner
-/// 2. "On device" shelf: horizontal scroll with cards for Downloads, Local Music, WebDAV, History
-/// 3. Signed-out prompt (if signed out)
-/// 4. Signed-in shelves (if signed in): Playlists (with NewPlaylistTile and pinned first), Albums, Artists
+/// 2. Made for You row: the phone's one tap into the personalized mixes
+///    (the Mac and iPad sidebars list the destination on their own)
+/// 3. "On device" shelf: horizontal scroll with cards for Downloads, Local Music, WebDAV, History
+/// 4. Signed-out prompt (if signed out)
+/// 5. Signed-in shelves (if signed in): Playlists (with NewPlaylistTile and pinned first), Albums, Artists
 struct LibraryLandingView: View {
     var onPickFolder: () -> Void
     @Environment(AuthController.self) private var auth
@@ -49,10 +51,13 @@ struct LibraryLandingView: View {
                 // 1. Replay hero: cards when there is listening data, banner before.
                 ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
 
-                // 2. On Device Shelf
+                // 2. Made for You: the phone's one tap into the personalized mixes.
+                madeForYouEntry
+
+                // 3. On Device Shelf
                 onDeviceShelf
 
-                // 3. Signed-out prompt or Signed-in shelves
+                // 4. Signed-out prompt or Signed-in shelves
                 if !auth.signedIn {
                     signedInPrompt
                         .padding(.horizontal, inset)
@@ -87,6 +92,54 @@ struct LibraryLandingView: View {
             downloadStore.refresh()
             await loadShelves()
         }
+    }
+
+    /// The phone's destination row for the personalized mixes. The Mac and iPad
+    /// sidebars list "Made for You" on their own; the phone's single Library
+    /// page has no sidebar, so its entry lives here, between the Replay hero
+    /// and the On Device shelf. It stays visible signed out — the destination
+    /// itself asks for a sign-in.
+    private var madeForYouEntry: some View {
+        PushLink { MadeForYouView() } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: TileGradient.purpleGradient.colors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 52, height: 52)
+                    Image(systemName: "person.crop.square")
+                        .scaledFont(size: 24, weight: .semibold)
+                        .foregroundStyle(.white)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Made for You")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Your mixes, supermixes and recaps")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5)
+            )
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, inset)
     }
 
     private var onDeviceShelf: some View {

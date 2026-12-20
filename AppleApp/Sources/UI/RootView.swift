@@ -745,6 +745,11 @@ struct RootView: View {
                 Tab("Explore", systemImage: "square.grid.2x2.fill", value: RootPage.tab(.explore)) {
                     ExploreView()
                 }
+                Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: RootPage.tab(.libraryMadeForYou)) {
+                    NavigationStack {
+                        MadeForYouView(navigationTitle: "Radio")
+                    }
+                }
                 Tab("Library", systemImage: "square.stack.fill", value: RootPage.tab(.library)) {
                     LibraryView()
                 }
