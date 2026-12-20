@@ -11,7 +11,7 @@ use super::types::{TrackInfo, TrackSource};
 use super::DeckLoudness;
 use crate::decode::resampler::StreamResampler;
 use crate::decode::{SourceKind, SymphoniaDecoder};
-use crate::sound::LoudnessMode;
+use crate::sound::{DynamicCompressor, LoudnessMode};
 use crate::spatial::SpatialRenderer;
 use crate::time_stretch::TimeStretch;
 use crate::transition_filter::TransitionFilter;
@@ -112,6 +112,14 @@ pub(super) struct Voice {
     /// it plays and replayed at the same point in the fade. `None` unless the
     /// planner asked for one and the blend has started.
     pub(super) bridge: Option<VoiceBridge>,
+    /// Whether the Dynamic sound profile is active. Lifts the normalization
+    /// ceiling to +3 dB and engages the per-deck compressor in `mix_into`.
+    pub(super) dynamic: bool,
+    /// Per-deck soft-knee compressor for the Dynamic profile. Applied to this
+    /// deck's samples in `mix_into` before they are summed with the other deck,
+    /// so each side of a crossfade is controlled independently. Bypassed
+    /// (early return, zero cost) when `dynamic` is false.
+    pub(super) compressor: DynamicCompressor,
 }
 
 impl Voice {
@@ -253,6 +261,8 @@ impl Voice {
             match_releasing: false,
             bit_perfect: false,
             bridge: None,
+            dynamic: false,
+            compressor: DynamicCompressor::new(device_rate),
         })
     }
 
@@ -344,21 +354,52 @@ impl Voice {
         let start_gain = self.applied_gain;
         self.applied_gain = fade_gain;
         let frames = (samples.len() / 2).max(1) as f32;
-        for (index, (source, mix)) in samples
-            .chunks_exact(2)
-            .zip(destination.chunks_exact_mut(2))
-            .enumerate()
-        {
-            let progress = index as f32 / (frames - 1.0).max(1.0);
-            let fade = start_gain + (fade_gain - start_gain) * progress;
-            self.smoothed_normalization += (target - self.smoothed_normalization) * alpha;
-            if (target - self.smoothed_normalization).abs() < 1e-6 {
-                self.smoothed_normalization = target;
+        if self.dynamic {
+            // Dynamic profile: the normalization boost (up to +3 dB) is applied
+            // first, then the per-deck compressor catches the peaks it created,
+            // then the fade gain sums this deck into the mix. Each deck is
+            // compressed independently before the two are summed, so a
+            // crossfade never stacks two uncontrolled peaks.
+            for (index, (source, mix)) in samples
+                .chunks_exact(2)
+                .zip(destination.chunks_exact_mut(2))
+                .enumerate()
+            {
+                let progress = index as f32 / (frames - 1.0).max(1.0);
+                let fade = start_gain + (fade_gain - start_gain) * progress;
+                self.smoothed_normalization += (target - self.smoothed_normalization) * alpha;
+                if (target - self.smoothed_normalization).abs() < 1e-6 {
+                    self.smoothed_normalization = target;
+                }
+                self.smoothed_match += (target_match - self.smoothed_match) * alpha_match;
+                let norm_gain = self.smoothed_normalization * self.smoothed_match;
+                let post_norm_l = source[0] * norm_gain;
+                let post_norm_r = source[1] * norm_gain;
+                let (comp_l, comp_r) =
+                    self.compressor
+                        .process_frame(post_norm_l, post_norm_r, true);
+                mix[0] += comp_l * fade;
+                mix[1] += comp_r * fade;
             }
-            self.smoothed_match += (target_match - self.smoothed_match) * alpha_match;
-            let gain = fade * self.smoothed_normalization * self.smoothed_match;
-            mix[0] += source[0] * gain;
-            mix[1] += source[1] * gain;
+        } else {
+            // Transparent/Enhanced: bit-identical to the original path — no
+            // compressor call, no extra multiplications.
+            for (index, (source, mix)) in samples
+                .chunks_exact(2)
+                .zip(destination.chunks_exact_mut(2))
+                .enumerate()
+            {
+                let progress = index as f32 / (frames - 1.0).max(1.0);
+                let fade = start_gain + (fade_gain - start_gain) * progress;
+                self.smoothed_normalization += (target - self.smoothed_normalization) * alpha;
+                if (target - self.smoothed_normalization).abs() < 1e-6 {
+                    self.smoothed_normalization = target;
+                }
+                self.smoothed_match += (target_match - self.smoothed_match) * alpha_match;
+                let gain = fade * self.smoothed_normalization * self.smoothed_match;
+                mix[0] += source[0] * gain;
+                mix[1] += source[1] * gain;
+            }
         }
     }
 
@@ -580,6 +621,7 @@ impl Voice {
         spatial.set_head_yaw(head_yaw);
         self.spatial = spatial;
         self.filter = TransitionFilter::new(2, device_rate);
+        self.compressor.retarget(device_rate);
         self.pending_dev.clear();
         self.pending_dev_cursor = 0;
     }
@@ -598,6 +640,7 @@ impl Voice {
         self.glide_done_frames = 0;
         self.spatial.flush();
         self.filter.flush();
+        self.compressor.reset();
         self.pending_dev.clear();
         self.pending_dev_cursor = 0;
         self.silent_dev_frames = 0;

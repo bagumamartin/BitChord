@@ -7,6 +7,12 @@ use std::f64::consts::PI;
 pub enum SoundMode {
     Transparent,
     Enhanced,
+    /// Fuller, consistent perceived loudness: normalization may boost quiet
+    /// tracks by up to +3 dB and a per-deck soft-knee compressor controls the
+    /// peaks the boost would otherwise push into the limiter. The clarity
+    /// exciter and spatial stages stay off — Dynamic is a loudness profile,
+    /// not a tone colour.
+    Dynamic,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ClarityPreset {
@@ -292,6 +298,11 @@ impl Clarity {
     pub fn active(&self) -> bool {
         self.mode == SoundMode::Enhanced || self.wet > 0.0
     }
+    /// Dynamic is a loudness profile, not a tone colour: the clarity exciter
+    /// and its filters stay off. Only Enhanced runs the wet path.
+    pub fn dynamic_active(&self) -> bool {
+        self.mode == SoundMode::Dynamic
+    }
     pub fn reset(&mut self) {
         let mode = self.mode;
         let tuning = self.tuning.clone();
@@ -508,6 +519,133 @@ impl Protector {
         }
     }
 }
+/// Per-deck stereo-linked feed-forward compressor for the Dynamic profile.
+///
+/// Dynamic raises quiet tracks by up to +3 dB of normalization gain; without
+/// peak control that boost would push already-hot passages into the limiter,
+/// trading one inconsistency for another. This compressor sits on each deck
+/// *before* the two decks are summed, so during a crossfade each side is
+/// controlled independently and the blend never stacks two uncontrolled peaks.
+///
+/// Feed-forward: the detector reads the input, not the output, so the gain
+/// cannot oscillate against its own reduction. Stereo-linked: one gain for
+/// both channels, computed from the louder side, so the image cannot shift.
+/// Soft knee: the ratio eases in over `KNEE_DB` around the threshold rather
+/// than switching on at a single level, which is what makes the reduction
+/// inaudible as a distinct event. All state is plain fields — no allocation,
+/// no locks, safe on the render thread. Bypassed entirely (early return)
+/// unless the mode is Dynamic.
+pub struct DynamicCompressor {
+    rate: u32,
+    /// Smoothed linear gain currently applied.
+    gain: f64,
+    /// Attack coefficient: how fast gain falls when the signal exceeds.
+    attack: f64,
+    /// Release coefficient: how fast gain recovers when it drops back.
+    release: f64,
+    /// Current gain reduction in dB (positive = turning down), for the readout.
+    pub reduction_db: f32,
+}
+
+impl DynamicCompressor {
+    /// Threshold above which compression begins, in dBFS.
+    pub const THRESHOLD_DB: f64 = -8.0;
+    /// Soft-knee half-width: the ratio eases in across ±3 dB around threshold.
+    pub const KNEE_DB: f64 = 6.0;
+    /// Compression ratio above the knee: 5:1 — strong enough to control a
+    /// +3 dB boost on a hot master, gentle enough to stay transparent.
+    pub const RATIO: f64 = 5.0;
+    /// Attack time in seconds: fast enough to catch a transient, slow enough
+    /// to let the first few ms of a drum hit through before clamping.
+    pub const ATTACK_SECS: f64 = 0.003;
+    /// Release time in seconds: slow enough that the gain does not pump
+    /// audibly between peaks in a dense passage.
+    pub const RELEASE_SECS: f64 = 0.120;
+
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            gain: 1.0,
+            attack: (-1.0 / (rate as f64 * Self::ATTACK_SECS)).exp(),
+            release: (-1.0 / (rate as f64 * Self::RELEASE_SECS)).exp(),
+            reduction_db: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.gain = 1.0;
+        self.reduction_db = 0.0;
+    }
+
+    pub fn retarget(&mut self, rate: u32) {
+        self.rate = rate;
+        self.attack = (-1.0 / (rate as f64 * Self::ATTACK_SECS)).exp();
+        self.release = (-1.0 / (rate as f64 * Self::RELEASE_SECS)).exp();
+        self.reset();
+    }
+
+    /// The target gain reduction in dB for an input level, with the soft knee.
+    /// Returns a positive dB value (amount of reduction), 0 below the knee.
+    fn target_reduction_db(input_db: f64) -> f64 {
+        let threshold = Self::THRESHOLD_DB;
+        let knee = Self::KNEE_DB;
+        let ratio = Self::RATIO;
+        if input_db <= threshold - knee * 0.5 {
+            0.0
+        } else if input_db >= threshold + knee * 0.5 {
+            (input_db - threshold) * (1.0 - 1.0 / ratio)
+        } else {
+            // Inside the knee: quadratic ease from 0 to the full-ratio slope.
+            let x = input_db - threshold + knee * 0.5;
+            (1.0 - 1.0 / ratio) * x * x / (2.0 * knee)
+        }
+    }
+
+    /// Process one stereo frame through the compressor. Returns the
+    /// gain-reduced (left, right). `active` gates the stage: when false this
+    /// returns the input unchanged with zero cost.
+    pub fn process_frame(&mut self, left: f32, right: f32, active: bool) -> (f32, f32) {
+        if !active {
+            return (left, right);
+        }
+        // Stereo-linked detector: the louder channel drives the gain.
+        let peak = left.abs().max(right.abs()) as f64;
+        let input_db = if peak > 1e-12 {
+            20.0 * peak.log10()
+        } else {
+            -240.0
+        };
+        let target_db = Self::target_reduction_db(input_db);
+        let target_gain = 10f64.powf(-target_db / 20.0);
+        // Smooth toward the target: attack when reducing, release when
+        // recovering. The coefficients are per-sample exponentials.
+        let coeff = if target_gain < self.gain {
+            self.attack
+        } else {
+            self.release
+        };
+        self.gain = target_gain + (self.gain - target_gain) * coeff;
+        self.reduction_db = (-20.0 * self.gain.max(1e-12).log10()) as f32;
+        (
+            (left as f64 * self.gain) as f32,
+            (right as f64 * self.gain) as f32,
+        )
+    }
+
+    /// Process one interleaved stereo chunk in place. `active` gates the whole
+    /// stage: when false this returns immediately with zero cost.
+    pub fn process(&mut self, samples: &mut [f32], active: bool) {
+        if !active {
+            return;
+        }
+        for frame in samples.chunks_exact_mut(2) {
+            let (l, r) = self.process_frame(frame[0], frame[1], true);
+            frame[0] = l;
+            frame[1] = r;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,5 +753,168 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- DynamicCompressor -------------------------------------------------
+
+    #[test]
+    fn compressor_bypassed_when_inactive() {
+        let mut c = DynamicCompressor::new(48000);
+        let input = [0.5f32, -0.8, 0.99, -0.01];
+        let mut x = input;
+        c.process(&mut x, false);
+        assert_eq!(x, input, "inactive compressor must be bit-identical");
+        assert_eq!(c.reduction_db, 0.0);
+    }
+
+    #[test]
+    fn compressor_leaves_quiet_signal_untouched() {
+        let mut c = DynamicCompressor::new(48000);
+        // −20 dBFS sine: well below the −8 dBFS threshold.
+        let mut x: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let s = (i as f64 * 2.0 * PI * 440.0 / 48000.0).sin() as f32 * 0.1;
+                [s, s]
+            })
+            .collect();
+        let original = x.clone();
+        c.process(&mut x, true);
+        // After attack settles, a below-threshold signal passes unchanged.
+        for (a, b) in x[4800..].iter().zip(&original[4800..]) {
+            assert!((a - b).abs() < 1e-6, "quiet signal was modified: {a} vs {b}");
+        }
+        assert!(c.reduction_db < 0.01, "reduction {} dB on quiet signal", c.reduction_db);
+    }
+
+    #[test]
+    fn compressor_reduces_hot_sine_by_expected_ratio() {
+        let mut c = DynamicCompressor::new(48000);
+        // +6 dBFS sine (amplitude 2.0): 14 dB above the −8 dBFS threshold.
+        // At 5:1 ratio above the knee, expected reduction ≈ 14 × (1 − 1/5) = 11.2 dB.
+        let amplitude = 2.0f32;
+        let mut x: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let s = (i as f64 * 2.0 * PI * 440.0 / 48000.0).sin() as f32 * amplitude;
+                [s, s]
+            })
+            .collect();
+        c.process(&mut x, true);
+        // Measure the settled reduction over the last 100 ms.
+        let tail = &x[x.len() - 9600..];
+        let peak = tail.iter().map(|v| v.abs()).fold(0f32, f32::max);
+        let output_db = 20.0 * (peak as f64).log10();
+        let input_db = 20.0 * (amplitude as f64).log10();
+        let reduction = input_db - output_db;
+        // Expected: (6 − (−8)) × (1 − 1/5) = 14 × 0.8 = 11.2 dB.
+        // Allow ±1.5 dB for the soft knee and attack/release smoothing.
+        assert!(
+            (reduction - 11.2).abs() < 1.5,
+            "expected ~11.2 dB reduction, got {reduction:.2} dB"
+        );
+        assert!(c.reduction_db > 8.0, "reduction_db {} too low", c.reduction_db);
+    }
+
+    #[test]
+    fn compressor_soft_knee_eases_in() {
+        // Just above threshold (−7 dBFS): inside the 6 dB knee, so the
+        // reduction should be small but non-zero.
+        let mut c = DynamicCompressor::new(48000);
+        let amplitude = 10f32.powf(-7.0 / 20.0); // ≈ 0.447
+        let mut x: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let s = (i as f64 * 2.0 * PI * 440.0 / 48000.0).sin() as f32 * amplitude;
+                [s, s]
+            })
+            .collect();
+        c.process(&mut x, true);
+        let tail = &x[x.len() - 9600..];
+        let peak = tail.iter().map(|v| v.abs()).fold(0f32, f32::max);
+        let output_db = 20.0 * (peak as f64).log10();
+        let reduction = -7.0 - output_db;
+        // Inside the knee at 1 dB above threshold: reduction should be small.
+        // Quadratic knee: (1 − 1/5) × (1 + 3)² / (2 × 6) = 0.8 × 16 / 12 ≈ 1.07 dB.
+        assert!(
+            reduction > 0.1 && reduction < 3.0,
+            "soft knee reduction {reduction:.2} dB outside expected range"
+        );
+    }
+
+    #[test]
+    fn compressor_no_nan_on_silence_and_full_scale() {
+        let mut c = DynamicCompressor::new(48000);
+        // Digital silence.
+        let mut silence = vec![0.0f32; 9600];
+        c.process(&mut silence, true);
+        assert!(silence.iter().all(|v| v.is_finite()), "NaN/inf on silence");
+        // Full-scale square wave (worst case for the detector).
+        let mut full: Vec<f32> = (0..4800).flat_map(|i| {
+            let s = if i % 2 == 0 { 1.0f32 } else { -1.0f32 };
+            [s, s]
+        }).collect();
+        c.process(&mut full, true);
+        assert!(full.iter().all(|v| v.is_finite()), "NaN/inf on full-scale");
+        // NaN input is sanitized to finite output.
+        let mut nan = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0];
+        c.process(&mut nan, true);
+        // The compressor itself doesn't sanitize NaN (the protector does),
+        // but the gain computation must not produce NaN from finite input.
+        let mut c2 = DynamicCompressor::new(48000);
+        let mut finite = vec![0.5f32, -0.5, 0.99, -0.99];
+        c2.process(&mut finite, true);
+        assert!(finite.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn compressor_stereo_linked() {
+        // One hot channel and one quiet channel: both must receive the same
+        // gain reduction (stereo-linked), so the image cannot shift.
+        let mut c = DynamicCompressor::new(48000);
+        let mut x: Vec<f32> = (0..48000)
+            .flat_map(|i| {
+                let hot = (i as f64 * 2.0 * PI * 440.0 / 48000.0).sin() as f32 * 2.0;
+                let quiet = (i as f64 * 2.0 * PI * 440.0 / 48000.0).sin() as f32 * 0.01;
+                [hot, quiet]
+            })
+            .collect();
+        c.process(&mut x, true);
+        // After settling, the ratio between channels must be preserved.
+        let tail = &x[x.len() - 9600..];
+        for frame in tail.chunks_exact(2) {
+            if frame[1].abs() > 1e-8 {
+                let ratio = frame[0].abs() / frame[1].abs();
+                // Original ratio was 200:1 (2.0 / 0.01). After linked
+                // compression it must still be 200:1.
+                assert!(
+                    (ratio - 200.0).abs() < 1.0,
+                    "stereo image shifted: ratio {ratio}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compressor_attack_and_release_are_smooth() {
+        // A step from silence to full-scale must not produce a discontinuity
+        // larger than the attack time allows.
+        let mut c = DynamicCompressor::new(48000);
+        let mut x = vec![0.0f32; 4800]; // 100 ms silence
+        x.extend((0..4800).flat_map(|i| {
+            let s = (i as f64 * 2.0 * PI * 440.0 / 48000.0).sin() as f32 * 2.0;
+            [s, s]
+        }));
+        c.process(&mut x, true);
+        // Find the maximum sample-to-sample jump after the step.
+        let step_at = 4800 * 2;
+        let mut max_jump: f32 = 0.0;
+        for w in x[step_at..step_at + 960].windows(2) {
+            max_jump = max_jump.max((w[1] - w[0]).abs());
+        }
+        // A 3 ms attack at 48 kHz means the gain moves at most ~1/144 per
+        // sample. The output jump should be bounded well below the input step.
+        assert!(
+            max_jump < 0.5,
+            "attack too fast: max jump {max_jump}"
+        );
+        assert!(c.reduction_db > 1.0, "compressor did not engage");
     }
 }

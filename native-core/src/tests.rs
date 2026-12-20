@@ -417,18 +417,25 @@ fn loudness_correction_does_not_boost_without_peak_metadata() {
     // loudnessDb does not include a true-peak ceiling, so positive gain can
     // push a mastered source over 0 dBFS. Keep normalization attenuation
     // while refusing that unsafe boost.
-    let (gain, db) = loudness_gain(Some(-7.0), true);
+    let (gain, db) = loudness_gain(Some(-7.0), true, false);
     assert_eq!(db, Some(0.0));
     assert_eq!(gain, 1.0);
     // A track 20 dB quiet asks for -20 dB, clamped to -15 dB.
-    let (gain, db) = loudness_gain(Some(20.0), true);
+    let (gain, db) = loudness_gain(Some(20.0), true, false);
     assert_eq!(db, Some(-15.0));
     assert!((gain - 10f32.powf(-15.0 / 20.0)).abs() < 1e-6);
     // Unity figure, switch off, missing figure, NaN: all unity, all None.
-    assert_eq!(loudness_gain(Some(0.0), true), (1.0, Some(0.0)));
-    assert_eq!(loudness_gain(Some(-7.0), false), (1.0, None));
-    assert_eq!(loudness_gain(None, true), (1.0, None));
-    assert_eq!(loudness_gain(Some(f64::NAN), true), (1.0, None));
+    assert_eq!(loudness_gain(Some(0.0), true, false), (1.0, Some(0.0)));
+    assert_eq!(loudness_gain(Some(-7.0), false, false), (1.0, None));
+    assert_eq!(loudness_gain(None, true, false), (1.0, None));
+    assert_eq!(loudness_gain(Some(f64::NAN), true, false), (1.0, None));
+    // Dynamic profile: a quiet track may be boosted up to +3 dB.
+    let (gain, db) = loudness_gain(Some(-7.0), true, true);
+    assert_eq!(db, Some(3.0));
+    assert!((gain - 10f32.powf(3.0 / 20.0)).abs() < 1e-6);
+    // But the -15 dB attenuation floor still applies in Dynamic.
+    let (_gain, db) = loudness_gain(Some(20.0), true, true);
+    assert_eq!(db, Some(-15.0));
 }
 
 #[test]

@@ -94,6 +94,11 @@ pub struct PlayerEngine {
     pub(super) automix_tier: Arc<Mutex<AutomixTier>>,
     /// Requested effect phrase length (0 = adaptive); read when a plan is computed.
     pub(super) automix_phrase_bars: Arc<Mutex<u32>>,
+    /// Adaptive cap on inference threads, set by the host's resource governor.
+    /// `None` means no cap — the tier's own thread count applies. When set,
+    /// the effective thread count is `min(cap, tier.inference_threads())`, so
+    /// the user's tier always remains an upper bound.
+    pub(super) automix_thread_cap: Arc<Mutex<Option<u32>>>,
     /// The output control built at `start`, retained so later setting changes
     /// (PCM mode, route preference) can ask for the same rebuild a route
     /// change gets.
@@ -144,6 +149,7 @@ impl PlayerEngine {
             loudness_enabled: Arc::new(AtomicBool::new(false)),
             automix_tier: Arc::new(Mutex::new(AutomixTier::Balanced)),
             automix_phrase_bars: Arc::new(Mutex::new(0)),
+            automix_thread_cap: Arc::new(Mutex::new(None)),
             control: Mutex::new(None),
         })
     }
@@ -964,6 +970,15 @@ impl PlayerEngine {
         *self.automix_tier.lock().unwrap() = AutomixTier::parse(&mode);
     }
 
+    /// Adaptive cap on Automix inference threads, set by the host's resource
+    /// governor from live thermal / power / playback signals. `None` clears
+    /// the cap. The effective thread count for a plan is
+    /// `min(cap, tier.inference_threads())` — the user's tier is always an
+    /// upper bound, the governor can only clamp below it.
+    pub fn set_automix_thread_cap(&self, threads: Option<u32>) {
+        *self.automix_thread_cap.lock().unwrap() = threads;
+    }
+
     /// Set the fixed effect phrase length (0 = adaptive, 8 or 16 bars).
     pub fn set_automix_phrase_bars(&self, bars: u32) {
         *self.automix_phrase_bars.lock().unwrap() =
@@ -1111,6 +1126,7 @@ impl PlayerEngine {
     ) -> TransitionPlanRec {
         let tier = *self.automix_tier.lock().unwrap();
         let phrase_bars = *self.automix_phrase_bars.lock().unwrap();
+        let thread_cap = *self.automix_thread_cap.lock().unwrap();
         let outgoing_headers = outgoing_headers.unwrap_or_default();
         let incoming_headers = incoming_headers.unwrap_or_default();
         plan_automix_impl_with_tier_and_phrase_bars(
@@ -1127,6 +1143,7 @@ impl PlayerEngine {
             tier,
             allow_effects,
             phrase_bars,
+            thread_cap,
         )
     }
 }

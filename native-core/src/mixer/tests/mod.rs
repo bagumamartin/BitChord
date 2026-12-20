@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 mod automix;
 mod blends;
 mod cues;
+mod dynamic;
 mod handoff;
 mod levels;
 mod pitch;

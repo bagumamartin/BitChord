@@ -228,7 +228,8 @@ impl MixerState {
     }
 
     pub(super) fn publish_nerd(&self, info: &TrackInfo, loudness_db: Option<f64>) {
-        let (_, gain_db) = loudness_gain(loudness_db, self.loudness_enabled);
+        let dynamic = self.sound_mode == SoundMode::Dynamic;
+        let (_, gain_db) = loudness_gain(loudness_db, self.loudness_enabled, dynamic);
         if let Ok(mut nerd) = self.nerd.lock() {
             // Preserved: they describe the last swap and the last transition,
             // not this track.
@@ -297,12 +298,14 @@ impl MixerState {
         ) {
             Ok(mut voice) => {
                 voice.normalization_mode = self.loudness_mode;
+                voice.dynamic = self.sound_mode == SoundMode::Dynamic;
                 voice.arm_transition_match(None, self.loudness_enabled);
                 voice.gain = 1.0;
                 voice.release_plan_stretch(self.playback_speed, self.device_rate);
                 let info = voice.info.clone();
                 let duration = info.duration_seconds;
-                let (_, gain_db) = loudness_gain(voice.loudness_db, self.loudness_enabled);
+                let dynamic = self.sound_mode == SoundMode::Dynamic;
+                let (_, gain_db) = loudness_gain(voice.loudness_db, self.loudness_enabled, dynamic);
                 if let Ok(mut nerd) = self.nerd.lock() {
                     let correlation = nerd.swap_correlation;
                     *nerd = NerdSnapshot {
@@ -336,6 +339,7 @@ impl MixerState {
 
     pub(super) fn promote_incoming(&mut self) {
         if let Some(mut incoming) = self.incoming.take() {
+            incoming.dynamic = self.sound_mode == SoundMode::Dynamic;
             incoming.gain = 1.0;
             // Nor does the blend's level match: a skip in the middle of a blend
             // used to leave the incoming boosted for the rest of the track.
@@ -420,6 +424,7 @@ impl MixerState {
             self.skip_silence && self.sound_mode == SoundMode::Enhanced,
             false,
         )?;
+        voice.dynamic = self.sound_mode == SoundMode::Dynamic;
         if let Ok(mut nerd) = self.nerd.lock() {
             nerd.swap_correlation = None;
             nerd.swap_target = voice.info.source.clone();

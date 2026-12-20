@@ -42,6 +42,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             ) {
                 Ok(mut voice) => {
                     voice.normalization_mode = state.loudness_mode;
+                    voice.dynamic = state.sound_mode == SoundMode::Dynamic;
                     // A fresh track must enter at its selected level, rather
                     // than spend its first 50 ms driving an unneeded limiter.
                     voice.arm_transition_match(None, state.loudness_enabled);
@@ -52,7 +53,8 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                         && voice.info.channels == 2;
                     let info = voice.info.clone();
                     let duration = voice.info.duration_seconds;
-                    let (_, gain_db) = loudness_gain(voice.loudness_db, state.loudness_enabled);
+                    let dynamic = state.sound_mode == SoundMode::Dynamic;
+                    let (_, gain_db) = loudness_gain(voice.loudness_db, state.loudness_enabled, dynamic);
                     if let Ok(mut nerd) = state.nerd.lock() {
                         *nerd = NerdSnapshot {
                             codec: info.codec.clone(),
@@ -239,6 +241,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 ) {
                     Ok(mut voice) => {
                         voice.normalization_mode = state.loudness_mode;
+                        voice.dynamic = state.sound_mode == SoundMode::Dynamic;
                         voice.arm_transition_match(None, state.loudness_enabled);
                         // Same landing as a Load: ramp out the backlog, drop
                         // every straggler, start the new voice at the top.
@@ -247,7 +250,8 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                         voice.release_plan_stretch(state.playback_speed, state.device_rate);
                         let info = voice.info.clone();
                         let duration = info.duration_seconds;
-                        let (_, gain_db) = loudness_gain(voice.loudness_db, state.loudness_enabled);
+                        let dynamic = state.sound_mode == SoundMode::Dynamic;
+                        let (_, gain_db) = loudness_gain(voice.loudness_db, state.loudness_enabled, dynamic);
                         if let Ok(mut nerd) = state.nerd.lock() {
                             *nerd = NerdSnapshot {
                                 codec: info.codec.clone(),
@@ -556,6 +560,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             state.protector.reset();
             state.eq.flush();
             state.pipeline_tail_frames = 0;
+            let dynamic = mode == SoundMode::Dynamic;
             if let Some(v) = state.current.as_mut() {
                 let position = state.position_ms.load(Ordering::Relaxed) as f64 / 1000.0;
                 if let Err(e) = v.decoder.seek_seconds(position) {
@@ -565,12 +570,16 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 state.bail_flush.store(true, Ordering::Release);
             }
             for voice in state.current.iter_mut().chain(state.incoming.iter_mut()) {
+                voice.dynamic = dynamic;
                 voice.spatial.set_enabled(
                     mode == SoundMode::Enhanced
                         && state.spatial_enabled
                         && voice.info.channels >= 2,
                 );
                 voice.skip_silence = mode == SoundMode::Enhanced && state.skip_silence;
+            }
+            for ret in &mut state.retiring {
+                ret.voice.dynamic = dynamic;
             }
         }
         Command::SetClarityTuning(tuning) => {

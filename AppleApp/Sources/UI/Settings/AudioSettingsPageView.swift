@@ -117,11 +117,19 @@ struct AudioSettingsPageView: View {
                 Picker(item.title, selection: Binding(get: { controller.soundMode }, set: { controller.updateSoundMode($0) })) {
                     Text("Transparent").tag("TRANSPARENT")
                     Text("Enhanced").tag("ENHANCED")
+                    Text("Dynamic").tag("DYNAMIC")
                 }
                 .disabled(readout.processingBypass != nil)
-                note(readout.processingBypass ?? (controller.soundMode == "TRANSPARENT"
-                     ? "Transparent preserves the recording. Normalization, speed and transitions retain their own preferences."
-                     : readout.stageStatus("Enhanced clarity (4× exciter)")))
+                note(readout.processingBypass ?? {
+                    switch controller.soundMode {
+                    case "TRANSPARENT":
+                        return "Transparent preserves the recording. Normalization, speed and transitions retain their own preferences."
+                    case "DYNAMIC":
+                        return "Dynamic lifts quiet tracks by up to +3 dB and controls peaks with a per-deck compressor for fuller, consistent loudness."
+                    default:
+                        return readout.stageStatus("Enhanced clarity (4× exciter)")
+                    }
+                }())
             }
         case .clarityPreset:
             VStack(alignment: .leading, spacing: 6) {
@@ -167,7 +175,15 @@ struct AudioSettingsPageView: View {
                 PushLink { EqualizerView() } label: {
                     SettingsLine(glyph: .equalizer, title: item.title, subtitle: "Ten-band EQ and tone controls") { EmptyView() }
                 }
-                note(readout.processingBypass ?? (controller.soundMode == "TRANSPARENT" ? "Inactive in Transparent mode · choose Enhanced to hear your EQ settings." : readout.stageStatus("Manual EQ / tone")))
+                note(readout.processingBypass ?? {
+                    if controller.soundMode == "TRANSPARENT" {
+                        return "Inactive in Transparent mode · choose Enhanced to hear your EQ settings."
+                    }
+                    if controller.soundMode == "DYNAMIC" {
+                        return "Inactive in Dynamic mode · choose Enhanced to hear your EQ settings."
+                    }
+                    return readout.stageStatus("Manual EQ / tone")
+                }())
             }
         case .dolby:
             VStack(alignment: .leading, spacing: 6) {
@@ -266,13 +282,17 @@ struct AudioSettingsPageView: View {
         #endif
     }
     private var clarityUnavailable: String? {
-        readout.processingBypass ?? (controller.soundMode == "TRANSPARENT" ? "Inactive in Transparent mode · choose Enhanced to use Clarity." : nil)
+        if let bypass = readout.processingBypass { return bypass }
+        if controller.soundMode == "TRANSPARENT" { return "Inactive in Transparent mode · choose Enhanced to use Clarity." }
+        if controller.soundMode == "DYNAMIC" { return "Inactive in Dynamic mode · Dynamic is a loudness profile, not a tone colour. Choose Enhanced for Clarity." }
+        return nil
     }
     private var spatialUnavailable: String? {
         if let reason = readout.processingBypass { return reason }
         if AudioRouteState.shared.monoAudioEnabled { return "Inactive while system Mono Audio is enabled." }
         if AudioRouteState.shared.systemSpatialEnabled == true { return "Inactive while Apple’s Spatial Audio is enabled, to avoid processing twice." }
         if controller.soundMode == "TRANSPARENT" { return "Inactive in Transparent mode · choose Enhanced to use this effect." }
+        if controller.soundMode == "DYNAMIC" { return "Inactive in Dynamic mode · choose Enhanced to use this effect." }
         return nil
     }
     private var normalizationStatus: String {

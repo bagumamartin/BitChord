@@ -320,9 +320,16 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                 state.eq.process(&mut scratch[..produced]);
             }
             state.clarity.process(&mut scratch[..produced]);
+            // Dynamic uses the Enhanced ceiling (−0.5 dBFS): the +3 dB
+            // normalization boost needs the headroom, and the per-deck
+            // compressor has already controlled the peaks before the sum.
+            let enhanced_ceiling = matches!(
+                state.sound_mode,
+                SoundMode::Enhanced | SoundMode::Dynamic
+            );
             state.protector.process(
                 &mut scratch[..produced],
-                state.sound_mode == SoundMode::Enhanced,
+                enhanced_ceiling,
             );
             let signature = diagnostic_stage_signature(state);
             let now = Instant::now();
@@ -386,6 +393,21 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                         stages.push("Enhanced clarity (4× exciter)".into());
                         if state.eq.active() {
                             stages.push("Manual EQ / tone".into());
+                        }
+                        stages.push("True-peak protection".into());
+                    }
+                    if state.sound_mode == SoundMode::Dynamic {
+                        stages.push("Dynamic loudness (+3 dB boost)".into());
+                        // Report the compressor's current gain reduction from
+                        // the primary voice; it is cheap to read and tells the
+                        // listener the stage is actually working.
+                        if let Some(v) = primary {
+                            let gr = v.compressor.reduction_db;
+                            if gr > 0.05 {
+                                stages.push(format!("Dynamic compressor (−{gr:.1} dB)"));
+                            } else {
+                                stages.push("Dynamic compressor".into());
+                            }
                         }
                         stages.push("True-peak protection".into());
                     }

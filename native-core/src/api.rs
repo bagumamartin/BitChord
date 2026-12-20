@@ -68,6 +68,7 @@ pub(super) fn plan_automix_impl_with_tier(
         tier,
         allow_effects,
         0,
+        None,
     )
 }
 
@@ -85,8 +86,13 @@ pub(super) fn plan_automix_impl_with_tier_and_phrase_bars(
     tier: AutomixTier,
     allow_effects: bool,
     phrase_bars: u32,
+    thread_cap: Option<u32>,
 ) -> TransitionPlanRec {
-    let _inference_budget = crate::analyzer::InferenceBudget::new(tier.inference_threads());
+    // The governor's cap clamps below the user's tier, never above it.
+    let effective_threads = thread_cap.map_or(tier.inference_threads(), |cap| {
+        (cap as usize).min(tier.inference_threads())
+    });
+    let _inference_budget = crate::analyzer::InferenceBudget::new(effective_threads);
     let _paced = crate::pace::Paced::arm(tier.analysis_duty());
     let skip_vocals = !tier.runs_vocal_model();
     let empty_headers = std::collections::HashMap::new();

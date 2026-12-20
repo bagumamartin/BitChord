@@ -95,7 +95,7 @@ extension PlaybackController {
 
     func scheduleLoudnessMeasurement() {
         loudnessMeasurementTask?.cancel()
-        guard soundMode == "ENHANCED", loudnessMode != "OFF", let path = loadedSourcePath,
+        guard soundMode == "ENHANCED" || soundMode == "DYNAMIC", loudnessMode != "OFF", let path = loadedSourcePath,
               !path.hasPrefix("http:"), !path.hasPrefix("https:") else { return }
         let engine = self.engine
         loudnessMeasurementTask = Task {
@@ -160,9 +160,15 @@ extension PlaybackController {
     }
 
     func updateSoundMode(_ value: String) {
-        soundMode = value == "ENHANCED" ? "ENHANCED" : "TRANSPARENT"
+        soundMode = ["ENHANCED", "DYNAMIC"].contains(value) ? value : "TRANSPARENT"
         PlatformSettings.shared.putString(key: "sound_mode", value: soundMode)
-        try? engine.setSoundMode(mode: soundMode == "ENHANCED" ? .enhanced : .transparent)
+        let mode: SoundMode
+        switch soundMode {
+        case "ENHANCED": mode = .enhanced
+        case "DYNAMIC": mode = .dynamic
+        default: mode = .transparent
+        }
+        try? engine.setSoundMode(mode: mode)
         applySpatialPreference()
         scheduleLoudnessMeasurement()
     }

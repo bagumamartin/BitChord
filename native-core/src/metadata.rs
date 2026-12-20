@@ -283,7 +283,7 @@ mod loudness_tests {
         assert_eq!(measurement.gain_db(LoudnessMode::Album), Some(2.0));
         assert_eq!(measurement.gain_db(LoudnessMode::Off), None);
         assert_eq!(
-            crate::mixer::loudness_gain(Some(-20.0), true),
+            crate::mixer::loudness_gain(Some(-20.0), true, false),
             (1.0, Some(0.0))
         );
     }

@@ -22,6 +22,9 @@ pub(super) const MIN_VOLUME_TO_KEEP: f32 = 0.1;
 /// boosting already mastered streams into the hard-clipping boundary.
 pub const MIN_LOUDNESS_GAIN_DB: f64 = -15.0;
 pub const MAX_LOUDNESS_GAIN_DB: f64 = 0.0;
+/// Dynamic profile: quiet tracks may be boosted up to +3 dB. The per-deck
+/// compressor catches the peaks this would otherwise push into the limiter.
+pub const MAX_LOUDNESS_GAIN_DB_DYNAMIC: f64 = 3.0;
 /// Float samples must stay in range before the output callback. The previous
 /// final `clamp` hard-cut any overs above 0 dBFS before they reached either
 /// float or integer output.
@@ -126,10 +129,22 @@ const TRANSITION_PEAK_CEILING_DBTP: f64 = -1.0;
 /// switch off, no figure, or a non-finite one — which is also what the nerd
 /// stats and the pipeline panel report, so "no correction" reads as absent
 /// rather than as zero.
-pub fn loudness_gain(loudness_db: Option<f64>, enabled: bool) -> (f32, Option<f32>) {
+///
+/// `dynamic` lifts the positive clamp from 0 dB to +3 dB for the Dynamic
+/// profile; Transparent and Enhanced keep the attenuation-only range.
+pub fn loudness_gain(
+    loudness_db: Option<f64>,
+    enabled: bool,
+    dynamic: bool,
+) -> (f32, Option<f32>) {
     match (enabled, loudness_db) {
         (true, Some(db)) if db.is_finite() => {
-            let gain_db = (-db).clamp(MIN_LOUDNESS_GAIN_DB, MAX_LOUDNESS_GAIN_DB);
+            let max_db = if dynamic {
+                MAX_LOUDNESS_GAIN_DB_DYNAMIC
+            } else {
+                MAX_LOUDNESS_GAIN_DB
+            };
+            let gain_db = (-db).clamp(MIN_LOUDNESS_GAIN_DB, max_db);
             (10f64.powf(gain_db / 20.0) as f32, Some(gain_db as f32))
         }
         _ => (1.0, None),
@@ -221,6 +236,11 @@ pub(super) fn silence_exceeds_floor(silent_dev_frames: u64, device_rate: u32) ->
 /// Multiplying here rather than in `Voice::pull` keeps the measurement (peak
 /// classification for skip-silence) on the uncorrected signal — a quiet track
 /// turned up is still a quiet track as far as gap detection is concerned.
+///
+/// The measured-LUFS and ReplayGain paths carry their own identified gain
+/// (clamped to ±15 dB inside `gain_db`); only the YouTube relative-loudness
+/// path goes through [`loudness_gain`], which caps positive gain at 0 dB —
+/// or +3 dB when `voice.dynamic` is set (Dynamic profile).
 pub(super) fn normalization_gain(voice: &Voice, enabled: bool) -> (f32, Option<f32>) {
     if !enabled {
         return (1.0, None);
@@ -236,7 +256,8 @@ pub(super) fn normalization_gain(voice: &Voice, enabled: bool) -> (f32, Option<f
         return (10f32.powf(db as f32 / 20.0), Some(db as f32));
     }
     // YouTube relative loudness: attenuation only; no invented LUFS value.
-    loudness_gain(voice.loudness_db, true)
+    // Dynamic lifts the cap to +3 dB.
+    loudness_gain(voice.loudness_db, true, voice.dynamic)
 }
 
 /// A cue in the last few seconds is the outro, not a mix-in. Fall back to
