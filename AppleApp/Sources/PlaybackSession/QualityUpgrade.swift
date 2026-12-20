@@ -13,6 +13,12 @@ enum QualityUpgrade {
     static let minGainKbps = 96
     static let driftSec = 2
     static let minRemaining: TimeInterval = 20
+    /// A racing entry older than this is considered stuck — the lookup that
+    /// set it either finished without clearing, was cancelled without cleanup,
+    /// or hung on a network call that never returned. `isRacing` and
+    /// `clearStaleRacing` treat such entries as no longer racing so the UI
+    /// never shows "Checking for better audio…" forever.
+    static let raceTimeoutSeconds: TimeInterval = 20
     /// Upstream `swapCurrentToVersion`'s `swapCrossfadeMs`: the equal-power
     /// crossfade the engine runs between the old and the new source of the same
     /// recording. Long enough to hide a decoder swap, short enough that a
@@ -80,6 +86,9 @@ enum QualityUpgrade {
         var asked: Set<String> = []
         var upgraded: Set<String> = []
         var racing: Set<String> = []
+        /// When each racing entry began, so stale entries can be detected and
+        /// cleared. An entry with no recorded start time is treated as stale.
+        var racingSince: [String: Date] = [:]
     }
 
     private static let store = Store()
@@ -140,6 +149,7 @@ enum QualityUpgrade {
         }
         store.pending[mediaId] = Pending(target: target, inFlight: inFlight, playing: playing)
         store.racing.insert(mediaId)
+        store.racingSince[mediaId] = Date()
         store.lock.unlock()
         return true
     }
@@ -153,7 +163,35 @@ enum QualityUpgrade {
     static func isRacing(_ mediaId: String?) -> Bool {
         guard let mediaId else { return false }
         store.lock.lock(); defer { store.lock.unlock() }
-        return store.racing.contains(mediaId)
+        guard store.racing.contains(mediaId) else { return false }
+        // A racing entry that has outlived the timeout is stuck: the task that
+        // set it either finished without cleanup or hung on a network call.
+        // Treat it as no longer racing and clear the leftover state.
+        if let since = store.racingSince[mediaId],
+           Date().timeIntervalSince(since) > raceTimeoutSeconds {
+            store.racing.remove(mediaId)
+            store.racingSince.removeValue(forKey: mediaId)
+            store.pending.removeValue(forKey: mediaId)
+            return false
+        }
+        return true
+    }
+
+    /// Clears every racing entry older than `raceTimeoutSeconds`. Called
+    /// periodically as a safety net so a stuck entry never leaves the UI
+    /// showing "Checking for better audio…" indefinitely.
+    static func clearStaleRacing() {
+        store.lock.lock(); defer { store.lock.unlock() }
+        let now = Date()
+        let stale = store.racing.filter { id in
+            guard let since = store.racingSince[id] else { return true }
+            return now.timeIntervalSince(since) > raceTimeoutSeconds
+        }
+        for id in stale {
+            store.racing.remove(id)
+            store.racingSince.removeValue(forKey: id)
+            store.pending.removeValue(forKey: id)
+        }
     }
 
     static func refuseUpgrades(_ mediaId: String) {
@@ -203,12 +241,17 @@ enum QualityUpgrade {
         store.lock.lock()
         store.pending[mediaId] = Pending(target: target, inFlight: nil, playing: playing)
         store.racing.insert(mediaId)
+        store.racingSince[mediaId] = Date()
         store.lock.unlock()
         return true
     }
 
     /// Looks for a stream that satisfies the request for a track already playing.
     /// `search` is the unhurried second look (every catalogue, no time limit).
+    /// The caller bounds the overall job with a watchdog timeout; a search that
+    /// hangs is cleared by that watchdog rather than here, because the search
+    /// closure is not `@Sendable` and cannot be raced inside a task group
+    /// under Swift 6 strict concurrency.
     static func lookAgain(
         mediaId: String,
         playingDurationSec: Int?,
@@ -282,6 +325,7 @@ enum QualityUpgrade {
         store.shelved.removeValue(forKey: mediaId)
         store.auditioning.remove(mediaId)
         store.racing.remove(mediaId)
+        store.racingSince.removeValue(forKey: mediaId)
         store.lock.unlock()
         inflight?.cancel()
     }
@@ -292,12 +336,14 @@ enum QualityUpgrade {
             .union(store.forced.keys)
             .union(store.shelved.keys)
             .union(store.auditioning)
+            .union(store.racing)
         store.lock.unlock()
         ids.forEach(forget)
         store.lock.lock()
         store.asked.removeAll()
         store.refused.removeAll()
         store.upgraded.removeAll()
+        store.racingSince.removeAll()
         store.lock.unlock()
     }
 
@@ -316,11 +362,13 @@ enum QualityUpgrade {
     static func onRaceStart(_ mediaId: String) {
         store.lock.lock(); defer { store.lock.unlock() }
         store.racing.insert(mediaId)
+        store.racingSince[mediaId] = Date()
     }
 
     static func onRaceEnd(_ mediaId: String) {
         store.lock.lock(); defer { store.lock.unlock() }
         store.racing.remove(mediaId)
+        store.racingSince.removeValue(forKey: mediaId)
     }
 
     static func worthSwapping(_ candidate: Format, playing: Format?) -> Bool {

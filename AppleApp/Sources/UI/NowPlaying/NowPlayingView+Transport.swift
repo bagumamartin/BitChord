@@ -45,14 +45,26 @@ extension NowPlayingView {
                 Text(Self.timestamp(controller.position))
                     .frame(minWidth: 48, alignment: .leading)
                 Spacer(minLength: 0)
-                // While a mix is actively blending, a small accent badge sits
-                // beside the status caption so the listener sees it without
-                // looking at the scrubber.
+                // One understated status slot between the timestamps. Exactly
+                // one of three states shows at a time, by priority: an active
+                // mix, then a lossless lookup in flight, then the settled
+                // source/quality caption (tappable to open the pipeline).
                 if controller.smartMixInProgress {
-                    MixingBadge()
+                    Text("Mixing…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .accessibilityLabel("Mixing transition in progress")
                     Spacer(minLength: 0)
-                }
-                if showsStatus, showsPlaybackStatusLine, let status = songStatusLine {
+                } else if controller.racingLossless {
+                    Text("Checking for better audio…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityLabel("Checking for better audio")
+                    Spacer(minLength: 0)
+                } else if showsStatus, showsPlaybackStatusLine, let status = songStatusLine {
                     Button { showPipeline = true } label: { Text(status) }
                         .buttonStyle(.plain)
                         .font(.caption2.weight(.medium))
@@ -68,17 +80,6 @@ extension NowPlayingView {
             .font(.caption.monospacedDigit().weight(.medium))
             .foregroundStyle(.white.opacity(0.7))
             .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
-
-            // The polished quality pill: crisp format readout when settled, an
-            // animated "Upgrading…" pulse while a better copy is being raced.
-            // Tapping either state opens the audio pipeline sheet.
-            if controller.nerd != nil || controller.racingLossless {
-                HStack {
-                    Spacer(minLength: 0)
-                    QualityBadge { showPipeline = true }
-                    Spacer(minLength: 0)
-                }
-            }
         }
     }
 
@@ -236,9 +237,16 @@ extension NowPlayingView {
     }
 
     var moreMenu: some View {
-        Button {
-            Haptics.play(.tap)
-            showMoreSheet = true
+        Menu {
+            if let current = controller.current {
+                NowPlayingMoreMenuContent(
+                    entry: current,
+                    showSpeedPitch: $showSpeedPitch,
+                    showLyricsOffset: $showLyricsOffset,
+                    showPipeline: $showPipeline,
+                    showOutputDevice: $showOutputDevice
+                )
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .scaledFont(size: 15, weight: .semibold)
@@ -247,17 +255,7 @@ extension NowPlayingView {
                 .background(.white.opacity(0.18), in: Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
         .help("More")
-        .sheet(isPresented: $showMoreSheet) {
-            if let current = controller.current {
-                TrackMoreSheet(entry: current)
-                    .environment(controller)
-                    .environment(appModel)
-                    .environment(auth)
-                    .environment(toast)
-            }
-        }
     }
 
     static func timestamp(_ seconds: Double) -> String {

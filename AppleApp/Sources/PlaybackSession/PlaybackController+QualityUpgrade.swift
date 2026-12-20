@@ -97,6 +97,21 @@ extension PlaybackController {
                         : "below request; will look again during playback",
                     about: entry.id
                 )
+                // Fallback watchdog: settledForLess marked this track as racing,
+                // but if lookForBetterCopy never starts an upgrade job (e.g. the
+                // track is paused and no tick fires), the racing state would
+                // stay set forever. Clear it after the timeout if no job took
+                // over.
+                let trackedId = entry.id
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(QualityUpgrade.raceTimeoutSeconds * 1_000_000_000))
+                    guard let self, !Task.isCancelled else { return }
+                    guard self.current?.id == trackedId, self.upgradeFor != trackedId else { return }
+                    guard QualityUpgrade.isRacing(trackedId) else { return }
+                    QualityUpgrade.onRaceEnd(trackedId)
+                    self.racingLossless = false
+                    self.debugLog.record("racing state cleared: no upgrade job started", about: trackedId)
+                }
             } else {
                 leftover?.cancel()
             }
@@ -192,6 +207,27 @@ extension PlaybackController {
         racingLossless = true
         let eng = engine
         let log = debugLog
+
+        // Watchdog: if the upgrade job has not finished within the timeout,
+        // force-clear the racing state so the UI never shows "Checking for
+        // better audio…" forever. Cancelled by the job's own defer on normal
+        // completion; fires only when the job hangs (e.g. a network call that
+        // never returns, or a mixer confirmation that never arrives).
+        let watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(QualityUpgrade.raceTimeoutSeconds * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            guard self.upgradeFor == mediaId else { return }
+            // Cancel the hung task first, then release the references.
+            self.qualityUpgradeTask?.cancel()
+            self.upgradeFor = nil
+            self.qualityUpgradeTask = nil
+            QualityUpgrade.onRaceEnd(mediaId)
+            if self.current?.id == mediaId {
+                self.racingLossless = false
+            }
+            log.record("upgrade lookup timed out; racing state cleared", about: mediaId)
+        }
+
         qualityUpgradeTask?.cancel()
         qualityUpgradeTask = Task.detached(priority: .utility) { [weak self] in
             let better: QualityUpgrade.Candidate?
@@ -234,6 +270,7 @@ extension PlaybackController {
                 )
             }
             defer {
+                watchdog.cancel()
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if self.upgradeFor == mediaId {
