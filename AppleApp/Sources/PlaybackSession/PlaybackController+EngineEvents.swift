@@ -114,6 +114,7 @@ extension PlaybackController {
                 refreshArtwork(entry, source: info.source)
                 fetchLyrics(for: entry)
                 fetchCanvas(for: entry)
+                bestPartItemDidChange()
             }
             nerd = dolbyRenderer?.nerd ?? engine.nerdStats()
             racingLossless = QualityUpgrade.isRacing(entry.id)

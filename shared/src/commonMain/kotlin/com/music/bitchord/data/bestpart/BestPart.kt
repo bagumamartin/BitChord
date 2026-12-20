@@ -189,10 +189,15 @@ object BestPartSelector {
         lyricLineStartsMillis: List<Long> = emptyList(),
         downbeatMillis: List<Long> = emptyList(),
     ): BestPartResult? {
-        if (trackDurationMillis < MIN_TRACK_MILLIS) return null
         if (markers.size < 3) return null
 
         val sorted = markers.sortedBy { it.startMillis }
+        val effectiveDuration = if (trackDurationMillis > 0L) {
+            trackDurationMillis
+        } else {
+            sorted.last().let { it.startMillis + it.durationMillis }
+        }
+        if (effectiveDuration < MIN_TRACK_MILLIS) return null
 
         // Build a uniform time→intensity curve from the markers. Markers are
         // buckets; we sample the curve at each marker's centre.
@@ -204,7 +209,7 @@ object BestPartSelector {
 
         // Trim edges: drop markers whose centre falls in the lead-in or tail-out.
         val trimStart = LEAD_IN_MILLIS
-        val trimEnd = trackDurationMillis - TAIL_OUT_MILLIS
+        val trimEnd = effectiveDuration - TAIL_OUT_MILLIS
         val trimmed = centres.indices.filter { centres[it] in trimStart..trimEnd }
         if (trimmed.size < 3) return null
 
@@ -233,17 +238,20 @@ object BestPartSelector {
         var startMillis = centres[riseIdx] - PRE_ROLL_MILLIS
         startMillis = startMillis.coerceAtLeast(0L)
 
-        // Snap to the nearest preceding lyric line or downbeat within the window.
+        // Snap to the nearest preceding lyric line or downbeat within the window,
+        // or a slightly-ahead boundary if it still lands strictly before the peak.
         val boundaries = (lyricLineStartsMillis + downbeatMillis).sorted()
         if (boundaries.isNotEmpty()) {
-            val preceding = boundaries.lastOrNull { it <= startMillis + SNAP_WINDOW_MILLIS }
-            if (preceding != null && startMillis - preceding <= SNAP_WINDOW_MILLIS) {
-                startMillis = preceding
+            val preceding = boundaries.lastOrNull { it <= startMillis && startMillis - it <= SNAP_WINDOW_MILLIS }
+            val nearbyAhead = boundaries.firstOrNull { it > startMillis && it < peakMillis && it - startMillis <= SNAP_WINDOW_MILLIS }
+            val snapped = preceding ?: nearbyAhead
+            if (snapped != null) {
+                startMillis = snapped
             }
         }
 
         // Final sanity: the start must be inside the track and before the peak.
-        if (startMillis >= trackDurationMillis) return null
+        if (startMillis >= effectiveDuration) return null
         if (startMillis >= peakMillis) return null
 
         return BestPartResult(

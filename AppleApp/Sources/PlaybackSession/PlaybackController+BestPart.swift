@@ -106,7 +106,8 @@ extension PlaybackController {
         bestPartFetchGeneration &+= 1
         let generation = bestPartFetchGeneration
         let itemId = entry.id
-        let durationMs = Int64(entry.durationSeconds * 1000)
+        let effectiveDuration = duration > 0 ? duration : entry.durationSeconds
+        let durationMs = Int64(effectiveDuration * 1000)
 
         // Check the disk cache first. A cached nil means "fetched, no best
         // part" — a negative cache entry that must not trigger a refetch.
@@ -192,7 +193,7 @@ private final class BestPartDiskCache: @unchecked Sendable {
 
     private var fileURL: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        return caches.appendingPathComponent("best_parts.json")
+        return caches.appendingPathComponent("best_parts_v2.json")
     }
 
     /// Returns the full cache entry (including negative entries where

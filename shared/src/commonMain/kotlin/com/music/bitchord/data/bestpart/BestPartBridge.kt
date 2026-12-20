@@ -114,25 +114,25 @@ object BestPartBridge {
     ): BestPartResult? {
         val generation = Innertube.sessionGeneration
 
-        // Try the WEB_REMIX next first — it is what the app already uses.
+        // Query YouTube's WEB `next` directly — WEB_REMIX rarely includes the
+        // Most Replayed heatmap, whereas WEB carries macroMarkersListEntity.
         var markers = try {
             Innertube.checkSession(generation)
-            val response = Innertube.next(videoId)
+            val response = Innertube.nextWeb(videoId)
             HeatmapParser.parse(response)
         } catch (e: Throwable) {
-            DebugLog.d("BestPart: WEB_REMIX next failed: ${e.message}")
+            DebugLog.d("BestPart: WEB next failed: ${e.message}")
             null
         }
 
-        // Fall back to a plain WEB next against youtube.com when WEB_REMIX
-        // returned no heatmap — the WEB client carries it more reliably.
+        // Fall back to WEB_REMIX next if WEB returned no heatmap.
         if (markers.isNullOrEmpty()) {
             markers = try {
                 Innertube.checkSession(generation)
-                val response = Innertube.nextWeb(videoId)
+                val response = Innertube.next(videoId)
                 HeatmapParser.parse(response)
             } catch (e: Throwable) {
-                DebugLog.d("BestPart: WEB next fallback failed: ${e.message}")
+                DebugLog.d("BestPart: WEB_REMIX next fallback failed: ${e.message}")
                 null
             }
         }

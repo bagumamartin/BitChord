@@ -377,10 +377,9 @@ final class PlaybackController {
     var canvasLookupGeneration: UInt64 = 0
     var canvasIdentity: String?
     // Best Part state — stored here because Swift extensions cannot hold
-    // stored properties. The accessors and logic live in
-    // PlaybackController+BestPart.swift.
-    @ObservationIgnored var _bestPartMs: Int64? = nil
-    @ObservationIgnored var _bestPartHeardIds: Set<String> = []
+    // stored properties. Observed by SwiftUI (BestPartPill, ThinSlider).
+    var _bestPartMs: Int64? = nil
+    var _bestPartHeardIds: Set<String> = []
     @ObservationIgnored var bestPartFetchTask: Task<Void, Never>? = nil
     @ObservationIgnored var bestPartFetchGeneration: UInt64 = 0
     var nerd: NerdStatsRec?
