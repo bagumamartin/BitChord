@@ -211,6 +211,28 @@ final class InnertubeFeed: Sendable {
     }
 
     @MainActor
+    func madeForYou(force: Bool = false) async throws -> [FeedShelf] {
+        try await PageRequests.load("madeForYou", force: force) { try await self.raw_madeForYou() }
+    }
+
+    private func raw_madeForYou() async throws -> [FeedShelf] {
+        try await withCheckedThrowingContinuation { continuation in
+            LibraryBridge.shared.madeForYou(callback: LibraryFeedAdapter { json, message in
+                if let json {
+                    do {
+                        let page = try JSONDecoder().decode(FeedPage.self, from: Data(json.utf8))
+                        continuation.resume(returning: page.shelves)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                } else {
+                    continuation.resume(throwing: FeedError(message: message ?? "made for you failed"))
+                }
+            })
+        }
+    }
+
+    @MainActor
     func library(force: Bool = false) async throws -> [FeedShelf] {
         try await PageRequests.load("library", force: force) { try await self.raw_library() }
     }

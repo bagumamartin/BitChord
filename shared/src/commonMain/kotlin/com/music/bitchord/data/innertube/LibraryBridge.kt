@@ -21,6 +21,7 @@ import kotlinx.serialization.json.Json
 object LibraryBridge {
 
     private const val LIBRARY_SONGS = "FEmusic_liked_videos"
+    private const val MIXED_FOR_YOU = "FEmusic_mixed_for_you"
 
     private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json { ignoreUnknownKeys = true }
@@ -30,7 +31,6 @@ object LibraryBridge {
         "Albums" to "FEmusic_liked_albums",
         "Artists" to "FEmusic_library_corpus_track_artists",
         "Subscriptions" to "FEmusic_library_corpus_artists",
-        "Podcasts" to "FEmusic_library_non_music_audio_list",
     )
 
     fun interface FeedCallback {
@@ -61,6 +61,38 @@ object LibraryBridge {
                     .distinctBy { it.videoId }
                 Innertube.checkSession(generation)
                 callback.onResult(json.encodeToString(ListSerializer(Song.serializer()), songs), null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: e.toString())
+            }
+        }
+    }
+
+    fun madeForYou(callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.checkSession(generation)
+                Innertube.ensureSessionScope()
+                if (Innertube.cookie == null) {
+                    Innertube.checkSession(generation)
+                    callback.onResult(
+                        json.encodeToString(HomeFeed.serializer(), HomeFeed(emptyList())),
+                        null,
+                    )
+                    return@launch
+                }
+                val response = Innertube.browse(MIXED_FOR_YOU)
+                val gridItems = InnertubeParser.parseLibraryItems(response)
+                val shelves = if (gridItems.isNotEmpty()) {
+                    listOf(HomeShelf("Made for You", gridItems))
+                } else {
+                    InnertubeParser.parseHome(response)
+                }
+                Innertube.checkSession(generation)
+                callback.onResult(
+                    json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves)),
+                    null,
+                )
             } catch (e: Throwable) {
                 callback.onResult(null, e.message ?: e.toString())
             }

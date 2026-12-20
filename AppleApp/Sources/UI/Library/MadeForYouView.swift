@@ -120,9 +120,7 @@ struct MadeForYouView: View {
         if items.isEmpty { phase = .loading }
         do {
             var flattened = flatten(
-                try await InnertubeFeed.shared.moodGenreShelves(
-                    browseId: "FEmusic_mixed_for_you", params: nil, force: force
-                )
+                try await InnertubeFeed.shared.madeForYou(force: force)
             )
             guard generation == PageSession.generation(), !Task.isCancelled else { return }
             if flattened.isEmpty {

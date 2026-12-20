@@ -1110,7 +1110,7 @@ object Innertube {
     }
 
     private val PERSONAL_BROWSE = setOf("FEmusic_history", "FEmusic_liked_videos", "FEmusic_liked_playlists",
-        "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_library_non_music_audio_list")
+        "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_mixed_for_you")
 
     private val SAFE_MUSIC_READS = setOf("browse", "search", "music/get_search_suggestions", "account/account_menu", "account/accounts_list", "next", "player", "get_transcript")
 
