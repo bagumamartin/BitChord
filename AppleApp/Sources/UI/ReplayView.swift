@@ -612,11 +612,11 @@ struct ReplayCreditCardView: View {
 
     /// Decorative — the card's accessibility label already carries the meaning.
     private var waveformMedallion: some View {
-        Image(systemName: "waveform")
-            .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(Color(red: 0.36, green: 0.12, blue: 0.20))
-            .frame(width: 24, height: 24)
-            .background(Circle().fill(Color.white))
+        Image(.bchLogo)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 30, height: 22)
+            .foregroundStyle(.white.opacity(0.95))
             .accessibilityHidden(true)
     }
 
