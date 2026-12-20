@@ -691,17 +691,22 @@ struct RootView: View {
                 // the head of the top tab bar opens it, and the one in it closes
                 // it. The bar shows Home, Explore, the Library section and Search;
                 // the playlists are the sidebar's alone.
-                Tab("Home", systemImage: "house.fill", value: RootPage.tab(.home)) {
+                Tab("Home", systemImage: "house", value: RootPage.tab(.home)) {
                     HomeView(feed: homeFeed)
                         .historyStack(pageHistories.navigator(RootPage.tab(.home)))
                         .modifier(iPadPlaybackChrome())
                 }
-                Tab("Explore", systemImage: "square.grid.2x2.fill", value: RootPage.tab(.explore)) {
+                Tab("Explore", systemImage: "square.grid.2x2", value: RootPage.tab(.explore)) {
                     ExploreView()
                         .historyStack(pageHistories.navigator(RootPage.tab(.explore)))
                         .modifier(iPadPlaybackChrome())
                 }
                 TabSection("Library") {
+                    Tab("Library", systemImage: "square.stack", value: RootPage.tab(.library)) {
+                        LibraryView()
+                            .historyStack(pageHistories.navigator(RootPage.tab(.library)))
+                            .modifier(iPadPlaybackChrome())
+                    }
                     ForEach(Self.librarySections, id: \.tab) { section in
                         Tab(section.title, systemImage: section.symbol, value: RootPage.tab(section.tab)) {
                             librarySection(section.tab)
@@ -798,10 +803,6 @@ struct RootView: View {
                     }
                     return
                 }
-                if sizeClass == .regular, newTab == .library {
-                    selection = iPadLibraryTab
-                    return
-                }
                 Self.noteSearchRetap(newTab, current: resolvedTab(AppModel.Tab(rawValue: selection) ?? .home), appModel: appModel)
                 selection = newTab.rawValue
             }
@@ -849,7 +850,6 @@ struct RootView: View {
         return tab
         #else
         if sizeClass == .regular {
-            if tab == .library { return AppModel.Tab(rawValue: iPadLibraryTab) ?? .libraryYouTube }
             // A playlist chosen in an earlier launch is not remembered; its list is.
             if tab == .sidebarPlaylist { return .libraryPlaylists }
             return tab
