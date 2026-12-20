@@ -487,25 +487,31 @@ struct SettingsView: View {
     }
 
     /// The sleek compact footer at the very bottom of Settings: version and
-    /// build, followed by inline accent-colored links.
+    /// inline accent-colored links on one line, a muted tagline below.
     private var settingsFooter: some View {
         VStack(spacing: 4) {
-            Text("BitChord \(update.currentIdentity.version) (\(update.currentIdentity.build.map(String.init) ?? "0"))")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text("BitChord \(update.currentIdentity.version)")
+                    .foregroundStyle(.secondary)
                 Link("GitHub", destination: URL(string: "https://github.com/bagumamartin/BitChord")!)
-                Text("·").foregroundStyle(.secondary)
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
                 Link("Developer", destination: URL(string: "https://github.com/bagumamartin")!)
-                Text("·").foregroundStyle(.secondary)
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
                 Link("Discord", destination: URL(string: "https://discord.gg/pDdKfrdHY6")!)
-                Text("·").foregroundStyle(.secondary)
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
                 PushLink { LicenseAcknowledgementsView() } label: {
                     Text("Licenses")
+                        .foregroundStyle(Color.accentColor)
                 }
+                .buttonStyle(.plain)
             }
             .font(.footnote)
-            .tint(Color.accentColor)
+            Text("Native Apple Music Client for YouTube Music")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
         .multilineTextAlignment(.center)
@@ -544,9 +550,10 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    Section {
+                    Section { EmptyView() } footer: {
                         settingsFooter
                     }
+                    .listRowBackground(Color.clear)
                 } else {
                     let sections = builtSections()
                     let resultCount = sections.reduce(0) { $0 + $1.rows.count }
@@ -631,16 +638,14 @@ struct SettingsView: View {
             sections: visibleSections,
             selection: $selectedSection,
             searchText: $search,
-            sidebarLabel: { section in
-                NavigationLink(value: section) {
-                    HStack(spacing: 10) {
-                        Image(systemName: section.systemImage)
-                            .scaledFont(size: 18, weight: .medium)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 24, height: 24)
-                        Text(section.title)
-                    }
-                    .padding(.vertical, 2)
+            sidebarLabel: { section, isSelected in
+                HStack(spacing: 10) {
+                    Image(systemName: section.systemImage)
+                        .scaledFont(size: 18, weight: .medium)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.80))
+                        .frame(width: 24, height: 24)
+                    Text(section.title)
+                        .foregroundStyle(Color.primary)
                 }
             },
             detail: { section in
@@ -724,8 +729,11 @@ struct SettingsView: View {
                     Text("Cache actions remove temporary files. Data import and backup are on Your Data & Backup.")
                 }
             }
-            Section {
-                settingsFooter
+            if section == .about {
+                Section { EmptyView() } footer: {
+                    settingsFooter
+                }
+                .listRowBackground(Color.clear)
             }
         }
         .formStyle(.grouped)

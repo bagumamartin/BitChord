@@ -101,6 +101,7 @@ struct BitChordApp: App {
                     #endif
                     #if os(macOS)
                     MacAppDelegate.controller = controller
+                    AppIconPicker.applySavedMacIcon()
                     #endif
                     CipherUnlockWiring.install()
                     ApplePoTokenWiring.install()
