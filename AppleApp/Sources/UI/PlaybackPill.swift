@@ -24,6 +24,10 @@ struct PlaybackPill: View {
     @Environment(\.macInspectorSelection) private var inspector
     #endif
 
+    /// Presenting the Connect devices UI, shared by the Mac popover and the
+    /// iPad sheet so both pills drive the same flag.
+    @State private var connectPresented = false
+
     var body: some View {
         #if os(macOS)
         macOSPill
@@ -163,8 +167,23 @@ struct PlaybackPill: View {
 
     // ---- macOS: Music's floating glass pill --------------------------------
     #if os(macOS)
+    /// The pill's own width, read back from the layout pass so the right
+    /// cluster can shed its least critical icons before anything clips. The
+    /// mount caps the pill at 940 pt, or 620 pt in narrow windows.
+    @State private var pillWidth: CGFloat = 1200
+    @State private var volumePopoverPresented = false
+    @State private var volumePinned = false
+    @State private var volumeButtonHovering = false
+    @State private var volumeContentHovering = false
+    @State private var volumeDismissTask: Task<Void, Never>?
+    @State private var lastAudibleVolume: Double = 0.9
+
     private var macOSPill: some View {
-        HStack(spacing: 16) {
+        // Below these widths the right cluster drops the star, then the
+        // Connect glyph, and tightens spacing rather than clipping.
+        let tight = pillWidth < 760
+        let compact = pillWidth < 860
+        return HStack(spacing: tight ? 10 : 16) {
             HStack(spacing: 4) {
                 pillButton("Shuffle", icon: .bchShuffle) {
                     controller.toggleShuffle()
@@ -223,29 +242,31 @@ struct PlaybackPill: View {
                 artwork: { artworkOrPlaceholder },
                 info: { info }
             )
-            .frame(minWidth: 180, maxWidth: 360)
+            .frame(minWidth: tight ? 140 : 180, maxWidth: 360)
 
+            // Right cluster, in the official desktop order: like, track
+            // actions, lyrics, queue, Connect, volume, AirPlay.
             HStack(spacing: 2) {
+                if !compact {
+                    likeButton
+                }
+                playerActionsButton
                 // Lyrics and the queue open the panel beside the library, so
                 // the list stays where it is; a second click closes it.
                 inspectorToggle(.lyrics, icon: .bchLyrics)
                 inspectorToggle(.queue, icon: .bchQueue)
-                playerActionsButton
-            }
-
-            HStack(spacing: 6) {
+                if !tight {
+                    connectButton
+                        .popover(isPresented: $connectPresented, arrowEdge: .bottom) {
+                            ConnectDevicesSheet()
+                        }
+                }
                 if !controller.hideVolumeBar {
-                    PillSlider(volume: Binding(
-                        get: { controller.volume },
-                        set: { controller.volume = $0 }
-                    ))
-                    .frame(width: 112)
-                    .help("Volume")
-                    .accessibilityLabel("Volume")
+                    volumeButton
                 }
                 AirPlayRouteButton()
                     .frame(width: 20, height: 20)
-                    .frame(width: 28, height: 32)
+                    .frame(width: 32, height: 32)
                     .help("AirPlay")
                     .accessibilityLabel("AirPlay")
             }
@@ -271,6 +292,7 @@ struct PlaybackPill: View {
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { pillWidth = $0 })
     }
 
     private func inspectorToggle(_ kind: MacInspectorKind, icon: ImageResource) -> some View {
@@ -316,6 +338,115 @@ struct PlaybackPill: View {
         .buttonStyle(.plain)
         .help(label)
         .accessibilityLabel(label)
+    }
+
+    /// The speaker glyph for the current volume: slash at zero, one wave
+    /// below half, two waves above.
+    private var speakerIcon: String {
+        guard controller.volume > 0 else { return "speaker.slash.fill" }
+        return controller.volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
+    }
+
+    /// Speaker button carrying the volume popover. Hover reveals the popover
+    /// and leaving starts a short grace timer so the pointer can travel onto
+    /// the slider; a click pins the popover open until clicked again or
+    /// dismissed, and the slider inside toggles mute on its icon.
+    private var volumeButton: some View {
+        Button {
+            if volumePinned {
+                volumePinned = false
+                volumePopoverPresented = false
+            } else {
+                volumePinned = true
+                volumePopoverPresented = true
+            }
+        } label: {
+            Image(systemName: speakerIcon)
+                .scaledFont(size: 15, weight: .semibold)
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(controller.volume == 0 ? .secondary : .primary)
+        .help("Volume")
+        .accessibilityLabel("Volume")
+        .accessibilityValue("\(Int(controller.volume * 100)) percent")
+        .onHover { hovering in
+            volumeButtonHovering = hovering
+            if hovering {
+                volumeDismissTask?.cancel()
+                volumePopoverPresented = true
+            } else if !volumeContentHovering {
+                scheduleVolumeDismiss()
+            }
+        }
+        .popover(isPresented: $volumePopoverPresented, arrowEdge: .bottom) {
+            volumePopoverContent
+        }
+        .onChange(of: volumePopoverPresented) { _, presented in
+            // An outside click dismisses the native popover on its own; drop
+            // the pin so the next hover behaves like a fresh reveal.
+            if !presented { volumePinned = false }
+        }
+        .onDisappear { volumeDismissTask?.cancel() }
+    }
+
+    private var volumePopoverContent: some View {
+        HStack(spacing: 10) {
+            Button { toggleMute() } label: {
+                Image(systemName: speakerIcon)
+                    .scaledFont(size: 13, weight: .semibold)
+                    .frame(width: 20, height: 20)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help(controller.volume == 0 ? "Unmute" : "Mute")
+            .accessibilityLabel(controller.volume == 0 ? "Unmute" : "Mute")
+
+            PillSlider(
+                volume: Binding(
+                    get: { controller.volume },
+                    set: { controller.volume = $0 }
+                ),
+                showsLeadingIcon: false
+            )
+            .frame(width: 120)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .onHover { hovering in
+            volumeContentHovering = hovering
+            if hovering {
+                volumeDismissTask?.cancel()
+            } else if !volumeButtonHovering {
+                scheduleVolumeDismiss()
+            }
+        }
+    }
+
+    /// Mute restores the volume the slider sat at before it was muted, so
+    /// unmuting never blasts full scale.
+    private func toggleMute() {
+        if controller.volume > 0 {
+            lastAudibleVolume = controller.volume
+            controller.volume = 0
+        } else {
+            controller.volume = lastAudibleVolume > 0 ? lastAudibleVolume : 0.9
+        }
+    }
+
+    /// Keeps the popover up briefly after the pointer departs so it can be
+    /// caught on the way to the slider, then dismisses unless it was pinned
+    /// open by a click.
+    private func scheduleVolumeDismiss() {
+        volumeDismissTask?.cancel()
+        guard !volumePinned else { return }
+        volumeDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            volumePopoverPresented = false
+        }
     }
     #endif
 
@@ -461,6 +592,39 @@ struct PlaybackPill: View {
             .frame(width: 32, height: 32)
             .contentShape(Circle())
             .foregroundStyle(.secondary)
+    }
+
+    /// Star for the current track, tinted with the accent color once liked.
+    /// Sits in the right cluster of the Mac and iPad pills.
+    private var likeButton: some View {
+        Button { controller.toggleLike() } label: {
+            Image(systemName: controller.isLiked ? "star.fill" : "star")
+                .scaledFont(size: 15, weight: .semibold)
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(controller.isLiked ? Color.accentColor : .secondary)
+        .help(controller.isLiked ? "Remove from Liked" : "Like")
+        .accessibilityLabel(controller.isLiked ? "Remove from Liked" : "Like")
+        .disabled(controller.current == nil)
+    }
+
+    /// Cross-device Connect: a plain phone glyph at rest, radiowaves and the
+    /// accent tint once a remote device is connected. The caller presents the
+    /// sheet (popover on Mac, sheet on iPad) off this button.
+    private var connectButton: some View {
+        let connected = ConnectManager.shared.connectedDevice != nil
+        return Button { connectPresented = true } label: {
+            Image(systemName: connected ? "iphone.radiowaves.left.and.right" : "iphone")
+                .scaledFont(size: 15, weight: .semibold)
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(connected ? Color.accentColor : .secondary)
+        .help(connected ? "Connected device" : "Connect devices")
+        .accessibilityLabel("Connect devices")
     }
 
     private var queueButton: some View {
@@ -733,6 +897,8 @@ struct PlaybackPill: View {
 
     private var padTrailingControls: some View {
         HStack(spacing: 6) {
+            likeButton
+
             playerActionsButton
 
             Button {
@@ -751,6 +917,11 @@ struct PlaybackPill: View {
             .accessibilityLabel("Lyrics")
 
             queueButton
+
+            connectButton
+                .sheet(isPresented: $connectPresented) {
+                    ConnectDevicesSheet()
+                }
 
             AirPlayRouteButton()
                 .frame(width: 22, height: 22)
@@ -872,13 +1043,17 @@ private struct SlotSeekLine: View {
 /// style (dark Now Playing backdrop vs. light pill).
 struct PillSlider: View {
     @Binding var volume: Double
+    /// The popover supplies its own mute button, so it can drop the icon.
+    var showsLeadingIcon = true
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.fill")
-                .scaledFont(size: 12, weight: .semibold)
-                .foregroundStyle(.secondary)
-                .frame(width: 16, height: 16)
+            if showsLeadingIcon {
+                Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.fill")
+                    .scaledFont(size: 12, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+            }
             GeometryReader { geo in
                 let w = geo.size.width
                 let x = w * volume
