@@ -376,6 +376,13 @@ final class PlaybackController {
     var canvasSource: String?
     var canvasLookupGeneration: UInt64 = 0
     var canvasIdentity: String?
+    // Best Part state — stored here because Swift extensions cannot hold
+    // stored properties. The accessors and logic live in
+    // PlaybackController+BestPart.swift.
+    @ObservationIgnored var _bestPartMs: Int64? = nil
+    @ObservationIgnored var _bestPartHeardIds: Set<String> = []
+    @ObservationIgnored var bestPartFetchTask: Task<Void, Never>? = nil
+    @ObservationIgnored var bestPartFetchGeneration: UInt64 = 0
     var nerd: NerdStatsRec?
     /// True while a lossless/module lookup is still running for the playing track
     /// (upstream `NerdStats.racingLossless`).
@@ -576,6 +583,7 @@ final class PlaybackController {
         let configuredPitch = PlatformSettings.shared.getFloat(key: "pitch_semitones", default: 0)
         pitchSemitones = configuredPitch.isFinite ? min(max(configuredPitch, -12), 12) : 0
         engine.registerCallback(callback: EngineCallbacks(controller: self))
+        startAnalysisGovernor()
         // `didSet` does not run for the initial value: without this the engine
         // plays at its own default of full gain until something moves the slider.
         applyOutputGain()
@@ -752,7 +760,14 @@ final class PlaybackController {
                     rate: format?.rate,
                     channels: format?.channels
                 )
-                try eng.setSoundMode(mode: PlatformSettings.shared.getString(key: "sound_mode", default: "TRANSPARENT") == "ENHANCED" ? .enhanced : .transparent)
+                let storedSoundMode = PlatformSettings.shared.getString(key: "sound_mode", default: "TRANSPARENT")
+                let initialSoundMode: SoundMode
+                switch storedSoundMode {
+                case "ENHANCED": initialSoundMode = .enhanced
+                case "DYNAMIC": initialSoundMode = .dynamic
+                default: initialSoundMode = .transparent
+                }
+                try eng.setSoundMode(mode: initialSoundMode)
                 try eng.setClarityTuning(tuning: Self.storedClarityTuning())
                 try eng.setLoudnessMode(mode: Self.storedLoudnessMode())
                 try eng.setCrossfadeWindow(seconds: crossfade)
@@ -824,6 +839,8 @@ final class PlaybackController {
                 self.tickScrobble()
                 self.tickHistory()
                 self.tickListening()
+                self.bestPartPositionDidUpdate()
+                self.feedAnalysisGovernor()
                 if Date().timeIntervalSince(self.lastPersistAt) >= 4 {
                     self.lastPersistAt = Date()
                     self.persistSession()

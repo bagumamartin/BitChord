@@ -71,6 +71,7 @@ enum BitChordIntentError: LocalizedError {
     case signedOut
     case noResults(String)
     case refused(String)
+    case noBestPart
 
     var errorDescription: String? {
         switch self {
@@ -84,6 +85,8 @@ enum BitChordIntentError: LocalizedError {
             "BitChord couldn't find a song for “\(query)”."
         case .refused(let message):
             message
+        case .noBestPart:
+            "No best part is available for this track."
         }
     }
 }
@@ -277,6 +280,15 @@ enum AppIntentActions {
         return song.title
     }
 
+    /// Skip to the most replayed part of the current track.
+    static func skipToBestPart() async throws -> String {
+        let controller = AppServices.shared.controller
+        guard let current = controller.current else { throw BitChordIntentError.nothingPlaying }
+        guard controller.showsBestPartPill else { throw BitChordIntentError.noBestPart }
+        controller.skipToBestPart()
+        return "Skipped to the best part of \(current.title)"
+    }
+
     /// The playable rows for a term, deduped and capped at a queue's worth.
     ///
     /// A search page lists the same recording twice often enough — the promoted
@@ -397,6 +409,19 @@ struct AddToQueueIntent: AppIntent {
     }
 }
 
+/// Skip to the most replayed part of the current track. Background-capable:
+/// the listener hears the result without needing a window.
+struct SkipToBestPartIntent: AppIntent {
+    static var title: LocalizedStringResource = "Skip to Best Part"
+    static var description = IntentDescription("Skip to the most replayed part of what is playing in BitChord.")
+    static var openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let line = try await AppIntentActions.skipToBestPart()
+        return .result(dialog: "\(line)")
+    }
+}
+
 // MARK: - Siri and Spotlight phrases
 
 /// The phrases Siri answers to, and the entry points Spotlight lists.
@@ -441,6 +466,12 @@ struct BitChordShortcuts: AppShortcutsProvider {
             phrases: ["Add \(\.$song) to the queue in \(.applicationName)"],
             shortTitle: "Add to Queue",
             systemImageName: "text.badge.plus"
+        )
+        AppShortcut(
+            intent: SkipToBestPartIntent(),
+            phrases: ["Skip to the best part in \(.applicationName)"],
+            shortTitle: "Skip to Best Part",
+            systemImageName: "flame.fill"
         )
     }
 }

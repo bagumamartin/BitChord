@@ -605,6 +605,16 @@ struct PlaybackPill: View {
 
         Divider()
 
+        if controller.showsBestPartPill {
+            Button {
+                controller.skipToBestPart()
+            } label: {
+                Label("Skip to Best Part", systemImage: "flame.fill")
+            }
+
+            Divider()
+        }
+
         Button {
             PlatformSettings.shared.putString(key: "last_player_screen", value: "QUEUE")
             appModel.nowPlayingPresented = true

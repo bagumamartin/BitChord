@@ -27,6 +27,11 @@ extension NowPlayingView {
                 transitionWindow: controller.smartTransitionWindow.flatMap { w in
                     w.end > w.start ? w.start...w.end : nil
                 },
+                bestPartFraction: controller.bestPartMs.flatMap { ms in
+                    guard controller.duration > 0 else { return nil }
+                    let fraction = (Double(ms) / 1000.0) / controller.duration
+                    return fraction > 0 && fraction < 1 ? fraction : nil
+                },
                 onEditingChanged: { controller.seek(to: $0) },
                 onDraggingChanged: { dragging in
                     lyricsScrubbing = dragging

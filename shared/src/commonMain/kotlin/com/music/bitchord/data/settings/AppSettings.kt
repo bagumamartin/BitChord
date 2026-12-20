@@ -35,7 +35,7 @@ internal fun defaultEnabledLyricsSources(): Set<LyricsSource> =
  * two therefore have independent settings, and conflating them is what made the
  * port unable to express "lossless when I'm on Wi-Fi" at all.
  */
-enum class SoundMode { TRANSPARENT, ENHANCED }
+enum class SoundMode { TRANSPARENT, ENHANCED, DYNAMIC }
 enum class ClarityPreset { REFERENCE, SPEAKER, HEADPHONE, DAC }
 enum class LoudnessMode { OFF, TRACK, ALBUM }
 data class ClarityTuning(val preset: ClarityPreset = ClarityPreset.REFERENCE, val wet: Float = 1f, val trimsDb: List<Float> = List(8) { 0f })

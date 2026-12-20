@@ -968,7 +968,7 @@ struct SongRow: View {
                 } label: {
                     Label("Queue", systemImage: "text.badge.plus")
                 }
-                .tint(.blue)
+                .tint(Color.accentColor)
             }
             if auth.signedIn, let vid = entry.videoId {
                 Button {
@@ -1154,6 +1154,7 @@ struct ThinSlider: View {
     var label: String = "Playback position"
     var mixing: Bool = false
     var transitionWindow: ClosedRange<Double>? = nil
+    var bestPartFraction: Double? = nil
     var onEditingChanged: (Double) -> Void
     var onDraggingChanged: (Bool) -> Void = { _ in }
 
@@ -1179,6 +1180,13 @@ struct ThinSlider: View {
                         .fill(Color.white.opacity(0.5))
                         .frame(width: max(0, to - from))
                         .offset(x: from)
+                }
+                if !dragging, let bpFraction = bestPartFraction, bpFraction > 0, bpFraction < 1 {
+                    let x = geo.size.width * bpFraction
+                    Capsule()
+                        .fill(Color.accentColor.opacity(0.8))
+                        .frame(width: 3, height: height + 4)
+                        .offset(x: min(max(0, x - 1.5), geo.size.width - 3))
                 }
                 if fraction > 0 {
                     Capsule()

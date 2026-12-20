@@ -110,7 +110,15 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .skipSilence,
                 title: "Skip Silence",
-                subtitle: controller.soundMode == "TRANSPARENT" ? "Inactive in Transparent mode · choose Enhanced to skip silence" : controller.settingsAudioReadout.processingBypass ?? "Trim gaps longer than a second",
+                subtitle: {
+                    if controller.soundMode == "TRANSPARENT" {
+                        return "Inactive in Transparent mode · choose Enhanced to skip silence"
+                    }
+                    if controller.soundMode == "DYNAMIC" {
+                        return "Inactive in Dynamic mode · choose Enhanced to skip silence"
+                    }
+                    return controller.settingsAudioReadout.processingBypass ?? "Trim gaps longer than a second"
+                }(),
                 isOn: $skipSilence
             )
         }
@@ -123,6 +131,17 @@ extension SettingsView {
                 value: $playbackSpeed,
                 range: 0.5...2.0,
                 step: 0.05
+            )
+        }
+        rows.row("Best Part", "best part", "skip", "replay", "heatmap", "most replayed", "chorus") {
+            SettingsToggleLine(
+                glyph: .automix,
+                title: "Best Part button",
+                subtitle: "A button on the artwork that skips to the part of the song people replay most",
+                isOn: Binding(
+                    get: { bestPartEnabled },
+                    set: { bestPartEnabled = $0; controller.setBestPartEnabled($0) }
+                )
             )
         }
 #if os(iOS)

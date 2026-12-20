@@ -108,6 +108,14 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
+            Button("Skip to Best Part") {
+                controller.skipToBestPart()
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .disabled(!controller.showsBestPartPill)
+
+            Divider()
+
             // A check mark rather than a control, as Music does it: the menu
             // states whether shuffle is on, and picking it turns it over.
             Toggle("Shuffle", isOn: Binding(

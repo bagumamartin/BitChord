@@ -181,6 +181,10 @@ extension NowPlayingView {
                         .padding(.top, 22)
                 }
             }
+            .overlay(alignment: .bottom) {
+                BestPartPill()
+                    .padding(.bottom, 16)
+            }
             .accessibilityLabel(controller.current?.title ?? "Nothing playing")
         } else {
             VideoSurface(cornerRadius: 12, announcesLoading: true, presentation: .card) {
@@ -196,6 +200,10 @@ extension NowPlayingView {
             .id(controller.current?.id)
             .padding(.top, 12)
             .padding(.bottom, 20)
+            .overlay(alignment: .bottom) {
+                BestPartPill()
+                    .padding(.bottom, 28)
+            }
             .accessibilityLabel(controller.current?.title ?? "Nothing playing")
         }
     }
