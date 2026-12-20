@@ -15,12 +15,23 @@ struct UnifiedAlbumsView: View {
     var hostsWindowControls: Bool = false
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var local = LocalLibrary.shared
     @State private var pickingFolder = false
     @State private var shelves: [FeedShelf] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
+
+    /// The page inset: 24pt on the Mac and on regular-width iPad, 16pt on a
+    /// phone, so the adaptive grid still fits two columns on a compact width.
+    private var inset: CGFloat {
+        #if os(macOS)
+        24
+        #else
+        sizeClass == .regular ? 24 : 16
+        #endif
+    }
 
     private var saved: [ShelfCard] {
         libraryShelf(titled: "albums", in: shelves)?.items ?? []
@@ -45,6 +56,11 @@ struct UnifiedAlbumsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
+                        #if os(macOS)
+                        Text(title)
+                            .font(.largeTitle.bold())
+                            .padding(.horizontal, inset)
+                        #endif
                         if hasCloud {
                             collectionSection(title: "Saved Albums", items: saved)
                         }
@@ -53,19 +69,19 @@ struct UnifiedAlbumsView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     Text("On This Device")
                                         .font(.title3.weight(.bold))
-                                        .padding(.horizontal, 24)
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 18)], spacing: 22) {
+                                        .padding(.horizontal, inset)
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
                                         ForEach(local.albumGroups, id: \.name) { group in
                                             LocalAlbumCell(group: group)
                                         }
                                     }
-                                    .padding(.horizontal, 20)
+                                    .padding(.horizontal, inset)
                                 }
                             } else {
                                 Text("No albums in the scanned folder.")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 24)
+                                    .padding(.horizontal, inset)
                             }
                         } else if hasCloud {
                             scanPrompt(kind: "albums")
@@ -130,13 +146,13 @@ struct UnifiedAlbumsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.title3.weight(.bold))
-                .padding(.horizontal, 24)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
+                .padding(.horizontal, inset)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
                 ForEach(items) { card in
-                    ShelfCardView(card: card)
+                    MadeForYouGridCard(card: card)
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, inset)
         }
     }
 
@@ -163,7 +179,7 @@ struct UnifiedAlbumsView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, inset)
             .padding(.vertical, 8)
             .contentShape(.rect)
         }
@@ -176,7 +192,7 @@ struct UnifiedAlbumsView: View {
             EmptyStateView(
                 icon: Image(.bchLibrary),
                 title: "Your albums live here",
-                subtitle: "Save albums on YouTube Music — or scan a folder on this device.",
+                subtitle: "Save albums on YouTube Music, or scan a folder on this device.",
                 buttonTitle: "Sign In"
             ) { auth.loginPresented = true }
         } else if local.scanned {
@@ -190,7 +206,7 @@ struct UnifiedAlbumsView: View {
             EmptyStateView(
                 icon: Image(.bchLibrary),
                 title: "No saved albums yet",
-                subtitle: "Albums you save on YouTube Music show up here — or scan a folder on this device.",
+                subtitle: "Albums you save on YouTube Music show up here, or scan a folder on this device.",
                 buttonTitle: "Choose Folder"
             ) { pickFolder() }
         }

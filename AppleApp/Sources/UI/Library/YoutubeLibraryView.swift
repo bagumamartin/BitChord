@@ -18,11 +18,23 @@ struct YoutubeLibraryView: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var shelves: [FeedShelf] = []
     @State private var historySongs: [YouTubeSong] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
+
+    /// The page inset: 24pt on the Mac and on regular-width iPad, 16pt on a
+    /// phone. Horizontal carousels scroll edge-to-edge; the inset lives inside
+    /// each scroll content, never on an outer container.
+    private var inset: CGFloat {
+        #if os(macOS)
+        24
+        #else
+        sizeClass == .regular ? 24 : 16
+        #endif
+    }
 
     var body: some View {
         Group {
@@ -52,13 +64,20 @@ struct YoutubeLibraryView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
-                        ReplayHeroSection { page in appModel.openReplay(at: page) }
+                        #if os(macOS)
+                        Text("Recently Played")
+                            .font(.largeTitle.bold())
+                            .padding(.horizontal, inset)
+                        #endif
 
-                        // Listening history — newest first, from FEmusic_history.
+                        ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
+
+                        // Listening history, newest first, from FEmusic_history.
                         if !historySongs.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("History")
                                     .font(.title3.weight(.bold))
+                                    .padding(.horizontal, inset)
                                 ForEach(Array(historySongs.prefix(20).enumerated()), id: \.element.id) { index, song in
                                     SongRow(
                                         entry: QueueEntry(
@@ -78,11 +97,12 @@ struct YoutubeLibraryView: View {
                                             }, at: index)
                                         }
                                     )
+                                    .padding(.horizontal, inset)
                                 }
                             }
                         }
 
-                        // Library shelves — playlists, albums, artists.
+                        // Library shelves: playlists, albums, artists.
                         ForEach(pinnedShelves(shelves)) { shelf in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -95,6 +115,7 @@ struct YoutubeLibraryView: View {
                                         .font(.callout)
                                     }
                                 }
+                                .padding(.horizontal, inset)
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(alignment: .top, spacing: 14) {
                                         if isPlaylistsShelf(shelf) {
@@ -106,12 +127,12 @@ struct YoutubeLibraryView: View {
                                             ShelfCardView(card: card)
                                         }
                                     }
+                                    .padding(.horizontal, inset)
                                     .padding(.vertical, 2)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 24)
                     .padding(.vertical, 20)
                 }
                 .refreshable { await load(force: true) }

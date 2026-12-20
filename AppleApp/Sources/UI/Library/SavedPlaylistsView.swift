@@ -15,10 +15,21 @@ struct SavedShelfView: View {
     var title = "Subscriptions"
     var emptySubtitle: LocalizedStringKey = "Channels you subscribe to show up here."
     @Environment(AuthController.self) private var auth
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var shelves: [FeedShelf] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
+
+    /// The page inset: 24pt on the Mac and on regular-width iPad, 16pt on a
+    /// phone, so the adaptive grid still fits two columns on a compact width.
+    private var inset: CGFloat {
+        #if os(macOS)
+        24
+        #else
+        sizeClass == .regular ? 24 : 16
+        #endif
+    }
 
     private var items: [ShelfCard] {
         libraryShelf(titled: shelfName, in: shelves)?.items ?? []
@@ -51,12 +62,19 @@ struct SavedShelfView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
-                        ForEach(items) { card in
-                            ShelfCardView(card: card)
+                    VStack(alignment: .leading, spacing: 20) {
+                        #if os(macOS)
+                        Text(title)
+                            .font(.largeTitle.bold())
+                            .padding(.horizontal, inset)
+                        #endif
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
+                            ForEach(items) { card in
+                                MadeForYouGridCard(card: card)
+                            }
                         }
+                        .padding(.horizontal, inset)
                     }
-                    .padding(.horizontal, 24)
                     .padding(.vertical, 20)
                 }
                 .refreshable { await load(force: true) }
@@ -98,13 +116,15 @@ struct SavedShelfView: View {
     }
 }
 
-/// The Playlists row: the signed-in Playlists shelf with the New Playlist
-/// tile leading, like the library landing's playlist row but full-page.
+/// The Playlists row: the signed-in Playlists shelf with Liked Music leading
+/// and a New Playlist action in the toolbar, like the library landing's
+/// playlist row but full-page.
 struct SavedPlaylistsView: View {
     var title = "Playlists"
     var hostsWindowControls: Bool = false
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var shelves: [FeedShelf] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
@@ -124,11 +144,21 @@ struct SavedPlaylistsView: View {
     @State private var local = LocalLibrary.shared
     @State private var m3uPlaylists: [LocalM3uPlaylist] = []
 
+    /// The page inset: 24pt on the Mac and on regular-width iPad, 16pt on a
+    /// phone, so the adaptive grid still fits two columns on a compact width.
+    private var inset: CGFloat {
+        #if os(macOS)
+        24
+        #else
+        sizeClass == .regular ? 24 : 16
+        #endif
+    }
+
     private var items: [ShelfCard] {
         libraryShelf(titled: "playlists", in: shelves)?.items ?? []
     }
 
-    /// Playlists kept on this device — Spotify imports saved locally, file
+    /// Playlists kept on this device: Spotify imports saved locally, file
     /// imports, and the scanned folder's .m3u files. They show signed out too:
     /// they are this device's, not the account's.
     private var devicePlaylists: [ImportedPlaylist] {
@@ -149,25 +179,31 @@ struct SavedPlaylistsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
+                        #if os(macOS)
+                        Text(title)
+                            .font(.largeTitle.bold())
+                            .padding(.horizontal, inset)
+                        #endif
                         if auth.signedIn {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
-                                NewPlaylistTile {
-                                    appModel.playlistPicker = PlaylistPickerRequest(videoId: "", title: "")
-                                }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
+                                LikedMusicTile()
                                 ForEach(items) { card in
-                                    ShelfCardView(card: card)
+                                    MadeForYouGridCard(card: card)
                                 }
                             }
+                            .padding(.horizontal, inset)
                         } else {
                             signedOutPrompt
+                                .padding(.horizontal, inset)
                         }
                         if !devicePlaylists.isEmpty || !m3uPlaylists.isEmpty {
                             deviceSection
+                                .padding(.horizontal, inset)
                         } else if items.isEmpty {
                             localPlaylistOnboarding
+                                .padding(.horizontal, inset)
                         }
                     }
-                    .padding(.horizontal, 24)
                     .padding(.vertical, 20)
                 }
                 .refreshable {
@@ -184,7 +220,10 @@ struct SavedPlaylistsView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // Actions first, the account last: the profile is the
                 // trailing item on every page, so it stays put here too.
-                if auth.signedIn { spotifyImportButton }
+                if auth.signedIn {
+                    newPlaylistButton
+                    spotifyImportButton
+                }
                 importFileButton
                 TopBarAccountButton()
             }
@@ -193,6 +232,7 @@ struct SavedPlaylistsView: View {
         .toolbar {
             if !appModel.nowPlayingPresented {
                 if auth.signedIn {
+                    ToolbarItem(placement: .primaryAction) { newPlaylistButton }
                     ToolbarItem(placement: .primaryAction) { spotifyImportButton }
                 }
                 ToolbarItem(placement: .primaryAction) { importFileButton }
@@ -372,6 +412,13 @@ struct SavedPlaylistsView: View {
                 }
             }
         }
+    }
+
+    private var newPlaylistButton: some View {
+        Button("New Playlist", systemImage: "music.note.list") {
+            appModel.playlistPicker = PlaylistPickerRequest(videoId: "", title: "")
+        }
+        .help("Create a new playlist")
     }
 
     private var spotifyImportButton: some View {

@@ -15,12 +15,23 @@ struct UnifiedArtistsView: View {
     var hostsWindowControls: Bool = false
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var local = LocalLibrary.shared
     @State private var pickingFolder = false
     @State private var shelves: [FeedShelf] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
+
+    /// The page inset: 24pt on the Mac and on regular-width iPad, 16pt on a
+    /// phone, so the adaptive grid still fits two columns on a compact width.
+    private var inset: CGFloat {
+        #if os(macOS)
+        24
+        #else
+        sizeClass == .regular ? 24 : 16
+        #endif
+    }
 
     private var saved: [ShelfCard] {
         libraryShelf(titled: "artists", in: shelves)?.items ?? []
@@ -45,17 +56,22 @@ struct UnifiedArtistsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
+                        #if os(macOS)
+                        Text(title)
+                            .font(.largeTitle.bold())
+                            .padding(.horizontal, inset)
+                        #endif
                         if hasCloud {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Saved Artists")
                                     .font(.title3.weight(.bold))
-                                    .padding(.horizontal, 24)
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
+                                    .padding(.horizontal, inset)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 170), spacing: 16)], spacing: 20) {
                                     ForEach(saved) { card in
-                                        ShelfCardView(card: card)
+                                        CircularArtistGridCard(card: card)
                                     }
                                 }
-                                .padding(.horizontal, 24)
+                                .padding(.horizontal, inset)
                             }
                         }
                         if local.scanned {
@@ -63,11 +79,11 @@ struct UnifiedArtistsView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("On This Device")
                                         .font(.title3.weight(.bold))
-                                        .padding(.horizontal, 24)
+                                        .padding(.horizontal, inset)
                                     LazyVStack(spacing: 2) {
                                         ForEach(local.artistGroups, id: \.name) { group in
                                             ArtistGroupRow(group: group)
-                                                .padding(.horizontal, 24)
+                                                .padding(.horizontal, inset)
                                         }
                                     }
                                 }
@@ -75,7 +91,7 @@ struct UnifiedArtistsView: View {
                                 Text("No artists in the scanned folder.")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 24)
+                                    .padding(.horizontal, inset)
                             }
                         } else if hasCloud {
                             scanPrompt(kind: "artists")
@@ -159,7 +175,7 @@ struct UnifiedArtistsView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, inset)
             .padding(.vertical, 8)
             .contentShape(.rect)
         }
@@ -172,7 +188,7 @@ struct UnifiedArtistsView: View {
             EmptyStateView(
                 icon: Image(.bchLibrary),
                 title: "Your artists live here",
-                subtitle: "Follow artists on YouTube Music — or scan a folder on this device.",
+                subtitle: "Follow artists on YouTube Music, or scan a folder on this device.",
                 buttonTitle: "Sign In"
             ) { auth.loginPresented = true }
         } else if local.scanned {
@@ -186,7 +202,7 @@ struct UnifiedArtistsView: View {
             EmptyStateView(
                 icon: Image(.bchLibrary),
                 title: "No saved artists yet",
-                subtitle: "Artists you follow on YouTube Music show up here — or scan a folder on this device.",
+                subtitle: "Artists you follow on YouTube Music show up here, or scan a folder on this device.",
                 buttonTitle: "Choose Folder"
             ) { pickFolder() }
         }
@@ -227,10 +243,61 @@ struct UnifiedArtistsView: View {
     }
 }
 
-/// One artist with an expandable track list (tap plays the artist's songs).
+/// One saved artist in the responsive grid: circular artwork filling its
+/// adaptive column with the name centered beneath, matching the circular
+/// treatment every artist surface in the app shares. Tap navigation and the
+/// context menu are the ones every shelf card uses (`ShelfCardTap`,
+/// `shelfCardContextMenu`).
+struct CircularArtistGridCard: View {
+    let card: ShelfCard
+    @Environment(PlaybackController.self) private var controller
+    @State private var hovering = false
+
+    private var isCurrentTrack: Bool {
+        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
+        return controller.current?.id == videoId
+    }
+
+    var body: some View {
+        ShelfCardTap(card: card) {
+            VStack(spacing: 8) {
+                ArtworkView(url: card.thumbnailUrl, data: nil, side: 170, fill: true)
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(Circle())
+                    .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+                    .modifier(NowPlayingCardAccent(
+                        isCurrent: isCurrentTrack,
+                        isPlaying: controller.isPlaying
+                    ))
+                    .overlay(alignment: .bottomTrailing) {
+                        if hovering {
+                            Image(systemName: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.45), in: Circle())
+                                .padding(8)
+                                .transition(.opacity)
+                        }
+                    }
+                Text(card.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            }
+            .contentShape(.rect)
+            .onHover { hovering = $0 }
+            .modifier(MacCardHoverLift())
+        }
+        .shelfCardContextMenu(card)
+    }
+}
+
 /// One local artist: circular artwork from their first track and a push to
-/// the artist's own page — upstream's ArtistRow (LocalFolder.kt:466), where a
-/// tap opens the group rather than folding a track list into the row.
+/// the artist's own page, where a tap opens the group rather than folding a
+/// track list into the row.
 struct ArtistGroupRow: View {
     let group: (name: String, tracks: [LocalTrack])
 

@@ -660,9 +660,9 @@ struct ReplayHeroSection: View {
                             .frame(width: 300)
                         }
                     }
+                    .padding(.horizontal, inset)
                     .padding(.vertical, 2)
                 }
-                .contentMargins(.horizontal, inset, for: .scrollContent)
             }
         }
         .onAppear { reload() }
