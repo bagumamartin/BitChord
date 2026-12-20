@@ -536,13 +536,13 @@ struct RootView: View {
 
                 // Music's own section. It is the reason this sidebar is a split view:
                 // the adaptable TabView could not draw it.
-                if !macPlaylists.isEmpty {
+                if auth.signedIn || !macPlaylists.isEmpty {
                     macSectionHeader("Playlists")
                     // Liked Music heads the list, as it heads the Playlists
                     // page and the iPad sidebar: YouTube's own playlist of
                     // what was liked, which the account's list leaves out.
                     if auth.signedIn {
-                        macPlaylistRow(id: "LM", title: "Liked Music") {
+                        macPlaylistRow(id: "VLLM", title: "Liked Music") {
                             Image(systemName: "hand.thumbsup.fill")
                                 .foregroundStyle(
                                     LinearGradient(
