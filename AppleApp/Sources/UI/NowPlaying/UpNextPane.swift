@@ -39,11 +39,10 @@ struct UpNextPane: View {
 
     /// The queue list, one layout on every platform: "Queue" with its search
     /// pill and Clear, a "Now playing" section for the current track, "Up next"
-    /// with drag
-    /// handles left and remove buttons right, the AutoPlay section, and a
-    /// Lyrics link at the foot. iPad and mac used to render a separate
-    /// "Continue Playing" list (no sections, swipe-only delete); the two
-    /// layouts disagreed about what a queue is, so there is one now.
+    /// with drag handles left and remove buttons right, and the AutoPlay
+    /// section. iPad and mac used to render a separate "Continue Playing"
+    /// list (no sections, swipe-only delete); the two layouts disagreed about
+    /// what a queue is, so there is one now.
     @ViewBuilder
     var body: some View {
         queueList
@@ -58,6 +57,7 @@ struct UpNextPane: View {
             if showsCurrentTrackHeader {
                 queueHeader
             }
+            playbackControlPills
             // "Queue" with its search pill and Clear on one row, every
             // platform. The pill morphs into the field in place rather than
             // opening a second row, so the list below never moves.
@@ -153,26 +153,6 @@ struct UpNextPane: View {
                                 .onDelete { offsets in remove(offsets, rows: filteredAutoplayUpcoming) }
                             }
                         }
-                        Button {
-                            Haptics.play(.expand)
-                            onOpenLyrics()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "music.note")
-                                    .font(.body.weight(.medium))
-                                Text("Lyrics")
-                                    .font(.headline.weight(.medium))
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.vertical, 10)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 10, leading: 24, bottom: 10, trailing: 24))
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -412,6 +392,125 @@ struct UpNextPane: View {
         return rows.filter { QueueSearchPolicy.matches(title: $0.entry.title, artist: $0.entry.artist, query: query) }
     }
 
+    /// The four playback-mode pills — Shuffle, Repeat, AutoPlay, AutoMix — in
+    /// a horizontal row above the queue header. Each is an equal-width capsule
+    /// that fills with the accent color when its mode is active, matching the
+    /// dark Now Playing glass aesthetic. Tapping fires a haptic and toggles
+    /// the corresponding PlaybackController state.
+    private var playbackControlPills: some View {
+        HStack(spacing: 8) {
+            // Shuffle
+            Button {
+                Haptics.play(controller.shuffleEnabled ? .toggleOff : .toggleOn)
+                controller.toggleShuffle()
+            } label: {
+                Image(.bchShuffle)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(controller.shuffleEnabled ? .white : .white.opacity(0.75))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Capsule().fill(controller.shuffleEnabled ? Color.accentColor : .white.opacity(0.14)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Shuffle")
+            .accessibilityValue(controller.shuffleEnabled ? "On" : "Off")
+            .accessibilityAddTraits(controller.shuffleEnabled ? [.isButton, .isSelected] : .isButton)
+            .help(controller.shuffleEnabled ? "Shuffle on" : "Shuffle off")
+
+            // Repeat — cycles off → all → one
+            Button {
+                Haptics.play(.select)
+                controller.cycleRepeat()
+            } label: {
+                Group {
+                    if controller.repeatMode == .one {
+                        Text("1")
+                            .scaledFont(size: 17, weight: .bold, design: .rounded)
+                    } else {
+                        Image(.bchRepeat)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 18, height: 18)
+                    }
+                }
+                .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : .white)
+                .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                .background(Capsule().fill(controller.repeatMode == .off ? .white.opacity(0.14) : Color.accentColor))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Repeat")
+            .accessibilityValue(repeatAccessibilityValue)
+            .accessibilityAddTraits(controller.repeatMode != .off ? [.isButton, .isSelected] : .isButton)
+            .help(repeatHelpText)
+
+            // AutoPlay
+            Button {
+                Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
+                controller.toggleAutoplay()
+            } label: {
+                Image(.bchInfinity)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(controller.autoplayEnabled ? .white : .white.opacity(0.75))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Capsule().fill(controller.autoplayEnabled ? Color.accentColor : .white.opacity(0.14)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("AutoPlay")
+            .accessibilityValue(controller.autoplayEnabled ? "On" : "Off")
+            .accessibilityAddTraits(controller.autoplayEnabled ? [.isButton, .isSelected] : .isButton)
+            .help(controller.autoplayEnabled ? "AutoPlay on" : "AutoPlay off")
+
+            // AutoMix
+            Button {
+                Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
+                controller.toggleAutomix()
+            } label: {
+                Image(.bchVinylRecord)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(controller.automixEnabled ? .white : .white.opacity(0.75))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Capsule().fill(controller.automixEnabled ? Color.accentColor : .white.opacity(0.14)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("AutoMix")
+            .accessibilityValue(controller.automixEnabled ? "On" : "Off")
+            .accessibilityAddTraits(controller.automixEnabled ? [.isButton, .isSelected] : .isButton)
+            .help(controller.automixEnabled ? "AutoMix on — blends tracks together" : "AutoMix off")
+        }
+        .padding(.horizontal, 24)
+    }
+
+    /// VoiceOver value for the Repeat pill: the current cycle step.
+    private var repeatAccessibilityValue: String {
+        switch controller.repeatMode {
+        case .off: "Off"
+        case .all: "Repeat all"
+        case .one: "Repeat one"
+        }
+    }
+
+    /// macOS tooltip for the Repeat pill, naming the current cycle step.
+    private var repeatHelpText: String {
+        switch controller.repeatMode {
+        case .off: "Repeat off"
+        case .all: "Repeat all"
+        case .one: "Repeat one"
+        }
+    }
+
     /// The queue search control, between "Queue" and Clear on every platform.
     ///
     /// Collapsed it is the magnifier button; tapped, the same pill morphs into
@@ -425,7 +524,7 @@ struct UpNextPane: View {
         return HStack(spacing: open ? 8 : 0) {
             Image(systemName: "magnifyingglass")
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(.white.opacity(open ? 0.55 : 0.65))
+                .foregroundStyle(open ? .white.opacity(0.55) : Color.accentColor)
                 // Collapsed, the glass is the button; open, the field speaks
                 // for itself.
                 .accessibilityLabel("Search queue")
