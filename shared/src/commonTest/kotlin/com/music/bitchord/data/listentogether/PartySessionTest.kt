@@ -400,4 +400,59 @@ class PartySessionTest {
     fun `a member with a name uses it`() {
         assertEquals("Ada", PartyMember(memberId = "abc123", displayName = "Ada").name)
     }
+
+    // ---- Identity and reconnect compatibility -----------------------------
+
+    @Test
+    fun `a members frame refreshes our own host identity`() {
+        val s = session()
+        s.apply(PartyFrame.Welcome(you = member("m1"), party = PartySnapshot(code = "ABC123")))
+        assertFalse(s.current.isHost)
+
+        s.apply(PartyFrame.Members(listOf(member("m1", host = true), member("m2")), maxMembers = 5))
+        assertTrue(s.current.isHost)
+        assertTrue(s.current.you?.isHost == true)
+        assertTrue(s.current.canControl)
+    }
+
+    @Test
+    fun `terminal authentication and party failures end the session`() {
+        listOf("bad_token", "no_such_party").forEach { reason ->
+            val s = session()
+            assertEquals(
+                PartySession.Applied.Left,
+                s.apply(PartyFrame.Failure(error = reason, message = "Membership ended.")),
+            )
+            assertFalse(s.current.inParty, reason)
+            assertEquals(PartyConnection.OFFLINE, s.current.connection, reason)
+            assertEquals(reason, s.current.error?.code)
+        }
+    }
+
+    @Test
+    fun `an unexpected drop invalidates the clock but keeps the membership`() {
+        val s = session()
+        s.apply(state(seq = 3))
+        s.recordPong(sentAtLocalMs = 1_000, serverMs = 500_000, receivedAtLocalMs = 1_200)
+        val playback = s.current.playback
+        assertTrue(s.current.clockSynced)
+
+        s.reconnecting()
+        assertTrue(s.current.inParty)
+        assertEquals(PartyConnection.CONNECTING, s.current.connection)
+        assertFalse(s.current.clockSynced)
+        assertEquals(0L, s.current.roundTripMs)
+        assertNull(s.serverClock().offsetMs)
+        assertEquals(playback, s.current.playback)
+        assertEquals("ABC123", s.code)
+        assertEquals("https://jam.example", s.serverBase)
+    }
+
+    @Test
+    fun `reconnecting while idle does not invent a party`() {
+        val s = PartySession()
+        s.reconnecting()
+        assertFalse(s.current.inParty)
+        assertEquals(PartyConnection.OFFLINE, s.current.connection)
+    }
 }

@@ -19,10 +19,12 @@ required-features = ["uniffi/cli"]
 
 [dependencies]
 # One FFI boundary for Swift and Kotlin bindings (spec §2).
-uniffi = "0.32"
+uniffi = "0.33"
 log = "0.4"
 env_logger = "0.11"
 # Gated BS.1770/R128 measurement; separate from the MIR RMS feature.
+# Pinned per Dependencies.md: keep the exact ebur128 pin until reference
+# loudness fixtures pass.
 ebur128 = "=0.1.10"
 
 # §3.1 Decoder — Symphonia handles AAC/M4A, FLAC, MP3, ALAC, Vorbis,
@@ -41,31 +43,31 @@ cpal = "0.18"
 
 # §4 tagging + local-library metadata reads (milestone 9, pulled early because
 # LocalMusicView needs real tags to be a working app).
-lofty = "0.25"
+lofty = "0.26"
 
 # §3.1 StreamingReader — blocking HTTP client behind a background fetch thread.
 # native-tls uses the system TLS (Secure Transport on Apple) so the TLS
 # fingerprint matches what googlevideo expects — rustls gets 403'd.
-ureq = { version = "2", features = ["native-tls"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 
 # Mixer plumbing: control→render commands and the real-time output ring.
 crossbeam-channel = "0.5"
-rtrb = "0.3"
+rtrb = "0.4"
 
 # ONNX inference for Automix (Beat This! + open-unmix). Pure-Rust runtime so
 # the same staticlib links on macOS, iOS, and the iOS simulator — no extra
 # onnxruntime xcframework. The app downloads both graphs at runtime from the
 # project's GitHub releases; rten is the engine.
-rten = "0.26"
-rten-tensor = "0.26"
-sha2 = "0.10"
+rten = "0.28"
+rten-tensor = "0.28"
+sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [build-dependencies]
 cmake = "0.1"
 cc = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 # build.rs builds pinned libsoxr and the Apple AAC bridge. UniFFI uses proc macros.
 

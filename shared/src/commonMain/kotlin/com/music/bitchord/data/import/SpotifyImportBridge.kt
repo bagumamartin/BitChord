@@ -60,22 +60,28 @@ object SpotifyImportBridge {
         }.toString()
     }
 
-    /** Finds one Spotify row's YouTube Music counterpart. */
-    fun match(title: String, artists: String, durationMs: Long, callback: ResultCallback) =
-        deliver(callback) {
-            val match = SpotifyImport.matchTrack(
-                SpotifyImport.Track(title, artists, durationMs, album = null),
-            )
-            buildJsonObject {
-                put("status", match.status.name)
-                put("videoId", match.videoId)
-                put("title", match.title)
-                put("artist", match.artist)
-                put("durationText", match.durationText)
-                put("thumbnailUrl", match.thumbnailUrl)
-                put("confidence", match.confidence)
-            }.toString()
-        }
+    /** Finds one Spotify row's YouTube Music counterpart, optionally preferring a language. */
+    fun match(
+        title: String,
+        artists: String,
+        durationMs: Long,
+        language: String?,
+        callback: ResultCallback,
+    ) = deliver(callback) {
+        val match = SpotifyImport.matchTrack(
+            SpotifyImport.Track(title, artists, durationMs, album = null),
+            language = language,
+        )
+        buildJsonObject {
+            put("status", match.status.name)
+            put("videoId", match.videoId)
+            put("title", match.title)
+            put("artist", match.artist)
+            put("durationText", match.durationText)
+            put("thumbnailUrl", match.thumbnailUrl)
+            put("confidence", match.confidence)
+        }.toString()
+    }
 
     /** Creates the playlist with the rows that matched, in one request. */
     fun createPlaylist(

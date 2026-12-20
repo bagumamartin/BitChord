@@ -27,7 +27,24 @@ object PlaybackCodecCapabilities {
      */
     val allowLosslessSources: Boolean
         get() = AppSettings.effectiveAudioQuality(AppSettings.meteredConnection.value == true) == AudioQuality.LOSSLESS
+    /**
+     * Codecs the Apple system renderer can actually decode. AC-4 is recognised
+     * as a codec name (so sources can label it) but is deliberately absent:
+     * AVFoundation ships no AC-4 decoder, so claiming it would hand the
+     * renderer a stream it cannot play.
+     */
+    private val APPLE_RENDERABLE_CODECS = setOf(
+        "ac3", "ac-3", "eac3", "e-ac-3", "ec-3", "ec3", "eac3-joc", "ec3-joc", "dolby-atmos",
+    )
+
+    /**
+     * Codecs this app recognises as Dolby-family but cannot route to any
+     * renderer. AC-4 is named here so source resolution can sideline it in
+     * favour of a playable rendition rather than treating it as unknown.
+     */
+    val RECOGNIZED_BUT_UNRENDERABLE_CODECS = setOf("ac4", "ac-4")
+
     fun canRenderDolby(codec: String?, headers: Map<String, String>): Boolean =
         appleDolbyAvailable && AppSettings.dolbyAtmos.value && headers.isEmpty() &&
-            codec?.lowercase() in setOf("ac3", "ac-3", "eac3", "e-ac-3", "ec-3", "ec3", "eac3-joc", "ec3-joc", "dolby-atmos")
+            codec?.lowercase() in APPLE_RENDERABLE_CODECS
 }

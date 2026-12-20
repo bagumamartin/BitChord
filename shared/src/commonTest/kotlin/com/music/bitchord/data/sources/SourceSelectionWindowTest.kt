@@ -101,7 +101,7 @@ class SourceSelectionWindowTest {
         var cancelled = false
         var completed = false
         override suspend fun health(): SourceHealth = SourceHealth.Ok()
-        override suspend fun search(query: String, limit: Int, waitForAll: Boolean, request: StreamRequest?): List<Song> =
+        override suspend fun search(query: String, limit: Int, waitForAll: Boolean, request: StreamRequest?, target: TrackMatcher.Target?): List<Song> =
             listOf(Song(videoId = configId, title = "Get Lucky", artist = "Daft Punk", durationText = "5:00"))
         override suspend fun stream(trackId: String, request: StreamRequest): SourceStream {
             try {

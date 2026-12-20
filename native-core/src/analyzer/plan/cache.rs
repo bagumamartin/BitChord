@@ -144,7 +144,9 @@ pub(super) mod analysis_cache {
         use sha2::Digest;
         hasher.update(SCHEMA_VERSION.to_le_bytes());
         hasher.update(serde_json::to_vec(key).unwrap_or_default());
-        format!("{:x}", hasher.finalize())
+        // sha2 0.11: digest output no longer implements `LowerHex`.
+        let digest = hasher.finalize();
+        digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn read_disk(key: &Key) -> Option<Analysis> {
@@ -431,7 +433,9 @@ pub(super) mod overlays {
             }
             self.bytes += size;
             use sha2::{Digest, Sha256};
-            let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&overlay).unwrap_or_default()));
+            // sha2 0.11: digest output no longer implements `LowerHex`.
+            let digest = Sha256::digest(serde_json::to_vec(&overlay).unwrap_or_default());
+            let identity: String = digest.iter().map(|b| format!("{b:02x}")).collect();
             self.entries.insert(path.to_string(), (overlay, identity));
             self.order.push_back(path.to_string());
             true

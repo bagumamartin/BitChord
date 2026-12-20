@@ -330,15 +330,53 @@ object SpotifyImport {
 
     // ---- Matching -----------------------------------------------------------
 
-    /** Searches YouTube Music for one track and picks its counterpart. */
-    suspend fun matchTrack(track: Track): Match = bestMatch(track, searchCandidates(track))
+    /**
+     * The language choices the import sheet offers, from upstream's
+     * `SpotifyImportAlert.IMPORT_LANGUAGES`. "No Preference" and
+     * "Multilingual" mean the search runs as if no language was chosen;
+     * "Manual / Other" lets the listener type one.
+     */
+    val LANGUAGE_PREFERENCES: List<String> = listOf(
+        "Tamil", "Telugu", "Kannada", "Malayalam", "Hindi",
+        "English", "Punjabi", "Marathi", "Bengali", "Bhojpuri", "Gujarati",
+        "Multilingual", "No Preference", "Manual / Other",
+    )
 
-    suspend fun searchCandidates(track: Track): List<Candidate> {
-        val query = listOf(track.title, track.artists)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
+    /**
+     * Languages the filter recognises when vetting candidates. A candidate
+     * whose title, artist or album names a different one in parentheses or as
+     * a "version"/"song" suffix is passed over for one that does not.
+     */
+    private val KNOWN_LANGUAGES: List<String> = listOf(
+        "Tamil", "Telugu", "Kannada", "Malayalam", "Hindi",
+        "English", "Punjabi", "Marathi", "Bengali", "Bhojpuri", "Gujarati",
+    )
+
+    /**
+     * The language actually applied to a search: null for "No Preference",
+     * "Multilingual" or a blank manual entry.
+     */
+    fun effectiveLanguage(preference: String?): String? {
+        val trimmed = preference?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.equals("No Preference", ignoreCase = true)) return null
+        if (trimmed.equals("Multilingual", ignoreCase = true)) return null
+        return trimmed
+    }
+
+    /** Searches YouTube Music for one track and picks its counterpart. */
+    suspend fun matchTrack(track: Track, language: String? = null): Match =
+        bestMatch(track, searchCandidates(track, language))
+
+    suspend fun searchCandidates(track: Track, language: String? = null): List<Candidate> {
+        val cleanLang = effectiveLanguage(language)
+        val query = buildList {
+            add(track.title)
+            add(track.artists)
+            if (cleanLang != null) add(cleanLang)
+        }.filter { it.isNotBlank() }.joinToString(" ")
         val response = Innertube.search(query, InnertubeParser.paramsFor("songs"))
-        return InnertubeParser.parseSearchPage(response)
+        val candidates = InnertubeParser.parseSearchPage(response)
             .mapNotNull { result ->
                 when (result) {
                     is SearchResult.Track -> result.song
@@ -348,6 +386,19 @@ object SpotifyImport {
             }
             .distinctBy { it.videoId }
             .map { Candidate(it.videoId, it.title, it.artist, it.durationText, it.thumbnailUrl) }
+        // A language choice also vetoes candidates that name a different one:
+        // a "(Telugu)" tag on a row the listener asked to match in Tamil is a
+        // different recording, not a fuzzy title match.
+        if (cleanLang == null || candidates.isEmpty()) return candidates
+        val conflicting = KNOWN_LANGUAGES.filter { !it.equals(cleanLang, ignoreCase = true) }
+        val vetted = candidates.filter { candidate ->
+            val meta = "${candidate.title} ${candidate.artist}".lowercase()
+            conflicting.none { lang ->
+                val l = lang.lowercase()
+                meta.contains("($l)") || meta.contains("$l version") || meta.contains("$l song")
+            }
+        }
+        return vetted.ifEmpty { candidates }
     }
 
     /**

@@ -38,6 +38,7 @@ class YouTubeSource(override val config: SourceConfig) : MusicSource, ConfigBack
         limit: Int,
         waitForAll: Boolean,
         request: StreamRequest?,
+        target: TrackMatcher.Target?,
     ): List<Song> = runCatching {
         com.music.bitchord.data.innertube.InnertubeParser
             .parseSearchSongs(com.music.bitchord.data.innertube.Innertube.search(query))

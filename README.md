@@ -202,7 +202,7 @@ Derived from [BitChord](https://github.com/kushagrasinghx/BitChord), Copyright Â
 
 The upstream source is pinned as a Git submodule at [`7fea3d11`](https://github.com/kushagrasinghx/BitChord/tree/7fea3d11); its source, per-file notices, and license are available in `vendor/bitchord-upstream` when the submodule is initialized. See the upstream repository's [maintainers and contributors](https://github.com/kushagrasinghx/BitChord/blob/7fea3d11/MAINTAINERS.md) for upstream attribution.
 
-YouTube stream extraction uses [InnerTubeX](https://github.com/MetrolistGroup/innertubex), the maintained resolver used by current Android upstream. Its source is vendored at revision `a6ca8cb76e9c347d4f21824ca9f19b9db2e5aebd` in `vendor/innertubex`, with its GPLv3 license and notices retained. The Apple adapter adds macOS alongside its iOS targets.
+YouTube stream extraction uses [InnerTubeX](https://github.com/MetrolistGroup/innertubex), the maintained resolver used by current Android upstream. Its source is vendored at revision `8d6cfd71e7342a3b6741a382d9fc6edf92a1fdde` in `vendor/innertubex`, with its GPLv3 license and notices retained. The Apple adapter adds macOS alongside its iOS targets.
 
 Some analyzer code was ported from [Orchard](https://github.com/SFG5453/Orchard), by SFG545, through BitChord's Android implementation. The relevant files identify SFG545 and Kushagra Singh and retain their AGPLv3-or-later terms. The audio clarity contour also credits the [LastWave-native](https://github.com/Clash-Projects/LastWave-native) reference in its source and notices. The upstream README credits [binimum/am-lyrics](https://github.com/binimum/am-lyrics) for the Apple-like lyrics animation; that credit is preserved here.
 

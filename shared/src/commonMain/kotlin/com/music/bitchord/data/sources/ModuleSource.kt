@@ -3,6 +3,9 @@ package com.music.bitchord.data.sources
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.proxy.ProxyConfigurationException
+import com.music.bitchord.data.proxy.ProxyRouter
+import com.music.bitchord.data.sources.module.ModuleSandboxPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -70,6 +73,7 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
     private suspend fun entries(): List<ModuleEntry> {
         val url = SourceRegistry.baseUrlOf(config)
         if (url.isBlank()) return emptyList()
+        if (indexRefusal(url) != null) return emptyList()
         val fetchedAt = indexFetchedAt
         if (index.isNotEmpty() && fetchedAt != null && fetchedAt.elapsedNow() < INDEX_TTL) {
             return index
@@ -86,6 +90,32 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
     }
 
     /**
+     * Why this index may not be fetched at all, or null when it may.
+     *
+     * Three gates, each with a say-why rather than a silent empty:
+     *
+     *  - [SourceHostPolicy] — plain HTTP only to the local network, and only
+     *    once opted in; the same rule the addon protocol answers to.
+     *  - [ModuleSandboxPolicy.allowsModuleDownload] — module code and indexes
+     *    are HTTPS unless self-hosted locally; a remote index is remote code
+     *    and does not get to arrive over a cleartext connection.
+     *  - [ProxyRouter.checkRoute] — a configured proxy is never silently
+     *    bypassed; a route that is enabled but broken fails the call here.
+     */
+    private fun indexRefusal(url: String): String? {
+        SourceHostPolicy.refusalFor(url)?.let { return it }
+        if (!ModuleSandboxPolicy.allowsModuleDownload(url)) {
+            return "Module indexes must be HTTPS unless self-hosted on the local network"
+        }
+        return try {
+            ProxyRouter.checkRoute(url)
+            null
+        } catch (e: ProxyConfigurationException) {
+            e.message ?: "The proxy route for this source is not usable"
+        }
+    }
+
+    /**
      * The index reachable, and whether anything in it can actually search and
      * stream.
      *
@@ -96,6 +126,7 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
     override suspend fun health(): SourceHealth {
         val url = SourceRegistry.baseUrlOf(config)
         if (url.isBlank()) return SourceHealth.Rejected("No module index configured")
+        indexRefusal(url)?.let { return SourceHealth.Rejected(it) }
         val found = runCatching { entries() }
             .getOrElse { failure ->
                 return SourceHealth.Unreachable(failure.message ?: "Index unreachable")
@@ -124,6 +155,7 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
         limit: Int,
         waitForAll: Boolean,
         request: StreamRequest?,
+        target: TrackMatcher.Target?,
     ): List<Song> {
         val found = entries()
         if (found.isEmpty()) return emptyList()
@@ -161,6 +193,10 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
             .onFailure { DebugLog.d("${entry.name}: stream failed (${it.message})") }
             .getOrNull() ?: return null
         if (answer.url.isBlank()) return null
+        // The stream URL is often on a CDN rather than the index's own host;
+        // the fetch that follows should take the same proxy route as the
+        // request that produced it.
+        ProxyRouter.rememberStreamHost(config.id, answer.url)
         return SourceStream(
             url = answer.url,
             format = answer.toFormat(),
@@ -214,6 +250,18 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
                             it.contains("HI-RES", true)
                     },
                 )
+            }
+            .filter { entry ->
+                // A module ships remote code, and its script is fetched from
+                // the URL the index names — so that URL answers to the same
+                // download policy as the index itself. An entry with no
+                // script URL at all stays listed; it is counted as
+                // non-executable rather than refused.
+                entry.download.isBlank() || ModuleSandboxPolicy.allowsModuleDownload(entry.download).also { allowed ->
+                    if (!allowed) {
+                        DebugLog.w("module '${entry.id}': script URL refused — module code must be HTTPS unless self-hosted locally")
+                    }
+                }
             }
             .distinctBy { it.id }
             .toList()

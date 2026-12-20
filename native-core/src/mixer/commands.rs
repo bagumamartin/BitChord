@@ -56,6 +56,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                     let dynamic = state.sound_mode == SoundMode::Dynamic;
                     let (_, gain_db) = loudness_gain(voice.loudness_db, state.loudness_enabled, dynamic);
                     if let Ok(mut nerd) = state.nerd.lock() {
+                        let sing_level = nerd.sing_level;
                         *nerd = NerdSnapshot {
                             codec: info.codec.clone(),
                             sample_rate: info.sample_rate,
@@ -65,6 +66,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                             loudness_gain_db: gain_db,
                             // A new track clears the previous swap's figure.
                             swap_correlation: None,
+                            sing_level,
                             ..NerdSnapshot::default()
                         };
                     }
@@ -253,6 +255,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                         let dynamic = state.sound_mode == SoundMode::Dynamic;
                         let (_, gain_db) = loudness_gain(voice.loudness_db, state.loudness_enabled, dynamic);
                         if let Ok(mut nerd) = state.nerd.lock() {
+                            let sing_level = nerd.sing_level;
                             *nerd = NerdSnapshot {
                                 codec: info.codec.clone(),
                                 sample_rate: info.sample_rate,
@@ -261,6 +264,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                                 kbps: info.kbps,
                                 loudness_gain_db: gain_db,
                                 swap_correlation: None,
+                                sing_level,
                                 ..NerdSnapshot::default()
                             };
                         }
@@ -328,6 +332,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                             state.eq.flush();
                             state.clarity.reset();
                             state.protector.reset();
+                            state.sing.reset();
                             state.pipeline_tail_frames = 0;
                             state.flush_ring.store(true, Ordering::Release);
                             state.buffered_frames.store(0, Ordering::Relaxed);
@@ -559,6 +564,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             state.clarity.set(mode, state.clarity_tuning.clone());
             state.protector.reset();
             state.eq.flush();
+            state.sing.reset();
             state.pipeline_tail_frames = 0;
             let dynamic = mode == SoundMode::Dynamic;
             if let Some(v) = state.current.as_mut() {
@@ -589,6 +595,16 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
         Command::SetLoudnessMeasurement(m) => {
             if let Some(v) = state.current.as_mut() {
                 v.measured_loudness = Some(m);
+            }
+        }
+        Command::SetSingLevel(level) => {
+            state.sing.set_level(level);
+        }
+        Command::SetSingVocalCurve(curve) => {
+            if curve.is_empty() {
+                state.sing.clear_vocal_curve();
+            } else {
+                state.sing.set_vocal_curve(&curve);
             }
         }
         Command::SetLoudnessMode(mode) => {
@@ -649,6 +665,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 state.eq.retarget(rate, 2);
                 state.clarity.retarget(rate);
                 state.protector = Protector::new(rate);
+                state.sing.retarget(rate);
                 let spatial = state.spatial_enabled;
                 let yaw = state.head_yaw;
                 if let Some(v) = &mut state.current {
@@ -678,6 +695,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                         state.eq.flush();
                         state.clarity.reset();
                         state.protector.reset();
+                        state.sing.reset();
                         state.pipeline_tail_frames = 0;
                         log::info!("output changed; resuming at {resume_s:.3}s");
                     }

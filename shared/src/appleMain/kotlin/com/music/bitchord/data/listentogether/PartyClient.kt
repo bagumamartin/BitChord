@@ -1,5 +1,6 @@
 package com.music.bitchord.data.listentogether
 
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
@@ -54,7 +55,18 @@ class PartyClient(
     private val client: HttpClient,
     /** Monotonic milliseconds. On Apple, `ProcessInfo.processInfo.systemUptime * 1000`. */
     private val localNowMs: () -> Long,
+    /**
+     * Per-URL client provider, honouring the proxy route table. When null the
+     * injected [client] is used for every request — the shape tests rely on.
+     * Production passes [ProxyHttpClients]::clientFor so a configured proxy is
+     * actually routed through rather than bypassed.
+     */
+    private val clientProvider: (suspend (String) -> HttpClient)? = null,
 ) {
+
+    /** The client [url] must be fetched with. */
+    private suspend fun clientFor(url: String): HttpClient =
+        clientProvider?.invoke(url) ?: client
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -101,6 +113,8 @@ class PartyClient(
         deviceId: String,
         displayName: String,
         avatarUrl: String? = null,
+        /** The credential for an existing membership this device is reclaiming. */
+        rejoinToken: String? = null,
     ): PartyMembership = post(
         base = base,
         path = "/api/parties/$code/join",
@@ -111,6 +125,7 @@ class PartyClient(
             avatarUrl?.let { put("avatarUrl", it) }
         },
         serializer = PartyMembership.serializer(),
+        rejoinToken = rejoinToken,
     )
 
     /**
@@ -143,8 +158,9 @@ class PartyClient(
      * @throws PartyException
      */
     suspend fun leave(base: String, code: String, token: String) {
+        val fullUrl = url(base, "/api/parties/$code/leave")
         val response = request {
-            client.post(url(base, "/api/parties/$code/leave")) { bearerAuth(token) }
+            clientFor(fullUrl).post(fullUrl) { bearerAuth(token) }
         }
         if (!response.status.isSuccess()) {
             val text = response.bodyAsText()
@@ -165,7 +181,8 @@ class PartyClient(
         if (normalized.isEmpty()) return ProbeResult(isOnline = false)
         val started = localNowMs()
         return try {
-            val response = withTimeout(timeoutMs) { client.get("$normalized/healthz") }
+            val healthUrl = "$normalized/healthz"
+            val response = withTimeout(timeoutMs) { clientFor(healthUrl).get(healthUrl) }
             val online = response.status.isSuccess() && response.bodyAsText().contains("\"ok\":true")
             val elapsed = (localNowMs() - started).coerceAtLeast(0)
             ProbeResult(isOnline = online, latencyMs = if (online) elapsed else 0)
@@ -181,10 +198,15 @@ class PartyClient(
         path: String,
         body: JsonObject,
         serializer: kotlinx.serialization.KSerializer<T>,
+        rejoinToken: String? = null,
     ): T {
+        val fullUrl = url(base, path)
         val response = request {
-            client.post(url(base, path)) {
+            clientFor(fullUrl).post(fullUrl) {
                 contentType(ContentType.Application.Json)
+                // A rejoin credential is a bearer token, never a body field or URL
+                // parameter. The 1.11.1 server refuses a same-device join without it.
+                if (!rejoinToken.isNullOrBlank()) bearerAuth(rejoinToken)
                 setBody(body.toString())
             }
         }
@@ -199,7 +221,8 @@ class PartyClient(
         path: String,
         serializer: kotlinx.serialization.KSerializer<T>,
     ): T {
-        val response = request { client.get(url(base, path)) }
+        val fullUrl = url(base, path)
+        val response = request { clientFor(fullUrl).get(fullUrl) }
         if (!response.status.isSuccess()) {
             throw PartyException(response.status.value, errorCodeOf(response.bodyAsText()), errorMessageOf(response.bodyAsText()))
         }
@@ -289,6 +312,9 @@ class PartyException(
 
     private companion object {
         /** Codes that are the server working, not the server unwell. */
-        val REFUSALS = setOf("host_only", "party_full", "not_found", "invalid", "forbidden", "rate_limited")
+        val REFUSALS = setOf(
+            "host_only", "party_full", "not_found", "invalid", "forbidden", "rate_limited",
+            "rejoin_denied", "bad_token", "no_such_party", "validation_error",
+        )
     }
 }

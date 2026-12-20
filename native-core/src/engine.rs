@@ -94,6 +94,11 @@ pub struct PlayerEngine {
     pub(super) automix_tier: Arc<Mutex<AutomixTier>>,
     /// Requested effect phrase length (0 = adaptive); read when a plan is computed.
     pub(super) automix_phrase_bars: Arc<Mutex<u32>>,
+    /// Whether the planner may choose a LoopMix transition (upstream
+    /// `playback.smart.LoopMix`). Read when a plan is computed, like the tier
+    /// and phrase bars; on by default so existing sessions keep their
+    /// behaviour until the host says otherwise.
+    pub(super) automix_loopmix_enabled: Arc<Mutex<bool>>,
     /// Adaptive cap on inference threads, set by the host's resource governor.
     /// `None` means no cap — the tier's own thread count applies. When set,
     /// the effective thread count is `min(cap, tier.inference_threads())`, so
@@ -149,6 +154,7 @@ impl PlayerEngine {
             loudness_enabled: Arc::new(AtomicBool::new(false)),
             automix_tier: Arc::new(Mutex::new(AutomixTier::Balanced)),
             automix_phrase_bars: Arc::new(Mutex::new(0)),
+            automix_loopmix_enabled: Arc::new(Mutex::new(true)),
             automix_thread_cap: Arc::new(Mutex::new(None)),
             control: Mutex::new(None),
         })
@@ -853,6 +859,35 @@ impl PlayerEngine {
         self.send(Command::SetSkipSilence(enabled))
     }
 
+    /// Sing vocal reduction level, 0.0 (off) … 1.0 (full). The change is
+    /// smoothed over ~30 ms inside the processor so a slider drag never
+    /// steps. No reload: the render reads the level per chunk. Bypassed
+    /// entirely in bit-perfect mode.
+    pub fn set_sing_level(&self, level: f32) -> Result<(), EngineError> {
+        self.send(Command::SetSingLevel(if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }))
+    }
+
+    /// Push a vocal-probability curve computed offline (e.g. by the
+    /// open-unmix model on a background thread), one entry per
+    /// `sing::CURVE_HOP_FRAMES` (1024) frames at the device rate. Empty
+    /// clears the curve and returns to uniform reduction. Call from any
+    /// thread; the mixer copies the curve on the command thread.
+    pub fn set_sing_vocal_curve(&self, curve: Vec<f32>) -> Result<(), EngineError> {
+        self.send(Command::SetSingVocalCurve(curve))
+    }
+
+    /// The current Sing reduction level, for the UI readout.
+    pub fn sing_level(&self) -> f32 {
+        self.nerd
+            .lock()
+            .map(|snap| snap.sing_level)
+            .unwrap_or(0.0)
+    }
+
     /// Sets the equaliser tuning (upstream `EqualizerProcessor.setTuning`).
     ///
     /// `gains_db` and `qs` are the ten-slot [`crate::eq::EqLayout`] values —
@@ -985,6 +1020,12 @@ impl PlayerEngine {
             if matches!(bars, 8 | 16) { bars } else { 0 };
     }
 
+    /// Whether the planner may choose a LoopMix transition. Read when a plan
+    /// is computed; disabling it leaves every other technique untouched.
+    pub fn set_automix_loopmix_enabled(&self, enabled: bool) {
+        *self.automix_loopmix_enabled.lock().unwrap() = enabled;
+    }
+
     /// Opening a replacement is not acceptance: the mixer decides after rendering the fade.
     /// None means this target has not completed a swap; a rejection keeps the original voice.
     pub fn source_swap_outcome(&self, source: String) -> Option<bool> {
@@ -1017,6 +1058,7 @@ impl PlayerEngine {
             decoded_layout: snap.decoded_layout,
             queued_target_ms: snap.queued_target_ms,
             loudness_origin: snap.loudness_origin,
+            sing_level: snap.sing_level,
         }
     }
 
@@ -1126,6 +1168,7 @@ impl PlayerEngine {
     ) -> TransitionPlanRec {
         let tier = *self.automix_tier.lock().unwrap();
         let phrase_bars = *self.automix_phrase_bars.lock().unwrap();
+        let loopmix_enabled = *self.automix_loopmix_enabled.lock().unwrap();
         let thread_cap = *self.automix_thread_cap.lock().unwrap();
         let outgoing_headers = outgoing_headers.unwrap_or_default();
         let incoming_headers = incoming_headers.unwrap_or_default();
@@ -1143,6 +1186,7 @@ impl PlayerEngine {
             tier,
             allow_effects,
             phrase_bars,
+            loopmix_enabled,
             thread_cap,
         )
     }
@@ -1199,6 +1243,16 @@ mod tests {
         assert_eq!(*engine.automix_phrase_bars.lock().unwrap(), 16);
         engine.set_automix_phrase_bars(12);
         assert_eq!(*engine.automix_phrase_bars.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn loopmix_setting_defaults_on_and_tracks_the_host_switch() {
+        let engine = PlayerEngine::new();
+        assert!(*engine.automix_loopmix_enabled.lock().unwrap());
+        engine.set_automix_loopmix_enabled(false);
+        assert!(!*engine.automix_loopmix_enabled.lock().unwrap());
+        engine.set_automix_loopmix_enabled(true);
+        assert!(*engine.automix_loopmix_enabled.lock().unwrap());
     }
 }
 

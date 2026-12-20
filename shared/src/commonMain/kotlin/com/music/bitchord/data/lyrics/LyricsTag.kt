@@ -1,13 +1,15 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Lyrics to write into a track about to be saved, as LRC text.
+ * Lyrics to write into a track about to be saved.
  *
- * Swift should call [LyricsTagBridge.embedSidecar] after a download finishes
- * (native-core `writeTrackTags` has no lyrics field yet).
+ * [Embeddable.plain] is the portable text/LRC form and [Embeddable.enhanced]
+ * retains word timings for BitChord's own tag and sidecar. The download host
+ * writes both forms; a failed lookup never invalidates the audio download.
  */
 internal object LyricsTag {
 
@@ -31,7 +33,7 @@ internal object LyricsTag {
         // never saves lyrics" — and a length-dependent provider matching worse
         // is a better trade than a downloaded track with no lyrics at all.
 
-        val found = runCatching {
+        val found = try {
             withTimeoutOrNull(LOOKUP_MS) {
                 LyricsRepository.lyrics(
                     videoId = videoId,
@@ -44,11 +46,15 @@ internal object LyricsTag {
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
                 )
             }
-        }.getOrNull() ?: return null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return null
 
         if (found.lines.none { it.text.isNotBlank() }) return null
 
-        val lrc = found.lines.toLrc()
+        val lrc = found.lines.toPortableLrc()
         if (lrc.length > MAX_LRC_CHARS) return null
         if (lrc.isBlank()) return null
         val enhanced = found.lines.toEnhancedLrc().takeIf {
@@ -57,6 +63,17 @@ internal object LyricsTag {
         return Embeddable(plain = lrc, enhanced = enhanced)
     }
 
+    /** Keep unsynced text free of invented zero timestamps; synced text stays LRC. */
+    internal fun List<LyricLineDto>.toPortableLrc(): String {
+        if (isEmpty()) return ""
+        if (none { it.timeMs > 0L }) {
+            return joinToString("\n") { line ->
+                line.background?.let { (line.text + " " + it.text).trim() } ?: line.text
+            }
+        }
+        return toLrc()
+    }
+
     private const val MAX_LRC_CHARS = 64_000
-    private const val LOOKUP_MS = 15_000L
+    private const val LOOKUP_MS = 30_000L
 }

@@ -5,6 +5,7 @@ use super::types::{EngineEvents, TrackInfo, TrackSource, TransitionPlan};
 use super::voice::Voice;
 use super::{fx, loudness_gain, ARM_LEAD_MS, SWAP_CROSSFADE_MS};
 use crate::eq::EqualizerProcessor;
+use crate::sing::SingProcessor;
 use crate::sound::{Clarity, ClarityTuning, LoudnessMode, Protector, SoundMode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -96,6 +97,10 @@ pub(super) struct MixerState {
     pub(super) clarity_tuning: ClarityTuning,
     pub(super) clarity: Clarity,
     pub(super) protector: Protector,
+    /// Sing vocal reduction, applied to the mixed stream after the decks are
+    /// summed and before EQ / clarity / protector. Bypassed entirely in
+    /// bit-perfect mode.
+    pub(super) sing: SingProcessor,
     pub(super) pipeline_tail_frames: usize,
     pub(super) output_generation: u64,
     pub(super) queue_target_ms: u64,
@@ -214,11 +219,13 @@ pub struct NerdSnapshot {
     pub decoded_layout: String,
     pub queued_target_ms: u64,
     pub loudness_origin: String,
+    /// Current Sing vocal-reduction level, 0.0 (off) … 1.0 (full).
+    pub sing_level: f32,
 }
 
 impl MixerState {
     pub(super) fn diagnostic_settings(&self) -> serde_json::Value {
-        serde_json::json!({"sound_mode":format!("{:?}",self.sound_mode),"clarity_preset":format!("{:?}",self.clarity_tuning.preset),"clarity_wet":self.clarity_tuning.wet,"clarity_trims_db":self.clarity_tuning.trims_db,"manual_eq":self.eq.diagnostic_settings(),"loudness_mode":format!("{:?}",self.loudness_mode),"playback_speed":self.playback_speed,"pitch_semitones":self.pitch_semitones,"application_volume":self.volume,"bit_perfect":self.bit_perfect,"spatial_enabled":self.spatial_enabled,"head_yaw":self.head_yaw,"skip_silence":self.skip_silence,"crossfade_seconds":self.crossfade_window_s,"underruns":self.underrun_counter.as_ref().map(|c|c.load(Ordering::Relaxed))})
+        serde_json::json!({"sound_mode":format!("{:?}",self.sound_mode),"clarity_preset":format!("{:?}",self.clarity_tuning.preset),"clarity_wet":self.clarity_tuning.wet,"clarity_trims_db":self.clarity_tuning.trims_db,"manual_eq":self.eq.diagnostic_settings(),"loudness_mode":format!("{:?}",self.loudness_mode),"playback_speed":self.playback_speed,"pitch_semitones":self.pitch_semitones,"sing_level":self.sing.level(),"application_volume":self.volume,"bit_perfect":self.bit_perfect,"spatial_enabled":self.spatial_enabled,"head_yaw":self.head_yaw,"skip_silence":self.skip_silence,"crossfade_seconds":self.crossfade_window_s,"underruns":self.underrun_counter.as_ref().map(|c|c.load(Ordering::Relaxed))})
     }
     pub(super) fn set_state(&mut self, state: crate::PlaybackState) {
         if self.state != state {
@@ -237,6 +244,7 @@ impl MixerState {
             let transition_match = nerd.transition_match_db;
             let swap_target = nerd.swap_target.clone();
             let swap_accepted = nerd.swap_accepted;
+            let sing_level = nerd.sing_level;
             *nerd = NerdSnapshot {
                 codec: info.codec.clone(),
                 sample_rate: info.sample_rate,
@@ -248,6 +256,7 @@ impl MixerState {
                 transition_match_db: transition_match,
                 swap_target,
                 swap_accepted,
+                sing_level,
                 ..NerdSnapshot::default()
             };
         }
@@ -265,6 +274,7 @@ impl MixerState {
         self.eq.flush();
         self.clarity.reset();
         self.protector.reset();
+        self.sing.reset();
         self.pipeline_tail_frames = 0;
         self.transition = None;
         self.incoming = None;
@@ -308,6 +318,7 @@ impl MixerState {
                 let (_, gain_db) = loudness_gain(voice.loudness_db, self.loudness_enabled, dynamic);
                 if let Ok(mut nerd) = self.nerd.lock() {
                     let correlation = nerd.swap_correlation;
+                    let sing_level = nerd.sing_level;
                     *nerd = NerdSnapshot {
                         codec: info.codec.clone(),
                         sample_rate: info.sample_rate,
@@ -316,6 +327,7 @@ impl MixerState {
                         kbps: info.kbps,
                         loudness_gain_db: gain_db,
                         swap_correlation: correlation,
+                        sing_level,
                         ..NerdSnapshot::default()
                     };
                 }

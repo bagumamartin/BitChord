@@ -130,6 +130,25 @@ class PartySession {
         _state.value = PartyState()
     }
 
+    /**
+     * Mark an unexpected transport drop without abandoning the membership.
+     *
+     * The offset measured before the gap says nothing about the clock after it.
+     * Keep the party and playback visible, but require a fresh pong before any
+     * corrected position is used again.
+     */
+    fun reconnecting() {
+        if (!current.inParty) return
+        clock.reset()
+        _state.update {
+            it.copy(
+                connection = PartyConnection.CONNECTING,
+                clockSynced = false,
+                roundTripMs = 0,
+            )
+        }
+    }
+
     companion object {
         /**
          * How many actions the log keeps.
@@ -139,6 +158,8 @@ class PartySession {
          * rides along in every state frame's worth of memory.
          */
         const val ACTIVITY_LIMIT = 100
+
+        private val TERMINAL_FAILURES = setOf("bad_token", "no_such_party")
     }
 
     /**
@@ -189,6 +210,12 @@ class PartySession {
                     maxMembers = frame.maxMembers,
                     hostOnlyControl = frame.hostOnlyControl,
                     lastServerMs = frame.serverMs,
+                    // Host promotion arrives only in this frame. Refresh our own
+                    // record too, or the UI keeps saying we are not host and locks
+                    // the controls of the party we now own.
+                    you = it.you?.let { mine ->
+                        frame.members.firstOrNull { member -> member.memberId == mine.memberId }
+                    } ?: it.you,
                 )
             }
             refetchQueued = false
@@ -217,8 +244,17 @@ class PartySession {
         }
 
         is PartyFrame.Failure -> {
-            _state.update { it.copy(error = PartyError(frame.error, frame.message)) }
-            Applied.Nothing
+            val terminal = frame.error in TERMINAL_FAILURES
+            _state.update {
+                it.copy(
+                    inParty = if (terminal) false else it.inParty,
+                    connection = if (terminal) PartyConnection.OFFLINE else it.connection,
+                    error = PartyError(frame.error, frame.message),
+                )
+            }
+            // Retrying a credential or party the server says no longer exists can
+            // never heal the session. Ordinary control refusals remain non-terminal.
+            if (terminal) Applied.Left else Applied.Nothing
         }
 
         is PartyFrame.Bye -> {

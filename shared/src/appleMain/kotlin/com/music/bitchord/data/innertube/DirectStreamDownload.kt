@@ -2,6 +2,7 @@ package com.music.bitchord.data.innertube
 
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.http.HttpStatusException
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
@@ -34,7 +35,7 @@ internal object DirectStreamDownload {
                 while (true) {
                     StreamDownloadBridge.awaitConnectivity()
                     try {
-                        Http.client.prepareGet(url) {
+                        ProxyHttpClients.clientFor(url).prepareGet(url) {
                             headers.forEach { (key, value) -> header(key, value) }
                             if (offset > 0) {
                                 check(validator != null) { "Source cannot safely resume without a validator" }

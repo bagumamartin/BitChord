@@ -57,8 +57,10 @@ data class StreamFormat(
                 "e-ac-3", "ec-3" -> "eac3"
                 "ec3-joc" -> "eac3-joc"
                 "ac-3" -> "ac3"
+                "ac-4" -> "ac4"
                 "dts-hd", "vnd.dts", "vnd.dts.hd" -> "dts"
                 "vnd.dolby.dd-ec3" -> "eac3"
+                "vnd.dolby.dd-ac4" -> "ac4"
                 "true-hd", "mlp" -> "truehd"
                 "x-ms-wma", "ms-wma" -> "wma"
                 "wave", "x-wav" -> "wav"
@@ -130,7 +132,7 @@ data class StreamFormat(
         val LOSSLESS_CODECS = setOf("flac", "alac", "wav", "aiff", "ape", "wv", "dsd")
         val DOLBY_ATMOS_CODECS = setOf("eac3-joc", "dolby-atmos")
         val UNSUPPORTED_NATIVE_CODECS = setOf(
-            "ape", "wv", "dsd", "eac3", "eac3-joc", "dolby-atmos", "ac3",
+            "ape", "wv", "dsd", "eac3", "eac3-joc", "dolby-atmos", "ac3", "ac4",
             "dts", "mpc", "wma", "truehd",
         )
     }
@@ -276,6 +278,13 @@ interface MusicSource {
         limit: Int = 25,
         waitForAll: Boolean = false,
         request: StreamRequest? = null,
+        /**
+         * The recording being looked for, when the search is made on behalf of
+         * one. Sources whose protocol can take the track's own metadata apart
+         * from the folded query — an addon's `title`/`artist` parameters — read
+         * it here; a source that cannot uses the query alone, as before.
+         */
+        target: TrackMatcher.Target? = null,
     ): List<Song>
 
     /**

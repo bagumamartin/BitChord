@@ -3,6 +3,7 @@ package com.music.bitchord.data.innertube
 import com.metrolist.innertubex.extraction.*
 import com.metrolist.innertubex.extraction.strategy.PoTokenProviderKind
 import com.music.bitchord.data.http.Http
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -54,7 +55,8 @@ object PlaybackTokenBridge {
         scope.launch {
             try {
                 val response = withTimeout(8_000) {
-                    Http.client.post("https://www.youtube.com/api/jnn/v1/" + if (botguardResponse == null) "Create" else "GenerateIT") {
+                    val challengeUrl = "https://www.youtube.com/api/jnn/v1/" + if (botguardResponse == null) "Create" else "GenerateIT"
+                    ProxyHttpClients.clientFor(challengeUrl).post(challengeUrl) {
                         contentType(ContentType("application", "json+protobuf"))
                         header("Accept", "application/json")
                         // Upstream uses a cookie-free challenge client; bypass the provider jar.

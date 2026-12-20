@@ -15,7 +15,12 @@ import com.music.bitchord.data.library.LocalViewType
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.lyrics.normalizePaxSenixApiKey
 import com.music.bitchord.data.lyrics.normalizeSpicyLyricsApiKey
+import com.music.bitchord.data.proxy.ProxyConfig
+import com.music.bitchord.data.proxy.ProxyHttpClients
+import com.music.bitchord.data.proxy.ProxyProtocol
+import com.music.bitchord.data.proxy.ProxyRouter
 import com.music.bitchord.data.remote.WebDavConfig
+import com.music.bitchord.data.scrobbling.ScrobbleRetry
 
 /** Sources excluded from fresh-install defaults and automatic upgrade adoption. */
 internal val OPT_IN_ONLY_LYRICS_SOURCES: Set<LyricsSource> =
@@ -126,6 +131,23 @@ data class PartyAccount(
 object AppSettings {
 
     private val settings = PlatformSettings
+
+    /**
+     * Wires the stored global proxy into [ProxyRouter] on first access.
+     *
+     * The routing table starts empty — every host reads as direct — until
+     * something publishes the saved endpoint. This lazy initializer is that
+     * something: the first read of any AppSettings property pushes the stored
+     * global proxy into the table, so a cold launch routes correctly before
+     * any network call is planned.
+     */
+    private val proxyRouterWired: Unit by lazy {
+        ProxyRouter.setGlobal(proxyConfig)
+        Unit
+    }
+
+    /** Forces the lazy wiring above; called at app startup. */
+    fun wireProxyRouter() { proxyRouterWired }
 
     private const val KEY_LISTEN_SERVER = "listen_together_server"
     private const val KEY_LISTEN_NICKNAME = "listen_together_nickname"
@@ -524,6 +546,10 @@ object AppSettings {
     fun setLastFmSession(value: String) {
         _lastFmSession.value = value.trim()
         settings.putSecret("lastfm_session", _lastFmSession.value.ifEmpty { null })
+        // Disconnecting is a sign-out: the listens waiting to be delivered
+        // belong to the account that just left and must not be sent under the
+        // next one, nor left on disk for it to find.
+        if (_lastFmSession.value.isBlank()) ScrobbleRetry.clearLastFm()
     }
 
     private val _lastFmUsername = MutableStateFlow(settings.getString("lastfm_username", ""))
@@ -559,6 +585,9 @@ object AppSettings {
     fun setListenBrainzToken(value: String) {
         _listenBrainzToken.value = value.trim()
         settings.putSecret("listenbrainz_token", _listenBrainzToken.value.ifEmpty { null })
+        // Same rule as the Last.fm session and the Resonance key: a cleared
+        // token orphans every queued ListenBrainz listen.
+        if (_listenBrainzToken.value.isBlank()) ScrobbleRetry.clearListenBrainz()
     }
 
     private val _listenBrainzEnabled = MutableStateFlow(settings.getBoolean("listenbrainz_enabled", false))
@@ -567,6 +596,85 @@ object AppSettings {
         _listenBrainzEnabled.value = value
         settings.putBoolean("listenbrainz_enabled", value)
     }
+
+    // ---- Scrobbling (Resonance) --------------------------------------------
+    //
+    // Self-hosted Resonance scrobbling, ported from upstream. There is
+    // deliberately no default server or API key: a scrobble is the listener's
+    // history leaving the device, so the destination is theirs to type in —
+    // server, username and API key all start empty, and nothing scrobbles
+    // until all three are filled in. The server and username ride along in
+    // plain prefs like any other setting; the API key is a credential and
+    // lives in the secret tier like the Last.fm and ListenBrainz tokens.
+    //
+    // The primary-artist choice is deliberately NOT per-service here: this
+    // port mirrors upstream's per-service flags as the one
+    // `scrobble_primary_artist` setting below, applied by the caller before
+    // the payload reaches any service.
+
+    private val _resonanceEnabled = MutableStateFlow(settings.getBoolean("resonance_enabled", false))
+    val resonanceEnabled: StateFlow<Boolean> = _resonanceEnabled.asStateFlow()
+    fun setResonanceEnabled(value: Boolean) {
+        _resonanceEnabled.value = value
+        settings.putBoolean("resonance_enabled", value)
+    }
+
+    private val _resonanceServer = MutableStateFlow(settings.getString("resonance_server", ""))
+    val resonanceServer: StateFlow<String> = _resonanceServer.asStateFlow()
+    fun setResonanceServer(value: String) {
+        val normalized = value.trim().trimEnd('/')
+        _resonanceServer.value = normalized
+        settings.putString("resonance_server", normalized)
+    }
+
+    private val _resonanceUsername = MutableStateFlow(settings.getString("resonance_username", ""))
+    val resonanceUsername: StateFlow<String> = _resonanceUsername.asStateFlow()
+    fun setResonanceUsername(value: String) {
+        val trimmed = value.trim()
+        _resonanceUsername.value = trimmed
+        settings.putString("resonance_username", trimmed)
+    }
+
+    private val _resonanceApiKey = MutableStateFlow(settings.getSecret("resonance_api_key").orEmpty())
+    val resonanceApiKey: StateFlow<String> = _resonanceApiKey.asStateFlow()
+    fun setResonanceApiKey(value: String) {
+        _resonanceApiKey.value = value.trim()
+        settings.putSecret("resonance_api_key", _resonanceApiKey.value.ifEmpty { null })
+        // Forgetting the key orphans every queued Resonance listen: they can
+        // never be delivered now, and must not sit on disk waiting.
+        if (_resonanceApiKey.value.isBlank()) ScrobbleRetry.clearResonance()
+    }
+
+    /**
+     * How much of a track must play before it counts as a Resonance listen.
+     *
+     * Unlike the natural-end scrobble, this also fires when the listener skips
+     * the outro: once 45% (the default) has actually sounded, the play counts
+     * even if the track never reaches its end. The playback layer owns the
+     * timer; this tier holds the choice.
+     */
+    private val _resonanceThresholdPercent = MutableStateFlow(
+        settings.getInt("resonance_threshold_percent", DEFAULT_RESONANCE_THRESHOLD_PERCENT)
+            .coerceIn(MIN_RESONANCE_THRESHOLD_PERCENT, MAX_RESONANCE_THRESHOLD_PERCENT),
+    )
+    val resonanceThresholdPercent: StateFlow<Int> = _resonanceThresholdPercent.asStateFlow()
+    fun setResonanceThresholdPercent(value: Int) {
+        val clamped = value.coerceIn(MIN_RESONANCE_THRESHOLD_PERCENT, MAX_RESONANCE_THRESHOLD_PERCENT)
+        _resonanceThresholdPercent.value = clamped
+        settings.putInt("resonance_threshold_percent", clamped)
+    }
+
+    /** Forgets the Resonance destination entirely: server, user and key. */
+    fun clearResonance() {
+        setResonanceEnabled(false)
+        setResonanceServer("")
+        setResonanceUsername("")
+        setResonanceApiKey("")
+    }
+
+    const val DEFAULT_RESONANCE_THRESHOLD_PERCENT = 45
+    const val MIN_RESONANCE_THRESHOLD_PERCENT = 10
+    const val MAX_RESONANCE_THRESHOLD_PERCENT = 100
 
     // ---- Discord -----------------------------------------------------------
     /**
@@ -1126,6 +1234,78 @@ object AppSettings {
         setWebDavPassword("")
     }
 
+    // ---- Global proxy -----------------------------------------------------
+
+    private const val KEY_PROXY_ENABLED = "proxy_enabled"
+    private const val KEY_PROXY_PROTOCOL = "proxy_protocol"
+    private const val KEY_PROXY_HOST = "proxy_host"
+    private const val KEY_PROXY_PORT = "proxy_port"
+    private const val KEY_PROXY_USERNAME = "proxy_username"
+    private const val KEY_PROXY_PASSWORD = "proxy_password"
+
+    private val _proxyEnabled = MutableStateFlow(settings.getBoolean(KEY_PROXY_ENABLED, false))
+    val proxyEnabled: StateFlow<Boolean> = _proxyEnabled.asStateFlow()
+
+    private val _proxyProtocol = MutableStateFlow(
+        runCatching { ProxyProtocol.valueOf(settings.getString(KEY_PROXY_PROTOCOL, "HTTP")) }
+            .getOrDefault(ProxyProtocol.HTTP),
+    )
+    val proxyProtocol: StateFlow<ProxyProtocol> = _proxyProtocol.asStateFlow()
+
+    private val _proxyHost = MutableStateFlow(settings.getString(KEY_PROXY_HOST, ""))
+    val proxyHost: StateFlow<String> = _proxyHost.asStateFlow()
+
+    private val _proxyPort = MutableStateFlow(settings.getInt(KEY_PROXY_PORT, 0))
+    val proxyPort: StateFlow<Int> = _proxyPort.asStateFlow()
+
+    private val _proxyUsername = MutableStateFlow(settings.getString(KEY_PROXY_USERNAME, ""))
+    val proxyUsername: StateFlow<String> = _proxyUsername.asStateFlow()
+
+    private val _proxyPassword = MutableStateFlow(settings.getSecret(KEY_PROXY_PASSWORD).orEmpty())
+    val proxyPassword: StateFlow<String> = _proxyPassword.asStateFlow()
+
+    /** The app-wide proxy endpoint as it stands, for display and for [ProxyRouter]. */
+    val proxyConfig: ProxyConfig
+        get() = ProxyConfig(
+            enabled = _proxyEnabled.value,
+            protocol = _proxyProtocol.value,
+            host = _proxyHost.value,
+            port = _proxyPort.value,
+            username = _proxyUsername.value,
+            password = _proxyPassword.value,
+        )
+
+    /**
+     * Saves the app-wide proxy and applies it to the routing table.
+     *
+     * One setter rather than six: a form is saved as a whole, and applying the
+     * fields one at a time would briefly route through a half-written endpoint.
+     * The proxied client sessions are dropped after the router has the new
+     * value, so a keep-alive socket cannot carry a request around it.
+     */
+    fun setProxyConfig(config: ProxyConfig) {
+        val normalized = config.normalized()
+        val previous = proxyConfig
+        _proxyEnabled.value = normalized.enabled
+        _proxyProtocol.value = normalized.protocol
+        _proxyHost.value = normalized.host
+        _proxyPort.value = normalized.port
+        _proxyUsername.value = normalized.username
+        _proxyPassword.value = normalized.password
+        settings.putBoolean(KEY_PROXY_ENABLED, normalized.enabled)
+        settings.putString(KEY_PROXY_PROTOCOL, normalized.protocol.name)
+        settings.putString(KEY_PROXY_HOST, normalized.host)
+        settings.putInt(KEY_PROXY_PORT, normalized.port)
+        settings.putString(KEY_PROXY_USERNAME, normalized.username)
+        settings.putSecret(KEY_PROXY_PASSWORD, normalized.password.ifEmpty { null })
+        if (ProxyRouter.setGlobal(normalized)) {
+            ProxyHttpClients.invalidateProxiedClients()
+        }
+    }
+
+    /** Clears the app-wide proxy. Per-source overrides are left alone. */
+    fun clearProxy() = setProxyConfig(ProxyConfig())
+
     /**
      * Keys that must never leave the device in a backup.
      *
@@ -1143,8 +1323,8 @@ object AppSettings {
      */
     private val SECRET_KEYS = setOf(
         "discord_token", "lastfm_session", "lastfm_secret", "lastfm_api_key",
-        "listenbrainz_token", "spotify_spdc_token", "paxsenix_api_key", "spicylyrics_api_key",
-        KEY_WEBDAV_PASSWORD,
+        "listenbrainz_token", "resonance_api_key", "spotify_spdc_token", "paxsenix_api_key", "spicylyrics_api_key",
+        KEY_WEBDAV_PASSWORD, KEY_PROXY_PASSWORD,
     )
 
     fun exportPrefsJson(): String {
@@ -1174,6 +1354,8 @@ object AppSettings {
             // configuration to a new machine should not mean re-typing where the
             // library is, and should certainly not mean handing over a credential.
             KEY_WEBDAV_URL, KEY_WEBDAV_USERNAME,
+            // The global proxy endpoint, without its password — same rule as WebDAV.
+            KEY_PROXY_ENABLED, KEY_PROXY_PROTOCOL, KEY_PROXY_HOST, KEY_PROXY_PORT, KEY_PROXY_USERNAME,
         )
         val parts = keys.map { key ->
             val value = when (key) {

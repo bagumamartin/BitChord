@@ -1,14 +1,16 @@
-//! Metadata reads via lofty (spec §4) — used by LocalMusicView's scanner and
-//! the Now Playing artwork fallback. Tag *writing* for downloads lands at
-//! milestone 9 behind the same crate.
+//! Metadata reads and download tag writing via lofty (spec §4) — used by
+//! LocalMusicView's scanner, the Now Playing artwork fallback, and downloads.
 
 use std::borrow::Cow;
 
 use lofty::config::WriteOptions;
+use lofty::id3::v2::Id3v2Tag;
+use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
+use lofty::ogg::tag::VorbisComments;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::*;
 use lofty::probe::Probe;
-use lofty::tag::Tag;
+use lofty::tag::{Tag, TagType};
 
 use crate::TrackMetadata;
 
@@ -21,11 +23,32 @@ pub fn read_track_metadata_summary(path: &str) -> Option<TrackMetadata> {
 }
 
 fn read_track_metadata_impl(path: &str, include_artwork: bool) -> Option<TrackMetadata> {
+    if std::path::Path::new(path).extension().and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dsf") || ext.eq_ignore_ascii_case("dff"))
+    {
+        let info = crate::decode::dsd::probe(path)?;
+        let tag = info.metadata_range.and_then(|(offset, len)| {
+            use std::io::{Cursor, Read, Seek, SeekFrom};
+            if !(10..=16 * 1024 * 1024).contains(&len) { return None; }
+            let mut file = std::fs::File::open(path).ok()?;
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            let mut data = vec![0; len as usize];
+            file.read_exact(&mut data).ok()?;
+            if !data.starts_with(b"ID3") { return None; }
+            // Read only the ID3 envelope. Duration comes from the DSD stream.
+            let tags = Probe::with_file_type(Cursor::new(data), lofty::file::FileType::Mpeg)
+                .options(lofty::config::ParseOptions::new().read_properties(false).read_cover_art(include_artwork))
+                .read().ok()?;
+            tags.first_tag().cloned()
+        });
+        return Some(track_metadata(tag.as_ref(), info.duration_seconds, include_artwork));
+    }
     let tagged = Probe::open(path).ok()?.read().ok()?;
-    let properties = tagged.properties();
-    let duration = properties.duration().as_secs_f64();
-
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    Some(track_metadata(tag, tagged.properties().duration().as_secs_f64(), include_artwork))
+}
+
+fn track_metadata(tag: Option<&Tag>, duration: f64, include_artwork: bool) -> TrackMetadata {
     let text = |f: fn(&Tag) -> Option<Cow<'_, str>>| -> String {
         tag.and_then(f).map(|s| s.into_owned()).unwrap_or_default()
     };
@@ -43,14 +66,14 @@ fn read_track_metadata_impl(path: &str, include_artwork: bool) -> Option<TrackMe
     // is the same as none.
     let track_number = parse_track_number(tag.and_then(|t| t.get_string(ItemKey::TrackNumber)));
 
-    Some(TrackMetadata {
+    TrackMetadata {
         title: text(Tag::title),
         artist: text(Tag::artist),
         album: text(Tag::album),
         duration_seconds: duration,
         artwork,
         track_number,
-    })
+    }
 }
 
 fn parse_track_number(value: Option<&str>) -> u32 {
@@ -60,6 +83,9 @@ fn parse_track_number(value: Option<&str>) -> u32 {
         .unwrap_or(0)
 }
 
+pub const WORD_LYRICS_FIELD: &str = "BITCHORD_LYRICS";
+const WORD_LYRICS_MEAN: &str = "com.music.bitchord";
+
 /// Write ID3/Vorbis/MP4 tags onto a downloaded file (spec §4).
 pub fn write_track_tags(
     path: &str,
@@ -67,6 +93,25 @@ pub fn write_track_tags(
     artist: &str,
     album: &str,
     artwork: &[u8],
+) -> bool {
+    write_track_tags_with_lyrics(path, title, artist, album, artwork, None, None)
+}
+
+/// Write the ordinary track fields and both lyric representations in one save.
+///
+/// `plain_lyrics` is the portable text/LRC form. `synced_lyrics` is the
+/// enhanced A2 form with word timings, stored under `BITCHORD_LYRICS` so other
+/// players never have to display its angle-bracket stamps. Empty or absent
+/// values leave any existing lyric field untouched; a missing lyric lookup must
+/// not erase metadata already present in a downloaded file.
+pub fn write_track_tags_with_lyrics(
+    path: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    artwork: &[u8],
+    plain_lyrics: Option<&str>,
+    synced_lyrics: Option<&str>,
 ) -> bool {
     let mut tagged = match Probe::open(path).and_then(|p| p.read()) {
         Ok(t) => t,
@@ -103,10 +148,75 @@ pub fn write_track_tags(
         tag.remove_picture_type(PictureType::CoverFront);
         tag.push_picture(picture);
     }
+    if let Some(lyrics) = non_empty(plain_lyrics) {
+        // ID3v2 has no generic ItemKey::Lyrics mapping; USLT is its portable
+        // lyrics frame and can carry LRC text just like the other containers.
+        let key = if tag.tag_type() == TagType::Id3v2 {
+            ItemKey::UnsyncLyrics
+        } else {
+            ItemKey::Lyrics
+        };
+        if !tag.insert_text(key, lyrics.to_owned()) {
+            log::warn!(
+                "tag write: {:?} has no portable lyrics field",
+                tag.tag_type()
+            );
+        }
+    }
+    if let Some(lyrics) = non_empty(synced_lyrics) {
+        if !write_synced_lyrics(tag, lyrics) {
+            log::warn!(
+                "tag write: {:?} has no BitChord lyrics field",
+                tag.tag_type()
+            );
+        }
+    }
     match tagged.save_to_path(path, WriteOptions::default()) {
         Ok(()) => true,
         Err(e) => {
             log::warn!("tag write: save {path}: {e}");
+            false
+        }
+    }
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
+/// Add the app-specific word-timed field through the concrete tag format.
+/// Converting back to `Tag` retains Lofty's format-specific companion items;
+/// Lofty 0.26 is required for the VorbisComments preservation fix.
+fn write_synced_lyrics(tag: &mut Tag, lyrics: &str) -> bool {
+    let tag_type = tag.tag_type();
+    let owned = std::mem::replace(tag, Tag::new(tag_type));
+    match tag_type {
+        TagType::Mp4Ilst => {
+            let mut ilst = Ilst::from(owned);
+            ilst.replace_atom(Atom::new(
+                AtomIdent::Freeform {
+                    mean: Cow::Borrowed(WORD_LYRICS_MEAN),
+                    name: Cow::Borrowed(WORD_LYRICS_FIELD),
+                },
+                AtomData::UTF8(lyrics.to_owned()),
+            ));
+            *tag = Tag::from(ilst);
+            true
+        }
+        TagType::VorbisComments => {
+            let mut comments = VorbisComments::from(owned);
+            comments.insert(WORD_LYRICS_FIELD.to_owned(), lyrics.to_owned());
+            *tag = Tag::from(comments);
+            true
+        }
+        TagType::Id3v2 => {
+            let mut id3 = Id3v2Tag::from(owned);
+            let _ = id3.insert_user_text(WORD_LYRICS_FIELD.to_owned(), lyrics.to_owned());
+            *tag = Tag::from(id3);
+            true
+        }
+        _ => {
+            *tag = owned;
             false
         }
     }
@@ -121,7 +231,7 @@ pub fn looks_like_audio(path: &std::path::Path) -> bool {
             .map(|e| e.to_ascii_lowercase())
             .as_deref(),
         Some(
-            "mp3"
+            "mp3" | "dsf" | "dff"
                 | "flac"
                 | "m4a"
                 | "mp4"
@@ -247,6 +357,69 @@ mod track_number_tests {
         let meta = read_track_metadata(path.to_str().unwrap()).unwrap();
         assert_eq!(meta.track_number, 0);
         std::fs::remove_file(&path).ok();
+    }
+}
+
+#[cfg(test)]
+mod lyric_tag_tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/seek-tone.m4a");
+        let path =
+            std::env::temp_dir().join(format!("bitchord-lyrics-{name}-{}.m4a", std::process::id()));
+        std::fs::copy(source, &path).unwrap();
+        path
+    }
+
+    fn word_lyrics(tag: &Tag) -> Option<String> {
+        let ilst = Ilst::from(tag.clone());
+        let ident = AtomIdent::Freeform {
+            mean: Cow::Borrowed(WORD_LYRICS_MEAN),
+            name: Cow::Borrowed(WORD_LYRICS_FIELD),
+        };
+        let result = ilst.get(&ident)?.data().find_map(|data| match data {
+            AtomData::UTF8(value) | AtomData::UTF16(value) => Some(value.clone()),
+            _ => None,
+        });
+        result
+    }
+
+    #[test]
+    fn portable_and_word_timed_lyrics_survive_later_tag_writes() {
+        let path = fixture("roundtrip");
+        let plain = "[00:01.00]First line";
+        let enhanced = "[00:01.00]<00:01.00>First <00:01.50>line<00:02.00>";
+        assert!(write_track_tags_with_lyrics(
+            path.to_str().unwrap(),
+            "Lyric test",
+            "Artist",
+            "Album",
+            &[],
+            Some(plain),
+            Some(enhanced),
+        ));
+
+        let tagged = Probe::open(&path).and_then(|p| p.read()).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.get_string(ItemKey::Lyrics), Some(plain));
+        assert_eq!(word_lyrics(tag).as_deref(), Some(enhanced));
+
+        // The compatibility entry point supplies no lyric values. It must not
+        // erase either field when it updates the ordinary metadata.
+        assert!(write_track_tags(
+            path.to_str().unwrap(),
+            "Updated title",
+            "Artist",
+            "Album",
+            &[],
+        ));
+        let tagged = Probe::open(&path).and_then(|p| p.read()).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.get_string(ItemKey::Lyrics), Some(plain));
+        assert_eq!(word_lyrics(tag).as_deref(), Some(enhanced));
+        std::fs::remove_file(path).ok();
     }
 }
 

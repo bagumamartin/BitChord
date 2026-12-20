@@ -2,16 +2,20 @@
 //! and finish or upgrade it.
 
 use super::curves::{
-    automix_gains, cold_end_gains, effect_intro_db, effect_intro_gains, effect_landing, fade_gains,
-    hold_fraction, ride_effect_intro, ride_filters,
+    automix_gains, cold_end_gains, effect_intro_db, effect_intro_gains, effect_landing,
+    fade_gains, hold_fraction, ride_effect_intro, ride_filters,
 };
 use super::state::{MixerState, Phase, TransitionState};
-use super::types::{TrackInfo, TrackSource, TransitionPlan, TransitionStyle};
+use super::types::{
+    TrackInfo, TrackSource, TransitionPlan, TransitionStyle, LOOPMIX_HANDOVER_SEC,
+    LOOPMIX_HIGH_PASS_FROM_HZ, LOOPMIX_HIGH_PASS_TO_HZ,
+};
 use super::voice::Voice;
 use super::{
     accepts_analyzed_plan, automix_winner_record, fx, prime_voice, ARM_LEAD_MS, ARM_TIMEOUT_MS,
 };
 use crate::sound::SoundMode;
+use crate::transition_filter::TransitionFilter;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -502,6 +506,63 @@ impl MixerState {
                 }
             }
         }
+        // LoopMix: arm the outgoing's instrumental loop bridge and set the
+        // incoming's tempo stretch to match the outgoing BPM. The bridge
+        // captures one pass of the outgoing loop and replays it for the rest
+        // of the mix; the incoming plays from its own loop start, stretched
+        // to the outgoing tempo, gliding home over the ramp.
+        if let Some(t) = &self.transition {
+            if t.plan.is_loopmix() {
+                if let Some(clock) = t.plan.loopmix_clock() {
+                    // Outgoing: capture one loop pass, replay for the remaining bars.
+                    if let Some(current) = &mut self.current {
+                        let loop_len = t.plan.loopmix_out_loop_end - t.plan.loopmix_out_loop_start;
+                        let unit = (loop_len * device_rate as f64).round() as u64;
+                        let total_passes = (t.plan.loopmix_total_bars / t.plan.loopmix_out_bars.max(1)).max(1);
+                        let repeats = total_passes.saturating_sub(1);
+                        // The fade starts at the loop start, so no delay.
+                        current.set_bridge(0, unit, repeats);
+                        log::info!(
+                            "loopmix: outgoing loop {:.2}s-{:.2}s ({} bars), {} passes",
+                            t.plan.loopmix_out_loop_start,
+                            t.plan.loopmix_out_loop_end,
+                            t.plan.loopmix_out_bars,
+                            total_passes,
+                        );
+                    }
+                    // Incoming: stretch to the outgoing tempo. The incoming's
+                    // loop plays at the outgoing BPM, so its rate is
+                    // out_bpm / in_bpm (adjusted by the fold).
+                    if let Some(incoming) = &mut self.incoming {
+                        let out_bpm = 60.0 / ((t.plan.loopmix_out_loop_end - t.plan.loopmix_out_loop_start) / (t.plan.loopmix_out_bars * 4) as f64);
+                        let in_bpm = 60.0 / ((t.plan.loopmix_in_loop_end - t.plan.loopmix_in_loop_start) / (t.plan.loopmix_in_bars * 4) as f64);
+                        let stretch = (out_bpm / (in_bpm / t.plan.loopmix_fold)).clamp(0.5, 2.0);
+                        incoming.base_plan_rate = stretch;
+                        incoming.set_plan_rate(stretch);
+                        // Bass cut on the incoming: high-pass at 250 Hz.
+                        incoming.filter.set_cutoffs(
+                            TransitionFilter::open_hz(),
+                            250.0,
+                        );
+                        log::info!(
+                            "loopmix: incoming stretch={:.4} (out {:.1} BPM -> in {:.1} BPM, fold {:.1}), bass cut",
+                            stretch,
+                            out_bpm,
+                            in_bpm,
+                            t.plan.loopmix_fold,
+                        );
+                    }
+                    log::info!(
+                        "loopmix: clock beats={} ramp {}..{} release_at={:.2}s element_at={:.2}s",
+                        clock.beats,
+                        clock.ramp_from,
+                        clock.ramp_to,
+                        clock.release_at(),
+                        clock.element_at(),
+                    );
+                }
+            }
+        }
         let db = self.incoming.as_ref().and_then(|v| v.loudness_db);
         self.publish_nerd(&info, db);
         // Playhead follows the incoming track from this moment — upstream
@@ -521,6 +582,14 @@ impl MixerState {
             .is_some_and(|t| t.phase == Phase::Fading)
         {
             return false;
+        }
+        // LoopMix has its own clock-driven gain/filter/rate envelopes.
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|t| t.plan.is_loopmix())
+        {
+            return self.drive_loopmix();
         }
         if let Some(t) = self.transition.as_ref().filter(|t| t.fx.is_some()) {
             // The effect rides the blend: the incoming rises across the whole
@@ -633,6 +702,100 @@ impl MixerState {
             voice.finished && voice.pending_dev_cursor >= voice.pending_dev.len()
         });
         p >= 1.0 || incoming_drained
+    }
+
+    /// Drives a LoopMix transition from its beat clock: gains follow the
+    /// upstream envelopes (outgoing holds then drains, incoming rises from
+    /// bass-cut), the bass swaps over one bar mid-ramp, the outgoing drains
+    /// through a rising high-pass, and the incoming's tempo stretch glides
+    /// from the outgoing BPM home to unity across the ramp.
+    ///
+    /// Returns true when the mix has reached its release point.
+    fn drive_loopmix(&mut self) -> bool {
+        let Some(t) = self.transition.as_ref() else {
+            return false;
+        };
+        let Some(clock) = t.plan.loopmix_clock() else {
+            return false;
+        };
+        let device_rate = self.device_rate.max(1) as f64;
+        // Mix time from the incoming's emitted frames (the fade clock).
+        let played = self
+            .incoming
+            .as_ref()
+            .map(|voice| voice.emitted_dev_frames)
+            .unwrap_or(0);
+        let mix_t = played as f64 / device_rate;
+        let release_at = clock.release_at();
+        let enter_end = clock.enter_end();
+        let ramp_end = clock.ramp_end();
+
+        // ---- Gain envelopes (upstream LoopMixSession.build) ------------------
+        let out_gain = fx::loopmix_out_gain(
+            mix_t,
+            enter_end,
+            ramp_end,
+            release_at,
+            LOOPMIX_HANDOVER_SEC,
+        );
+        let in_gain = fx::loopmix_in_gain(mix_t, enter_end, ramp_end);
+
+        // ---- Bass swap (upstream: one bar mid-ramp) ---------------------------
+        let swap_p = fx::loopmix_bass_swap_progress(
+            mix_t,
+            clock.handoff_at(),
+            clock.swap_bar(),
+        );
+
+        // ---- High-pass drain on the outgoing (20 Hz -> 1500 Hz exponential) ---
+        let out_hp_hz = fx::loopmix_out_high_pass_hz(
+            mix_t,
+            ramp_end,
+            release_at,
+            LOOPMIX_HIGH_PASS_FROM_HZ,
+            LOOPMIX_HIGH_PASS_TO_HZ,
+            TransitionFilter::off_hz(),
+        );
+
+        // ---- Tempo ramp on the incoming ----------------------------------------
+        let ramp_start_t = clock.beat_times[clock.ramp_from as usize];
+        let ramp_p = if mix_t < ramp_start_t {
+            0.0
+        } else if mix_t >= ramp_end {
+            1.0
+        } else {
+            (mix_t - ramp_start_t) / (ramp_end - ramp_start_t).max(1e-9)
+        };
+
+        if let Some(current) = &mut self.current {
+            current.gain = out_gain;
+            // Outgoing: bass swap cuts its low end as the swap completes,
+            // then the high-pass drain rises from ramp end to release.
+            let out_bass_hz =
+                fx::loopmix_bass_cut_hz(swap_p, TransitionFilter::off_hz());
+            let out_hp = out_bass_hz.max(out_hp_hz);
+            current
+                .filter
+                .set_cutoffs(TransitionFilter::open_hz(), out_hp);
+        }
+        if let Some(incoming) = &mut self.incoming {
+            incoming.gain = in_gain;
+            // Incoming: bass-cut until the swap, then bass restored.
+            let in_bass_hz =
+                fx::loopmix_bass_cut_hz(1.0 - swap_p, TransitionFilter::off_hz());
+            incoming
+                .filter
+                .set_cutoffs(TransitionFilter::open_hz(), in_bass_hz);
+            // Glide the tempo stretch home across the ramp.
+            let initial_stretch = incoming.base_plan_rate;
+            let target_rate = initial_stretch + (1.0 - initial_stretch) * ramp_p;
+            if (incoming.plan_rate - target_rate).abs() > 1e-4 {
+                incoming.set_plan_rate(target_rate);
+            }
+        }
+
+        // Done when the mix reaches its release point.
+        mix_t >= release_at
     }
 
     pub(super) fn finish_transition(&mut self) {

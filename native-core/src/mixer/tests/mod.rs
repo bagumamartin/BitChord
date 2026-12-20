@@ -475,6 +475,7 @@ fn armed_test_state(
     .unwrap();
     current.gain = 1.0;
     MixerState {
+        sing: crate::sing::SingProcessor::new(44_100),
         current: Some(current),
         incoming: Some(incoming_voice),
         pending_next: None,

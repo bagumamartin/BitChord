@@ -758,6 +758,7 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
     incoming.emitted_dev_frames = 2 * 44_100;
 
     let mut state = MixerState {
+        sing: crate::sing::SingProcessor::new(44_100),
         current: Some(current),
         incoming: Some(incoming),
         pending_next: None,
@@ -1097,5 +1098,186 @@ fn retiring_the_stretch_drains_rather_than_drops() {
     assert!(
         voice.stretch.is_none(),
         "the stage should be gone after the drain"
+    );
+}
+
+// ---- LoopMix ---------------------------------------------------------------
+
+/// A minimal LoopMix plan for tests: 120 BPM outgoing, 128 BPM incoming,
+/// 4-bar loops on both sides.
+fn loopmix_test_plan() -> TransitionPlan {
+    let out_beat = 60.0 / 120.0;
+    let in_beat = 60.0 / 128.0;
+    let out_loop_len = 4.0 * 4.0 * out_beat; // 4 bars at 120 BPM = 8.0s
+    let in_loop_len = 4.0 * 4.0 * in_beat; // 4 bars at 128 BPM = 7.5s
+    let fold = 1.0f64;
+    let target_bpm = 128.0 / fold;
+    let ramp_bars = ((target_bpm - 120.0).abs() / 2.5).ceil().max(2.0).min(24.0) as u32;
+    let in_loop_out_bars = 4.0 / fold;
+    let total_bars =
+        (((4 + ramp_bars + 2) as f64 / in_loop_out_bars).ceil() * in_loop_out_bars).round() as u32;
+    TransitionPlan {
+        style: TransitionStyle::DjBlend,
+        fade_seconds: 30.0,
+        loopmix_out_loop_start: 100.0,
+        loopmix_out_loop_end: 100.0 + out_loop_len,
+        loopmix_in_loop_start: 0.5,
+        loopmix_in_loop_end: 0.5 + in_loop_len,
+        loopmix_fold: fold,
+        loopmix_enter_bars: 4,
+        loopmix_ramp_bars: ramp_bars,
+        loopmix_exit_bars: total_bars - 4 - ramp_bars,
+        loopmix_total_bars: total_bars,
+        loopmix_out_bars: 4,
+        loopmix_in_bars: 4,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn loopmix_plan_is_detected_by_its_fields() {
+    let plan = loopmix_test_plan();
+    assert!(plan.is_loopmix());
+    assert!(TransitionPlan::default().is_loopmix() == false);
+}
+
+#[test]
+fn loopmix_clock_beat_phase_is_zero_on_every_scheduled_beat() {
+    let plan = loopmix_test_plan();
+    let clock = plan.loopmix_clock().expect("loopmix clock");
+    // Beat phase is exactly 0 on every scheduled beat time.
+    for k in 0..clock.beat_times.len() {
+        let t = clock.beat_times[k];
+        let phase = super::super::types::loopmix_beat_phase_at(&clock, t);
+        assert!(
+            phase.is_some(),
+            "beat {k} at t={t:.4} should be inside the mix"
+        );
+        assert!(
+            (phase.unwrap() - 0.0).abs() < 1e-9,
+            "beat {k} phase should be 0, got {}",
+            phase.unwrap()
+        );
+    }
+    // Mid-beat is 0.5.
+    if clock.beat_times.len() > 6 {
+        let mid = (clock.beat_times[5] + clock.beat_times[6]) / 2.0;
+        let phase = super::super::types::loopmix_beat_phase_at(&clock, mid).unwrap();
+        assert!((phase - 0.5).abs() < 1e-9, "mid-beat phase should be 0.5");
+    }
+    // Before t0 and past the end: no phase.
+    assert!(super::super::types::loopmix_beat_phase_at(&clock, -1.0).is_none());
+}
+
+#[test]
+fn loopmix_clock_tempo_ramps_from_outgoing_to_target() {
+    let plan = loopmix_test_plan();
+    let clock = plan.loopmix_clock().expect("loopmix clock");
+    // Before the ramp: outgoing tempo.
+    assert!((clock.tempo(0) - 120.0).abs() < 1e-9);
+    assert!((clock.tempo(clock.ramp_from - 1) - 120.0).abs() < 1e-9);
+    // After the ramp: target tempo (incoming BPM / fold).
+    assert!((clock.tempo(clock.ramp_to) - 128.0).abs() < 1e-9);
+    assert!((clock.tempo(clock.beats) - 128.0).abs() < 1e-9);
+    // Mid-ramp: strictly between the two.
+    let mid = (clock.ramp_from + clock.ramp_to) / 2;
+    let mid_tempo = clock.tempo(mid);
+    assert!(mid_tempo > 120.0 && mid_tempo < 128.0);
+}
+
+#[test]
+fn loopmix_position_wraps_inside_each_loop() {
+    let plan = loopmix_test_plan();
+    let clock = plan.loopmix_clock().expect("loopmix clock");
+    let release_at = clock.release_at();
+    // Walk the outgoing position through the mix; it must stay inside its loop.
+    let mut t = 0.0;
+    let mut saw_wrap = false;
+    let mut last = f64::NEG_INFINITY;
+    while t < release_at {
+        let pos = super::super::types::loopmix_position_at(
+            &clock,
+            super::super::types::LoopMixSide::Out,
+            t,
+        );
+        if let Some(p) = pos {
+            assert!(
+                p >= plan.loopmix_out_loop_start - 1e-9
+                    && p <= plan.loopmix_out_loop_end + 1e-9,
+                "outgoing position {p} outside loop at t={t:.2}"
+            );
+            if p < last - 1.0 {
+                saw_wrap = true;
+            }
+            last = p;
+        }
+        t += 0.05;
+    }
+    assert!(saw_wrap, "the outgoing loop never wrapped");
+    // After release: outgoing is silent, incoming runs on from its loop end.
+    assert!(super::super::types::loopmix_position_at(
+        &clock,
+        super::super::types::LoopMixSide::Out,
+        release_at + 0.1,
+    )
+    .is_none());
+    let in_pos = super::super::types::loopmix_position_at(
+        &clock,
+        super::super::types::LoopMixSide::In,
+        release_at,
+    )
+    .unwrap();
+    assert!((in_pos - plan.loopmix_in_loop_end).abs() < 1e-9);
+}
+
+#[test]
+fn loopmix_cancellation_bails_cleanly_mid_mix() {
+    let dir = std::env::temp_dir().join(format!("bitchord-loopmix-bail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_path = dir.join("out.wav");
+    let in_path = dir.join("in.wav");
+    test_wav(&out_path, 12.0, 440.0);
+    test_wav(&in_path, 12.0, 550.0);
+
+    let plan = loopmix_test_plan();
+    let mut state = armed_test_state(&out_path, &in_path, Phase::Fading);
+    // Replace the default plan with a LoopMix plan.
+    if let Some(t) = &mut state.transition {
+        t.plan = plan.clone();
+        t.handed_off = true;
+        t.phase = Phase::Fading;
+    }
+    // Simulate some mix progress: the incoming has emitted frames.
+    if let Some(incoming) = &mut state.incoming {
+        incoming.emitted_dev_frames = 44_100 * 2; // 2 seconds into the mix
+        incoming.base_plan_rate = 1.05;
+        incoming.set_plan_rate(1.05);
+        incoming.filter.set_cutoffs(20_000.0, 250.0);
+        incoming.gain = 0.5;
+    }
+    if let Some(current) = &mut state.current {
+        current.gain = 0.8;
+        current.filter.set_cutoffs(20_000.0, 100.0);
+    }
+
+    // Bail: the cancellation path.
+    state.bail();
+
+    // After bail: no transition, incoming promoted to current with open
+    // filters and unity gain, outgoing retired.
+    assert!(state.transition.is_none(), "transition should be cleared");
+    assert!(state.incoming.is_none(), "incoming should be promoted");
+    let current = state.current.as_ref().expect("current after bail");
+    assert!(
+        (current.gain - 1.0).abs() < 1e-6,
+        "promoted incoming gain should be 1.0"
+    );
+    assert!(
+        !current.filter.active(),
+        "promoted incoming filter should be open"
+    );
+    assert!(
+        !state.retiring.is_empty(),
+        "outgoing should be retiring"
     );
 }

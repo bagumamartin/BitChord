@@ -4,6 +4,7 @@ import com.metrolist.innertubex.extraction.StreamResolveException
 import com.music.bitchord.data.http.ProbeResult
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.http.RawHttpBytes
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import com.music.bitchord.data.settings.YtmCodecPreference
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -151,7 +152,7 @@ object StreamResolver {
 
     private suspend fun anonymousProbeSaysBot(videoId: String): Boolean {
         val reason = try {
-            val body = Http.client.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false") {
+            val body = ProxyHttpClients.clientFor("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false") {
                 contentType(ContentType.Application.Json)
                 setBody(buildJsonObject {
                     put("videoId", videoId)
@@ -207,13 +208,42 @@ object StreamResolver {
         botCheckedUntil.store(null)
         DebugLog.d("session changed; cleared upstream resolver flights and media URLs")
     }
+    private fun keyVideoId(key: String): String? = key.split("|").getOrNull(1)
+
+    /** Drop every piece of state that could otherwise veto a fresh request for this URL. */
+    private fun forgetUrl(url: String) {
+        val videoIds = recent.snapshot().mapNotNull { (key, resolved) ->
+            if (resolved.stream.url == url) keyVideoId(key) else null
+        }.toSet()
+        recent.update { map -> map.entries.removeAll { it.value.stream.url == url } }
+        if (videoIds.isNotEmpty()) failed.update { map -> videoIds.forEach { map.remove(it) } }
+    }
+
+    private fun cancelFlights(videoId: String) {
+        // Cancel while removing in the same CAS update, so a newly registered
+        // flight cannot be deleted without also being cancelled.
+        inFlight.update { map ->
+            map.entries.removeAll { entry ->
+                if (keyVideoId(entry.key) == videoId) {
+                    entry.value.job.cancel()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
     fun forgetPlaybackUrl(videoId: String) {
-        recent.update { map -> map.entries.removeAll { it.key.split("|").getOrNull(1) == videoId } }
+        recent.update { map -> map.entries.removeAll { keyVideoId(it.key) == videoId } }
+        // Recovery explicitly asks for a fresh answer; a previous refusal must not
+        // keep vetoing it until the failure-memory TTL expires.
+        failed.update { it.remove(videoId) }
     }
 
     fun onPlaybackRefused(url: String, responseCode: Int) {
         if (responseCode !in setOf(403, 404, 410)) return
-        recent.update { map -> map.entries.removeAll { it.value.stream.url == url } }
+        forgetUrl(url)
         UpstreamPlaybackExtractor.onRefused(url)
         DebugLog.w("served media URL refused; next resolution will use fresh upstream extraction")
     }
@@ -225,13 +255,16 @@ object StreamResolver {
             return
         }
         rebuiltAt.store(TimeSource.Monotonic.markNow())
-        recent.update { map -> map.entries.removeAll { it.key.split("|").getOrNull(1) == videoId } }
+        // A flight started before the rebuild must not publish its old URL after
+        // the new session is ready. Cancellation also releases all of its waiters.
+        cancelFlights(videoId)
+        recent.update { map -> map.entries.removeAll { keyVideoId(it.key) == videoId } }
         failed.update { it.remove(videoId) }
         rebuild(videoId)
         DebugLog.w("$videoId: every client refused; rebuilt the extraction session")
     }
     fun onFirstRangeRejected(url: String, responseCode: Int, excludeClient: Boolean) {
-        recent.update { map -> map.entries.removeAll { it.value.stream.url == url } }
+        forgetUrl(url)
         UpstreamPlaybackExtractor.onRefused(url, excludeClient = excludeClient)
         DebugLog.w("first media range rejected (HTTP $responseCode); retrying upstream extraction")
     }

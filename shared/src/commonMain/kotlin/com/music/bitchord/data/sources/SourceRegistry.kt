@@ -1,9 +1,15 @@
 package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.DebugLog
+import com.music.bitchord.data.proxy.ProxyConfig
+import com.music.bitchord.data.proxy.ProxyHttpClients
+import com.music.bitchord.data.proxy.ProxyRouter
+import com.music.bitchord.data.proxy.SourceProxy
+import com.music.bitchord.data.proxy.SourceRoute
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.PlatformSettings
 import com.music.bitchord.data.sources.addon.AddonClient
+import com.music.bitchord.data.sources.addon.AddonUrlCodec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +50,7 @@ object SourceRegistry {
     private const val TAG = "BitChord"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val refreshStorage = SourceRefreshStorage(PlatformSettings::readSecret, PlatformSettings::writeSecret)
+    private val proxyStorage = SourceProxyStorage(PlatformSettings::readSecret, PlatformSettings::writeSecret)
     private val listStorage = SourceListStorage(
         readPrimary = { PlatformSettings.getString(KEY_SOURCES, "") },
         writePrimary = { PlatformSettings.putString(KEY_SOURCES, it) },
@@ -58,7 +65,7 @@ object SourceRegistry {
     val configs: StateFlow<List<SourceConfig>>
         get() {
             init()
-            restoreUnavailableRefreshUrls()
+            restoreUnavailableSecrets()
             return configFlow
         }
 
@@ -78,6 +85,10 @@ object SourceRegistry {
     fun init() { restored }
 
     private fun restore() {
+        // Wire the stored global proxy into the routing table before any
+        // source route is published, so the first network call a cold launch
+        // plans already sees the saved endpoint.
+        AppSettings.wireProxyRouter()
         val stored = readStored()
         val jioOptInDone = PlatformSettings.getBoolean(KEY_JIOSAAVN_OPT_IN_V1, false)
         val after = sourcesForInit(
@@ -166,7 +177,7 @@ object SourceRegistry {
             runCatching { json.decodeFromJsonElement(SourceConfig.serializer(), element) }
                 .onFailure { DebugLog.w("Skipping an unreadable stored source entry") }
                 .getOrNull()?.let { config ->
-                    refreshStorage.restore(config)
+                    proxyStorage.restore(refreshStorage.restore(config))
                 }
         }
     }
@@ -189,16 +200,30 @@ object SourceRegistry {
 
     private fun writeStored(configs: List<SourceConfig>) {
         refreshStorage.commit(configs, _configs.value) {
-            listStorage.write(
-                json.encodeToString(ListSerializer(SourceConfig.serializer()), configs.map { it.copy(refreshUrl = "") }),
-            )
+            proxyStorage.commit(configs, _configs.value) {
+                listStorage.write(
+                    json.encodeToString(
+                        ListSerializer(SourceConfig.serializer()),
+                        configs.map {
+                            // Neither secret rests in the document: the renewal
+                            // link and the proxy password live in the Keychain.
+                            it.copy(refreshUrl = "", proxy = it.proxy.copy(password = ""))
+                        },
+                    ),
+                )
+            }
         }
     }
 
-    private fun restoreUnavailableRefreshUrls() {
+    private fun restoreUnavailableSecrets() {
         val before = _configs.value
-        if (before.none { it.refreshUrlUnavailable }) return
-        val after = before.map { if (it.refreshUrlUnavailable) refreshStorage.restore(it) else it }
+        if (before.none { it.refreshUrlUnavailable || it.proxyPasswordUnavailable }) return
+        val after = before.map { config ->
+            var restored = config
+            if (restored.refreshUrlUnavailable) restored = refreshStorage.restore(restored)
+            if (restored.proxyPasswordUnavailable) restored = proxyStorage.restore(restored)
+            restored
+        }
         if (before != after) publish(after, persist = false)
     }
 
@@ -216,7 +241,7 @@ object SourceRegistry {
      */
     fun active(): List<MusicSource> {
         init()
-        restoreUnavailableRefreshUrls()
+        restoreUnavailableSecrets()
         return enabledConfigs(_configs.value)
             .sortedBy { it.kind.rank }
             .mapNotNull { instances[it.id] }
@@ -245,13 +270,13 @@ object SourceRegistry {
 
     fun instance(configId: String): MusicSource? {
         init()
-        restoreUnavailableRefreshUrls()
+        restoreUnavailableSecrets()
         return instances[configId]
     }
 
     fun config(configId: String): SourceConfig? {
         init()
-        restoreUnavailableRefreshUrls()
+        restoreUnavailableSecrets()
         return _configs.value.firstOrNull { it.id == configId }
     }
 
@@ -266,7 +291,16 @@ object SourceRegistry {
         init()
         val previous = this.config(config.id)
         val tidied = config.tidied().let {
-            if (previous?.refreshUrlUnavailable == true && it.refreshUrl.isBlank()) it.copy(refreshUrlUnavailable = true) else it
+            var next = it
+            if (previous?.refreshUrlUnavailable == true && next.refreshUrl.isBlank()) {
+                next = next.copy(refreshUrlUnavailable = true)
+            }
+            // A proxy password that could not be read stays unread rather than
+            // being overwritten with the blank the editor could not fill.
+            if (previous?.proxyPasswordUnavailable == true && next.proxy.password.isBlank()) {
+                next = next.copy(proxyPasswordUnavailable = true)
+            }
+            next
         }
         publish(_configs.value.map { if (it.id == tidied.id) tidied else it })
     }
@@ -282,7 +316,11 @@ object SourceRegistry {
      * true for every caller and not just the one with a text field.
      */
     private fun SourceConfig.tidied(): SourceConfig =
-        if (kind == SourceKind.ADDON) copy(baseUrl = normalizeAddonBase(baseUrl), refreshUrl = refreshUrl.trim()) else this
+        if (kind == SourceKind.ADDON) copy(
+            baseUrl = normalizeAddonBase(baseUrl),
+            refreshUrl = refreshUrl.trim(),
+            proxy = proxy.normalized(),
+        ) else copy(proxy = proxy.normalized())
 
     fun remove(configId: String) {
         val target = config(configId) ?: return
@@ -341,6 +379,7 @@ object SourceRegistry {
     private fun publish(next: List<SourceConfig>, persist: Boolean = true) {
         if (persist) writeStored(next)
         _configs.value = next
+        publishProxyRoutes(next)
         // Rebuilt against the previous map so an untouched source keeps the
         // instance it already had, rather than being replaced by an
         // identical-but-cold one every time an unrelated row is toggled.
@@ -348,6 +387,38 @@ object SourceRegistry {
         instances = next.associate { config ->
             val existing = previous[config.id]?.takeIf { it.configuredBy(config) }
             config.id to (existing ?: build(config))
+        }
+    }
+
+    /**
+     * Hands every user-added source's own host to [ProxyRouter], so the host
+     * each source points at takes that source's proxy route, and drops the
+     * proxied client sessions the old table earned.
+     *
+     * Stream hosts a source has resolved since are deliberately not re-added
+     * here — [ProxyRouter.setSourceRoutes] drops them, because they belonged
+     * to the configuration this publish is replacing. The eviction half of
+     * that is [ProxyHttpClients.invalidateProxiedClients]: a session opened
+     * through an old route must not carry the next request around a new one,
+     * and a rotated proxy password is picked up only by a freshly configured
+     * session. It runs only when the table actually changed, so an unrelated
+     * row toggle does not rebuild every session.
+     */
+    private fun publishProxyRoutes(configs: List<SourceConfig>) {
+        val routes = configs
+            .filter { it.kind.isUserAdded }
+            .mapNotNull { config ->
+                ProxyRouter.hostOf(baseUrlOf(config))?.let { host ->
+                    SourceRoute(
+                        sourceId = config.id,
+                        host = host,
+                        mode = config.proxy.mode,
+                        config = config.proxy.customConfig() ?: ProxyConfig(),
+                    )
+                }
+            }
+        if (ProxyRouter.setSourceRoutes(routes)) {
+            ProxyHttpClients.invalidateProxiedClients()
         }
     }
 
@@ -416,6 +487,7 @@ object SourceRegistry {
      */
     internal fun secretAccount(configId: String): String = "source.$configId"
     internal fun refreshSecretAccount(configId: String): String = "source-refresh.$configId"
+    internal fun proxySecretAccount(configId: String): String = "source-proxy.$configId"
 
     internal fun baseUrlOf(config: SourceConfig): String {
         if (!config.kind.needsServer) return config.baseUrl
@@ -458,7 +530,9 @@ object SourceRegistry {
      * entry still compares equal to itself.
      */
     internal fun canonicalUrl(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
+        // A share blob compares as the address it carries, so pasting the same
+        // addon once as its URL and once as a blob still reads as a duplicate.
+        val trimmed = AddonUrlCodec.resolve(raw).trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         val scheme = trimmed.substringBefore("://", missingDelimiterValue = "").lowercase()
         if (scheme.isEmpty()) return trimmed
@@ -509,11 +583,20 @@ data class SourceConfig(
     /** What the user called it. Blank falls back to the server's host, or the kind's own label. */
     val label: String = "",
     val baseUrl: String = "",
+    /**
+     * This source's own proxy decision. INHERIT follows the app-wide setting,
+     * DIRECT is an explicit bypass, and CUSTOM names an endpoint. The
+     * password never rests here at rest — [writeStored] blanks it and
+     * [SourceProxyStorage] keeps it in the Keychain secret tier.
+     */
+    val proxy: SourceProxy = SourceProxy(),
     /** JioSaavn is opt-in because catalogue matches can select the wrong recording. */
     val enabled: Boolean = kind != SourceKind.JIOSAAVN,
     val refreshEnabled: Boolean = false,
     val refreshUrl: String = "",
     @Transient val refreshUrlUnavailable: Boolean = false,
+    /** The proxy password could not be read — a locked Keychain — so it is left alone. */
+    @Transient val proxyPasswordUnavailable: Boolean = false,
 ) {
     /** What the sources screen and the player show. Never blank. */
     val displayName: String

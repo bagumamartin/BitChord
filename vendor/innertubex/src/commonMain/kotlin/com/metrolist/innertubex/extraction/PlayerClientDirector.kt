@@ -39,19 +39,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.MissingFieldException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 internal class PlayerClientDirector(
@@ -63,6 +57,7 @@ internal class PlayerClientDirector(
     private val playerRequestTimeoutMs: Long = DEFAULT_PLAYER_REQUEST_TIMEOUT_MS,
     private val visitorDataFetchTimeoutMs: Long = DEFAULT_VISITOR_DATA_FETCH_TIMEOUT_MS,
     private val maxPlayerRequests: Int = DEFAULT_MAX_PLAYER_REQUESTS,
+    private val now: () -> Instant = Clock.System::now,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -79,22 +74,6 @@ internal class PlayerClientDirector(
         private val DYNAMIC_WEB_VERSION_CLIENT_NAMES = setOf("WEB", "WEB_EMBEDDED_PLAYER")
         private val TRANSPORT_PROBE_CLIENT_NAMES =
             setOf("IOS_MUSIC", "ANDROID_KIDS", "ANDROID_PRODUCER", "MEDIA_CONNECT_FRONTEND")
-        private val KNOWN_DRM_KEYS =
-            setOf(
-                "contentprotection",
-                "contentprotectionids",
-                "drmfamilies",
-                "drmfamily",
-                "drmparameters",
-                "drmparams",
-                "drmtracktype",
-                "fairplay",
-                "licenseinfo",
-                "licenseinfos",
-                "licenseurl",
-                "playready",
-                "widevine",
-            )
     }
 
     internal val usesAutomaticCatalog: Boolean = fallbackStrategy is ContentAwareFallbackStrategy
@@ -240,6 +219,7 @@ internal class PlayerClientDirector(
             return fetchTvBearerResponse(
                 videoId = videoId,
                 playerConfig = playerConfig,
+                hints = hints,
                 excludedClients = excludedClients,
                 wantVideo = wantVideo,
                 requestBudget = effectiveRequestBudget,
@@ -315,6 +295,10 @@ internal class PlayerClientDirector(
                                 forceTokenizedTvHtml5 &&
                                     client.clientName == YouTubeClient.TVHTML5.clientName
                             ),
+                    preferPoToken =
+                        selectedClient.manifest?.id == "WEB_REMIX_SABR" && !hints.wantVideo &&
+                            hints.playbackClientOverrideId == null && !premiumEntitlement &&
+                            selectedClient.profileIds(usedPoToken = true).none { it in excludedClients },
                     requestSession = requestSession,
                     requestBudget = effectiveRequestBudget,
                     prefetchedPoToken = prefetchedPoToken,
@@ -330,6 +314,8 @@ internal class PlayerClientDirector(
                 (attemptResult.failure?.status.isAccountGateStatus() || attemptResult.failure?.status == "ERROR") &&
                 attemptResult.requestFailure == null
             val healthScope = ClientHealthScope.from(effectiveRequestBudget.withKnownAge(hints), authenticated)
+            val capabilityRestricted =
+                !hints.allowHls && attemptResult.observedResponse?.let { isPlayable(it, client, allowHls = true) } == true
             selectedClient.manifest
                 ?.id
                 ?.takeUnless {
@@ -345,9 +331,11 @@ internal class PlayerClientDirector(
 
                         // Success is left to the host: a playable response can still fail at the CDN,
                         // and recording it here would clear that failure's cooldown.
-                        attempt == null && !attemptResult.tokenUnavailable && !attemptResult.budgetExhausted &&
+                        // Content denials, including generic UNPLAYABLE, do not establish client-wide failure.
+                        attempt == null && !capabilityRestricted && !attemptResult.tokenUnavailable && !attemptResult.budgetExhausted &&
                             !attemptResult.failure?.status.isAccountGateStatus() &&
                             attemptResult.failure?.status != "ERROR" &&
+                            attemptResult.failure?.status != "UNPLAYABLE" &&
                             attemptResult.failure?.status != "VIDEO_UNAVAILABLE" &&
                             attemptResult.failure?.status != "LIVE_STREAM_OFFLINE" -> {
                             if (effectiveRequestBudget.firstHealthReport(manifestId, "playability")) {
@@ -408,7 +396,8 @@ internal class PlayerClientDirector(
                         clientId = client.clientId.toIntOrNull() ?: 0,
                         clientVersion = client.clientVersion,
                         useSabr = client.useSabr,
-                        visitorData = requestSession.visitorData,
+                        visitorData = attempt.receipt.visitorData,
+                        responseReceivedAtEpochSeconds = attempt.receipt.receivedAtEpochSeconds,
                     )
                 if (result.profileId in excludedClients) {
                     logger.d(
@@ -420,18 +409,22 @@ internal class PlayerClientDirector(
                 }
                 playableResults += result
 
-                if (acceptCipherOnlyResponse && (!wantVideo || hasUsableVideoTransport(attempt.response))) {
+                if (acceptCipherOnlyResponse && (!wantVideo || hasUsableVideoTransport(attempt.response, client.useSabr, hints))) {
                     val elapsed = Clock.System.now().toEpochMilliseconds() - startTime
                     logger.d(TAG, "player response selected", details = mapOf("elapsedMs" to elapsed.toString()))
                     return PlayerResponseBatch(listOf(result), failures, requestFailures, attempts)
                 }
 
                 val yieldsDirect =
-                    (client.useSabr && hasUsableSabrAudio(attempt.response)) ||
+                    (
+                        client.useSabr &&
+                            hasUsableSabrAudio(attempt.response) &&
+                            (!wantVideo || hasUsableSabrVideo(attempt.response, hints.allowWebmVideo))
+                    ) ||
                         (
                             !client.useSabr &&
                                 hasPlaybackReadyDirectAudioUrl(attempt.response) &&
-                                (!wantVideo || hasPlaybackReadyDirectVideoUrl(attempt.response))
+                                (!wantVideo || hasPlaybackReadyDirectVideoUrl(attempt.response, hints.allowWebmVideo))
                         )
                 if (yieldsDirect) {
                     // For video, prefer a poToken client over a direct non-poToken one: YouTube 403s
@@ -551,6 +544,7 @@ internal class PlayerClientDirector(
     private suspend fun fetchTvBearerResponse(
         videoId: String,
         playerConfig: PlayerConfig,
+        hints: ContentHints,
         excludedClients: Set<String>,
         wantVideo: Boolean,
         requestBudget: PlayerRequestBudget,
@@ -570,7 +564,7 @@ internal class PlayerClientDirector(
             credential.profileId in excludedClients ||
             manifest.client.clientName in excludedClients ||
             bearerProfileId in excludedClients ||
-            !credential.isUsableFor(initialSession.generation, TV_BEARER_MINIMUM_LIFETIME) ||
+            !credential.isUsableFor(initialSession.generation, TV_BEARER_MINIMUM_LIFETIME, now()) ||
             requestBudget.remaining <= 0
         ) {
             return PlayerResponseBatch(emptyList(), failures, requestFailures, attempts)
@@ -590,6 +584,7 @@ internal class PlayerClientDirector(
                     client = manifest.client,
                     videoId = videoId,
                     playerConfig = playerConfig,
+                    allowHls = hints.allowHls,
                     requestSession = bearerSession,
                     requestBudget = requestBudget,
                     credential = credential,
@@ -620,7 +615,7 @@ internal class PlayerClientDirector(
             attemptResult.requestFailure?.let(requestFailures::add)
             return PlayerResponseBatch(emptyList(), failures, requestFailures, attempts)
         }
-        if (wantVideo && !hasUsableVideoTransport(attempt.response)) {
+        if (wantVideo && !hasUsableVideoTransport(attempt.response, manifest.client.useSabr, hints)) {
             return PlayerResponseBatch(emptyList(), failures, requestFailures, attempts)
         }
         return PlayerResponseBatch(
@@ -633,6 +628,8 @@ internal class PlayerClientDirector(
                     clientId = manifest.client.clientId.toIntOrNull() ?: 0,
                     clientVersion = manifest.client.clientVersion,
                     bearerAuthenticated = true,
+                    visitorData = attempt.receipt.visitorData,
+                    responseReceivedAtEpochSeconds = attempt.receipt.receivedAtEpochSeconds,
                 ),
             ),
             failures,
@@ -645,11 +642,12 @@ internal class PlayerClientDirector(
         client: YouTubeClient,
         videoId: String,
         playerConfig: PlayerConfig,
+        allowHls: Boolean,
         requestSession: InnerTube.SessionSnapshot,
         requestBudget: PlayerRequestBudget,
         credential: TvBearerCredential,
     ): ClientAttemptResult {
-        val response =
+        val receipt =
             requestPlayer(
                 client = client,
                 videoId = videoId,
@@ -660,12 +658,12 @@ internal class PlayerClientDirector(
                 requestBudget = requestBudget,
                 bearerToken = credential.bearerValue(),
             ) ?: return ClientAttemptResult(null, null)
-        return if (isPlayable(response, client)) {
-            ClientAttemptResult(ClientAttempt(response, usedPoToken = false), null)
+        return if (isPlayable(receipt.response, client, allowHls)) {
+            ClientAttemptResult(ClientAttempt(receipt, usedPoToken = false), null)
         } else {
             ClientAttemptResult(
                 attempt = null,
-                failure = response.playabilityStatus.toFailure(),
+                failure = receipt.response.playabilityStatus.toFailure(),
             )
         }
     }
@@ -678,6 +676,7 @@ internal class PlayerClientDirector(
         allowUntokenizedWebPoClient: Boolean,
         premiumEntitlement: Boolean,
         forcePoToken: Boolean,
+        preferPoToken: Boolean,
         requestSession: InnerTube.SessionSnapshot,
         requestBudget: PlayerRequestBudget,
         prefetchedPoToken: PoTokenPrefetch?,
@@ -704,6 +703,7 @@ internal class PlayerClientDirector(
                     tokenPlan = tokenPlan,
                     videoId = videoId,
                     playerConfig = playerConfig,
+                    allowHls = hints.allowHls,
                     requestSession = requestSession,
                     fallbackFailure = null,
                     existingPlayableResponse = null,
@@ -716,6 +716,7 @@ internal class PlayerClientDirector(
             val overlappedMint =
                 knownTokenKey?.takeIf {
                     tokenPlan.canMint && tokenPlan.gvsRequired && !tokenPlan.playerRequired && !allowUntokenizedWebPoClient &&
+                        !requestBudget.isTokenUnavailable(it) &&
                         prefetchedPoToken?.key != it && requestBudget.mintedToken(it) == null
                 }
             if (overlappedMint != null) {
@@ -733,6 +734,7 @@ internal class PlayerClientDirector(
                     requestSession,
                     requestBudget,
                     prefetch,
+                    preferPoToken,
                 )
             }
             tryUntokenizedFirst(
@@ -745,6 +747,7 @@ internal class PlayerClientDirector(
                 requestSession,
                 requestBudget,
                 prefetchedPoToken,
+                preferPoToken,
             )
         } catch (e: CancellationException) {
             throw e
@@ -774,10 +777,11 @@ internal class PlayerClientDirector(
         requestSession: InnerTube.SessionSnapshot,
         requestBudget: PlayerRequestBudget,
         prefetchedPoToken: PoTokenPrefetch?,
+        preferPoToken: Boolean,
     ): ClientAttemptResult {
         val client = selectedClient.client
         // Fast path: try once without PO token first.
-        val initialResponse =
+        val initialReceipt =
             requestPlayer(
                 client,
                 videoId,
@@ -788,14 +792,31 @@ internal class PlayerClientDirector(
                 requestBudget = requestBudget,
             )
                 ?: return ClientAttemptResult(null, null)
-        val initialPlayable = isPlayable(initialResponse, client)
+        val initialResponse = initialReceipt.response
+        val initialPlayable = isPlayable(initialResponse, client, hints.allowHls)
         val initialFailure = initialResponse.playabilityStatus.toFailure()
         if (initialPlayable) {
             if (!tokenPlan.tokenRequired || allowUntokenizedWebPoClient) {
+                if (preferPoToken && tokenPlan.canMint) {
+                    val tokenized =
+                        tryTokenizedPlayer(
+                            selectedClient = selectedClient,
+                            tokenPlan = tokenPlan,
+                            videoId = videoId,
+                            playerConfig = playerConfig,
+                            allowHls = hints.allowHls,
+                            requestSession = requestSession,
+                            fallbackFailure = null,
+                            existingPlayableResponse = initialReceipt,
+                            requestBudget = requestBudget,
+                            prefetchedPoToken = prefetchedPoToken,
+                        )
+                    if (tokenized.attempt != null) return tokenized
+                }
                 if (tokenPlan.canMint && allowUntokenizedWebPoClient) {
                     logger.d(TAG, "untokenized response accepted", details = mapOf("client" to client.clientName))
                 }
-                return ClientAttemptResult(ClientAttempt(initialResponse, usedPoToken = false), null)
+                return ClientAttemptResult(ClientAttempt(initialReceipt, usedPoToken = false), null)
             }
             logger.d(TAG, "token required for playback stability", details = mapOf("client" to client.clientName))
         }
@@ -831,9 +852,10 @@ internal class PlayerClientDirector(
             tokenPlan = tokenPlan,
             videoId = videoId,
             playerConfig = playerConfig,
+            allowHls = hints.allowHls,
             requestSession = requestSession,
             fallbackFailure = initialFailure.takeUnless { initialPlayable },
-            existingPlayableResponse = initialResponse.takeIf { initialPlayable },
+            existingPlayableResponse = initialReceipt.takeIf { initialPlayable },
             requestBudget = requestBudget,
             prefetchedPoToken = prefetchedPoToken,
         )
@@ -844,9 +866,10 @@ internal class PlayerClientDirector(
         tokenPlan: TokenPlan,
         videoId: String,
         playerConfig: PlayerConfig,
+        allowHls: Boolean,
         requestSession: InnerTube.SessionSnapshot,
         fallbackFailure: PlayabilityFailure?,
-        existingPlayableResponse: PlayerResponse?,
+        existingPlayableResponse: PlayerResponseReceipt?,
         requestBudget: PlayerRequestBudget,
         prefetchedPoToken: PoTokenPrefetch?,
     ): ClientAttemptResult {
@@ -903,6 +926,9 @@ internal class PlayerClientDirector(
             } catch (_: Exception) {
                 null
             }?.also { requestBudget.rememberToken(tokenKey, it) }
+        if (innerTube.sessionSnapshot().generation != tokenRequestSession.generation) {
+            throw CancellationException("InnerTube session changed")
+        }
         val tokenElapsed = Clock.System.now().toEpochMilliseconds() - tokenStart
         logger.d(
             TAG,
@@ -933,11 +959,13 @@ internal class PlayerClientDirector(
             return ClientAttemptResult(null, fallbackFailure, tokenUnavailable = true)
         }
 
-        if (existingPlayableResponse != null && playerRequestPoToken.isNullOrBlank()) {
+        if (existingPlayableResponse != null && playerRequestPoToken.isNullOrBlank() &&
+            existingPlayableResponse.visitorData == tokenRequestSession.visitorData
+        ) {
             return ClientAttemptResult(
                 attempt =
                     ClientAttempt(
-                        response = existingPlayableResponse,
+                        receipt = existingPlayableResponse,
                         usedPoToken = true,
                         streamingDataPoToken = streamingDataPoToken,
                     ),
@@ -945,7 +973,7 @@ internal class PlayerClientDirector(
             )
         }
 
-        val tokenizedResponse =
+        val tokenizedReceipt =
             requestPlayer(
                 client,
                 videoId,
@@ -956,10 +984,11 @@ internal class PlayerClientDirector(
                 requestBudget = requestBudget,
             )
                 ?: return ClientAttemptResult(null, fallbackFailure)
-        return if (isPlayable(tokenizedResponse, client)) {
+        val tokenizedResponse = tokenizedReceipt.response
+        return if (isPlayable(tokenizedResponse, client, allowHls)) {
             ClientAttemptResult(
                 ClientAttempt(
-                    response = tokenizedResponse,
+                    receipt = tokenizedReceipt,
                     usedPoToken = !playerRequestPoToken.isNullOrBlank() || !streamingDataPoToken.isNullOrBlank(),
                     streamingDataPoToken = streamingDataPoToken,
                 ),
@@ -970,6 +999,7 @@ internal class PlayerClientDirector(
             ClientAttemptResult(
                 attempt = null,
                 failure = tokenizedResponse.playabilityStatus.toFailure(),
+                observedResponse = tokenizedResponse,
             )
         }
     }
@@ -983,7 +1013,7 @@ internal class PlayerClientDirector(
         encryptedHostFlags: String?,
         requestBudget: PlayerRequestBudget,
         bearerToken: String? = null,
-    ): PlayerResponse? {
+    ): PlayerResponseReceipt? {
         // Bearer requests are never remembered so the credential cannot outlive its single use.
         val key =
             if (bearerToken == null) {
@@ -1002,9 +1032,13 @@ internal class PlayerClientDirector(
             logger.d(TAG, "player response reused", details = mapOf("client" to client.clientName))
             return requestBudget.response(key)
         }
+        key?.let(requestBudget::failedRequest)?.let {
+            logger.d(TAG, "player request failure reused", details = mapOf("client" to client.clientName))
+            throw it
+        }
         requestBudget.consume()
         val timeout = requestBudget.timeLeft(playerRequestTimeoutMs.milliseconds)
-        val response =
+        val receipt =
             try {
                 withTimeout(timeout) {
                     requestPlayerWithoutTimeout(
@@ -1021,13 +1055,23 @@ internal class PlayerClientDirector(
                 currentCoroutineContext().ensureActive()
                 // Running out of the extraction's own time is not this client's fault; don't record it as a failure.
                 if (timeout < playerRequestTimeoutMs.milliseconds) throw PlayerRequestBudgetExhaustedException()
-                throw PlayerRequestTimeoutException(client.clientName, playerRequestTimeoutMs, error)
+                val failure = PlayerRequestTimeoutException(client.clientName, playerRequestTimeoutMs, error)
+                key?.let { requestBudget.rememberFailure(it, failure) }
+                throw failure
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: PlayerRequestBudgetExhaustedException) {
+                throw error
+            } catch (error: Exception) {
+                key?.let { requestBudget.rememberFailure(it, error) }
+                throw error
             }
-        if (isConfirmedAgeGate(response?.playabilityStatus?.status, response?.playabilityStatus?.desktopLegacyAgeGateReason)) {
+        val status = receipt?.response?.playabilityStatus
+        if (isConfirmedAgeGate(status?.status, status?.desktopLegacyAgeGateReason)) {
             requestBudget.ageRestricted = true
         }
-        key?.let { requestBudget.remember(it, response) }
-        return response
+        key?.let { requestBudget.remember(it, receipt) }
+        return receipt
     }
 
     private suspend fun requestPlayerWithoutTimeout(
@@ -1038,7 +1082,7 @@ internal class PlayerClientDirector(
         requestSession: InnerTube.SessionSnapshot,
         encryptedHostFlags: String?,
         bearerToken: String? = null,
-    ): PlayerResponse? {
+    ): PlayerResponseReceipt? {
         val startTime = Clock.System.now().toEpochMilliseconds()
         val payload =
             if (bearerToken != null) {
@@ -1061,9 +1105,12 @@ internal class PlayerClientDirector(
                     maxBytes = MAX_PLAYER_RESPONSE_BYTES,
                 )
             }
-        return withContext(Dispatchers.Default) {
-            parsePlayerResponse(payload, videoId, client, startTime)
-        }
+        val receivedAtEpochSeconds = now().epochSeconds
+        val response =
+            withContext(Dispatchers.Default) {
+                parsePlayerResponse(payload, videoId, client, startTime)
+            } ?: return null
+        return PlayerResponseReceipt(response, requestSession.visitorData, receivedAtEpochSeconds)
     }
 
     @OptIn(ExperimentalSerializationApi::class)
@@ -1073,20 +1120,21 @@ internal class PlayerClientDirector(
         client: YouTubeClient,
         startTime: Long,
     ): PlayerResponse? {
-        if (!hasBoundedJsonStructure(payload)) return null
-        val parsedRoot = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull()
-        if (parsedRoot?.let(::containsKnownDrmMarker) == true) {
-            logger.w(TAG, "player response rejected", details = mapOf("client" to client.clientName, "reason" to "drm"))
-            return null
-        }
-        val decoded =
-            runCatching {
-                if (parsedRoot != null) {
-                    json.decodeFromJsonElement(PlayerResponse.serializer(), parsedRoot)
-                } else {
-                    json.decodeFromString<PlayerResponse>(payload)
-                }
+        when (PlayerResponseJsonScanner.inspect(payload)) {
+            PlayerJsonInspection.UNBOUNDED -> {
+                return null
             }
+
+            PlayerJsonInspection.DRM_DETECTED -> {
+                logger.w(TAG, "player response rejected", details = mapOf("client" to client.clientName, "reason" to "drm"))
+                return null
+            }
+
+            PlayerJsonInspection.CLEAN -> {
+                Unit
+            }
+        }
+        val decoded = runCatching { json.decodeFromString(PlayerResponse.serializer(), payload) }
         val response = decoded.getOrNull()
         if (response == null) {
             val elapsed = Clock.System.now().toEpochMilliseconds() - startTime
@@ -1177,97 +1225,39 @@ internal class PlayerClientDirector(
         }
     }
 
-    // Count collection entries as well as containers without allocating a JSON tree.
-    private fun hasBoundedJsonStructure(payload: String): Boolean {
-        var depth = 0
-        var entries = 0
-        var quoted = false
-        var escaped = false
-        for (character in payload) {
-            if (quoted) {
-                if (escaped) {
-                    escaped = false
-                } else {
-                    when (character) {
-                        '\\' -> escaped = true
-                        '"' -> quoted = false
-                    }
-                }
-            } else {
-                when (character) {
-                    '"' -> {
-                        quoted = true
-                    }
-
-                    '{', '[' -> {
-                        if (++depth > 64 || ++entries > 65_536) return false
-                    }
-
-                    '}', ']' -> {
-                        depth--
-                    }
-
-                    ',', ':' -> {
-                        if (++entries > 65_536) return false
-                    }
-                }
-            }
-        }
-        return true
-    }
-
-    private fun containsKnownDrmMarker(root: JsonObject): Boolean {
-        val streamingData = root["streamingData"] as? JsonObject ?: return false
-        if (KNOWN_DRM_KEYS.any { key -> knownDrmValue(streamingData, key)?.let(::hasDrmValue) == true }) return true
-        return listOf("formats", "adaptiveFormats").any { key ->
-            (streamingData[key] as? JsonArray).orEmpty().any { format ->
-                (format as? JsonObject)?.let { item ->
-                    KNOWN_DRM_KEYS.any { marker -> knownDrmValue(item, marker)?.let(::hasDrmValue) == true }
-                } == true
-            }
-        }
-    }
-
-    private fun knownDrmValue(
-        objectValue: JsonObject,
-        key: String,
-    ): JsonElement? = objectValue.entries.firstOrNull { it.key.lowercase() == key }?.value
-
-    private fun hasDrmValue(element: JsonElement): Boolean =
-        when (element) {
-            is JsonObject -> {
-                element.isNotEmpty()
-            }
-
-            is JsonArray -> {
-                element.any { value ->
-                    when (value) {
-                        is JsonObject, is JsonArray -> true
-                        is JsonPrimitive -> value.contentOrNull?.let { it.isNotBlank() && it != "false" && it != "0" } == true
-                    }
-                }
-            }
-
-            is JsonPrimitive -> {
-                element.contentOrNull?.let { it.isNotBlank() && it != "false" && it != "0" } == true
-            }
-        }
-
     private fun PlayerResponse.matchesRequestedVideo(videoId: String): Boolean =
         videoDetails?.videoId?.takeIf(String::isNotBlank)?.let { it == videoId } ?: true
 
     private fun isPlayable(
         response: PlayerResponse,
         client: YouTubeClient,
+        allowHls: Boolean,
     ): Boolean =
         (response.playabilityStatus.status == "OK" || client.skipPlayerResponseValidation) &&
             if (client.useSabr) {
                 hasUsableSabrAudio(response)
+            } else if (PlaybackClientCatalog.findManifest(client)?.isProgressiveOnly() == true) {
+                hasPlaybackReadyProgressiveAudio(response)
             } else {
-                hasUsableAudioFormat(response) || !response.streamingData?.hlsManifestUrl.isNullOrBlank()
+                hasUsableAudioFormat(response) || (allowHls && !response.streamingData?.hlsManifestUrl.isNullOrBlank())
             }
 
     private fun hasUsableSabrAudio(response: PlayerResponse): Boolean = response.hasSabrBootstrapPrerequisites()
+
+    private fun hasUsableSabrVideo(
+        response: PlayerResponse,
+        allowWebmVideo: Boolean,
+    ): Boolean {
+        val streamingData = response.streamingData ?: return false
+        val allFormats = (streamingData.formats ?: emptyList()) + streamingData.adaptiveFormats
+        return allFormats.any { format ->
+            format.width != null &&
+                (format.height ?: 0) > 0 &&
+                format.itag > 0 &&
+                (format.lastModified?.toLongOrNull() ?: 0L) > 0L &&
+                (allowWebmVideo || !format.mimeType.contains("webm", ignoreCase = true))
+        }
+    }
 
     private fun hasUsableAudioFormat(response: PlayerResponse): Boolean {
         val streamingData = response.streamingData ?: return false
@@ -1281,16 +1271,29 @@ internal class PlayerClientDirector(
         }
     }
 
-    private fun hasUsableVideoTransport(response: PlayerResponse): Boolean {
+    private fun hasPlaybackReadyProgressiveAudio(response: PlayerResponse): Boolean =
+        response.streamingData?.formats.orEmpty().any { format ->
+            format.carriesProgressiveAudio() && format.url?.let { !it.hasNParameter() } == true
+        }
+
+    private fun hasUsableVideoTransport(
+        response: PlayerResponse,
+        useSabr: Boolean,
+        hints: ContentHints,
+    ): Boolean {
+        if (useSabr) return hasUsableSabrVideo(response, hints.allowWebmVideo)
         val streamingData = response.streamingData ?: return false
-        if (!streamingData.hlsManifestUrl.isNullOrBlank()) return true
+        if (hints.allowHls && !streamingData.hlsManifestUrl.isNullOrBlank()) return true
         val allFormats = (streamingData.formats ?: emptyList()) + streamingData.adaptiveFormats
         return allFormats.any { format ->
-            format.width != null && (
-                !format.url.isNullOrBlank() ||
-                    !format.signatureCipher.isNullOrBlank() ||
-                    !format.cipher.isNullOrBlank()
-            )
+            format.width != null &&
+                (format.height ?: 0) > 0 &&
+                (hints.allowWebmVideo || !format.mimeType.contains("webm", ignoreCase = true)) &&
+                (
+                    !format.url.isNullOrBlank() ||
+                        !format.signatureCipher.isNullOrBlank() ||
+                        !format.cipher.isNullOrBlank()
+                )
         }
     }
 
@@ -1305,12 +1308,17 @@ internal class PlayerClientDirector(
         }
     }
 
-    private fun hasPlaybackReadyDirectVideoUrl(response: PlayerResponse): Boolean {
+    private fun hasPlaybackReadyDirectVideoUrl(
+        response: PlayerResponse,
+        allowWebmVideo: Boolean,
+    ): Boolean {
         val streamingData = response.streamingData ?: return false
         val allFormats = (streamingData.formats ?: emptyList()) + streamingData.adaptiveFormats
         return allFormats.any { format ->
             val url = format.url
             format.width != null &&
+                (format.height ?: 0) > 0 &&
+                (allowWebmVideo || !format.mimeType.contains("webm", ignoreCase = true)) &&
                 !url.isNullOrBlank() &&
                 !url.hasNParameter()
         }
@@ -1423,10 +1431,13 @@ internal class PlayerClientDirector(
     }
 
     private data class ClientAttempt(
-        val response: PlayerResponse,
+        val receipt: PlayerResponseReceipt,
         val usedPoToken: Boolean,
         val streamingDataPoToken: String? = null,
-    )
+    ) {
+        val response: PlayerResponse
+            get() = receipt.response
+    }
 
     private data class ClientAttemptResult(
         val attempt: ClientAttempt?,
@@ -1504,6 +1515,15 @@ internal data class PlayerRequestKey(
     override fun toString(): String = "PlayerRequestKey(client=${client.clientName})"
 }
 
+/** Metadata from the request that produced this response, retained across extraction passes. */
+internal data class PlayerResponseReceipt(
+    val response: PlayerResponse,
+    val visitorData: String?,
+    val receivedAtEpochSeconds: Long,
+) {
+    override fun toString(): String = "PlayerResponseReceipt(receivedAtEpochSeconds=$receivedAtEpochSeconds)"
+}
+
 /**
  * Per-extraction player-request budget. It also remembers each response, so the config-free, cached-config,
  * fresh-config and cookie passes of one extraction never resend an identical request.
@@ -1574,7 +1594,8 @@ internal class PlayerRequestBudget(
 
     fun withKnownAge(hints: ContentHints): ContentHints = if (ageRestricted) hints.copy(isAgeRestricted = true) else hints
 
-    private val responses = mutableMapOf<PlayerRequestKey, PlayerResponse?>()
+    private val responses = mutableMapOf<PlayerRequestKey, PlayerResponseReceipt?>()
+    private val failedRequests = mutableMapOf<PlayerRequestKey, Throwable>()
     private val healthReports = mutableSetOf<Pair<String, String>>()
     private val unavailableTokens = mutableSetOf<PoTokenRequestKey>()
     private val mintedTokens = mutableMapOf<PoTokenRequestKey, PoTokenResult>()
@@ -1600,17 +1621,34 @@ internal class PlayerRequestBudget(
 
     fun hasResponse(key: PlayerRequestKey): Boolean = key in responses
 
-    fun response(key: PlayerRequestKey): PlayerResponse? = responses[key]
+    fun response(key: PlayerRequestKey): PlayerResponseReceipt? = responses[key]
 
     fun remember(
         key: PlayerRequestKey,
-        response: PlayerResponse?,
+        response: PlayerResponseReceipt?,
     ) {
         responses[key] = response
     }
 
+    fun failedRequest(key: PlayerRequestKey): Throwable? = failedRequests[key]
+
+    fun rememberFailure(
+        key: PlayerRequestKey,
+        failure: Throwable,
+    ) {
+        failedRequests[key] = failure
+    }
+
     fun terminalFailureReason(): StreamResolveException.Reason? {
-        val reasons = responses.values.map { it?.playabilityStatus?.toFailure()?.terminalReason() }
+        if (failedRequests.isNotEmpty()) return null
+        val reasons =
+            responses.values.map {
+                it
+                    ?.response
+                    ?.playabilityStatus
+                    ?.toFailure()
+                    ?.terminalReason()
+            }
         return reasons.firstOrNull()?.takeIf { reason -> reasons.all { it == reason } }
     }
 
@@ -1624,6 +1662,14 @@ internal class PlayerRequestBudget(
     /** Requests still allowed; zero once the extraction's time is spent, so later passes stop early. */
     val remaining: Int
         get() = if ((-deadline.elapsedNow()).isPositive()) remainingCount.load() else 0
+
+    fun limitRemainingTo(limit: Int) {
+        require(limit >= 0) { "Player request limit must not be negative" }
+        while (true) {
+            val current = remainingCount.load()
+            if (current <= limit || remainingCount.compareAndSet(current, limit)) return
+        }
+    }
 
     fun consume() {
         timeLeft(Duration.INFINITE)

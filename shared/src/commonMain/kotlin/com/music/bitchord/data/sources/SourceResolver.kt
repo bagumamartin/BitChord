@@ -698,6 +698,10 @@ object SourceResolver {
                     // that files its rows by tier should describe them at the tier
                     // this is about to ask for.
                     request = request,
+                    // The recording itself, so a source whose protocol takes the
+                    // title and artist apart from the query can ask a better
+                    // question than the folded words alone.
+                    target = target,
                 )
             } ?: return null
             var matches = TrackMatcher.ranked(candidates, target)

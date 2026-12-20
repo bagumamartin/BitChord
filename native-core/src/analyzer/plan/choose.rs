@@ -21,7 +21,13 @@ use super::{
     MAX_BEATMATCH_STRETCH, MAX_DISCARDED_MUSIC_SECONDS, MIN_CLEARANCE_SECONDS,
     MIN_SMART_DURATION_SECONDS, POST_BLEND_GLIDE_BEATS,
 };
-use crate::mixer::{TransitionPlan, TransitionStyle, MAX_DUCK_DEPTH};
+use crate::mixer::{
+    LoopMixCheck, LoopMixPick, LoopMixPlan, TransitionPlan, TransitionStyle, MAX_DUCK_DEPTH,
+    LOOPMIX_ENTER_BARS, LOOPMIX_EXIT_BARS, LOOPMIX_IN_SEARCH_SEC, LOOPMIX_LOOP_BARS,
+    LOOPMIX_LOOP_LENGTHS, LOOPMIX_MAX_BPM_PER_BAR, LOOPMIX_MAX_RAMP_BARS, LOOPMIX_MAX_SUNG_RUN_SEC,
+    LOOPMIX_MAX_SUNG_SHARE, LOOPMIX_MIN_LOUDNESS, LOOPMIX_MIN_RAMP_BARS, LOOPMIX_OUT_SEARCH_SEC,
+    LOOPMIX_SILENT_RMS,
+};
 
 #[cfg(test)]
 pub(super) fn plan_from(
@@ -30,7 +36,378 @@ pub(super) fn plan_from(
     fade: f64,
     allow_effects: bool,
 ) -> TransitionPlan {
-    plan_from_with_phrase_bars(outgoing, incoming, fade, allow_effects, 0)
+    plan_from_with_phrase_bars(outgoing, incoming, fade, allow_effects, 0, true)
+}
+
+// ---- LoopMix planning (port of upstream `playback.smart.LoopMix`) ----------
+
+/// A candidate loop: bar-aligned start and end in track seconds.
+struct LoopCandidate {
+    start: f64,
+    end: f64,
+}
+
+/// `bars`-bar loops lying in `from`..`to`, aligned to the analysis downbeats
+/// when enough exist, else to the constant grid. A loop whose end lands more
+/// than a quarter beat from `bars` bars on (a missed downbeat between) is
+/// skipped. Port of upstream `LoopMix.loopsBetween`.
+fn loopmix_loops_between(
+    analysis: &Analysis,
+    from: f64,
+    to: f64,
+    bars: u32,
+) -> Vec<LoopCandidate> {
+    let mut loops = Vec::new();
+    let downbeats = &analysis.downbeats;
+    let beat_sec = if analysis.beat_interval > 0.0 {
+        analysis.beat_interval
+    } else if analysis.bpm > 0.0 {
+        60.0 / analysis.bpm
+    } else {
+        return loops;
+    };
+    // With enough detected downbeats, each loop runs from a detected beat 1
+    // to the detected beat 1 `bars` bars on, so its seam is the music's own
+    // bar line however the tempo wanders.
+    if downbeats.len() >= (bars + 1) as usize && analysis.bpm > 0.0 {
+        let beat = 60.0 / analysis.bpm;
+        for &start in downbeats {
+            if start < from {
+                continue;
+            }
+            let target = start + bars as f64 * 4.0 * beat;
+            // Nearest downbeat to the target.
+            let end = downbeats
+                .iter()
+                .min_by(|a, b| {
+                    (*a - target)
+                        .abs()
+                        .partial_cmp(&(*b - target).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .copied()
+                .unwrap_or(target);
+            if (end - target).abs() > beat / 4.0 || end > to {
+                continue;
+            }
+            loops.push(LoopCandidate { start, end });
+        }
+        if !loops.is_empty() {
+            return loops;
+        }
+    }
+    // Fallback: the constant grid from the first downbeat (or first beat).
+    if to < from {
+        return loops;
+    }
+    let anchor = downbeats
+        .first()
+        .copied()
+        .filter(|v| v.is_finite())
+        .or_else(|| Some(analysis.first_beat).filter(|v| v.is_finite()))
+        .unwrap_or(0.0);
+    let bar = beat_sec * 4.0;
+    let length = bars as f64 * bar;
+    let mut t = anchor + ((from - anchor) / bar).ceil() * bar;
+    while t + length <= to {
+        loops.push(LoopCandidate {
+            start: t,
+            end: t + length,
+        });
+        t += bar;
+    }
+    loops
+}
+
+/// Mean energy over `from`..`to` from the energy curve; `None` where the
+/// curve does not reach.
+fn loopmix_mean_energy(analysis: &Analysis, from: f64, to: f64) -> Option<f64> {
+    let curve = &analysis.energy_curve;
+    if curve.is_empty() || to <= from {
+        return None;
+    }
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for point in curve {
+        if point.time >= from && point.time < to && point.energy.is_finite() {
+            sum += point.energy;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count as f64)
+}
+
+/// The RMS of the quietest of a loop's bars, from the energy curve; `None`
+/// where the curve does not reach. Port of upstream `LoopMix.quietestBar`.
+fn loopmix_quietest_bar(analysis: &Analysis, loop_: &LoopCandidate, bars: u32) -> Option<f64> {
+    if analysis.energy_curve.is_empty() {
+        return None;
+    }
+    let bar = (loop_.end - loop_.start) / bars as f64;
+    let mut quietest = f64::INFINITY;
+    for b in 0..bars {
+        let rms = loopmix_mean_energy(
+            analysis,
+            loop_.start + b as f64 * bar,
+            loop_.start + (b + 1) as f64 * bar,
+        )?;
+        quietest = quietest.min(rms);
+    }
+    Some(quietest)
+}
+
+/// How much of `from`..`to` the vocal mask calls sung, and its longest sung
+/// run; `None` when the mask does not cover enough of the window. Port of
+/// upstream `LoopMix.maskStats`, reading the native per-curve-point mask.
+fn loopmix_mask_stats(analysis: &Analysis, from: f64, to: f64) -> Option<(f64, f64)> {
+    let mask = &analysis.vocal_activity_mask;
+    let curve = &analysis.energy_curve;
+    if mask.is_empty() || mask.len() != curve.len() || to <= from {
+        return None;
+    }
+    let mut sung = 0usize;
+    let mut n = 0usize;
+    let mut run = 0usize;
+    let mut longest = 0usize;
+    // Estimate the frame rate from the curve's median gap.
+    let mut gaps: Vec<f64> = curve
+        .windows(2)
+        .map(|w| w[1].time - w[0].time)
+        .filter(|g| g.is_finite() && *g > 0.0)
+        .collect();
+    gaps.sort_by(|a, b| a.total_cmp(b));
+    let frame_sec = gaps.get(gaps.len() / 2).copied().unwrap_or(0.1);
+    let fps = if frame_sec > 0.0 { 1.0 / frame_sec } else { 10.0 };
+    for index in 0..mask.len() {
+        let time = curve[index].time;
+        if !time.is_finite() || time < from || time >= to {
+            continue;
+        }
+        n += 1;
+        if mask[index] > super::VOCAL_ACTIVE_THRESHOLD {
+            sung += 1;
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    // Coverage: how much of the window the mask actually spans.
+    let covered = n as f64 / fps;
+    if covered < (to - from) * crate::mixer::LOOPMIX_MIN_MASK_COVERAGE {
+        return None;
+    }
+    Some((sung as f64 / n as f64, longest as f64 / fps))
+}
+
+/// The first loop (in candidate order) that is instrumental and grooves,
+/// trying 4 bars, then 2, then 1. Port of upstream `LoopMix.firstClean`,
+/// using the vocal mask alone (native-core has no synced lyrics in Analysis).
+fn loopmix_first_clean(
+    analysis: &Analysis,
+    from: f64,
+    to: f64,
+    reverse: bool,
+) -> Option<LoopMixPick> {
+    for &bars in LOOPMIX_LOOP_LENGTHS.iter() {
+        let mut candidates = loopmix_loops_between(analysis, from, to, bars);
+        if reverse {
+            candidates.reverse();
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        // Loudness reference: the 60th-percentile quietest-bar across candidates.
+        let louds: Vec<Option<f64>> = candidates
+            .iter()
+            .map(|c| loopmix_quietest_bar(analysis, c, bars))
+            .collect();
+        let mut known: Vec<f64> = louds.iter().filter_map(|v| *v).collect();
+        known.sort_by(|a, b| a.total_cmp(b));
+        let typical = if known.is_empty() {
+            f64::NAN
+        } else {
+            known[((known.len() - 1) as f64 * 0.6) as usize]
+        };
+        let beat_sec = if analysis.beat_interval > 0.0 {
+            analysis.beat_interval
+        } else {
+            60.0 / analysis.bpm.max(1.0)
+        };
+        for (index, candidate) in candidates.iter().enumerate() {
+            // Groove check: every bar at least MIN_LOUDNESS of the typical loop.
+            if let Some(loud) = louds[index] {
+                if !typical.is_nan()
+                    && (loud < typical * LOOPMIX_MIN_LOUDNESS || loud <= LOOPMIX_SILENT_RMS)
+                {
+                    continue;
+                }
+            }
+            // Instrumental check: the vocal mask must cover the loop and the
+            // beat before it, and find almost nothing sung there.
+            let mask_from = candidate.start - beat_sec;
+            let Some((share, longest_run)) = loopmix_mask_stats(analysis, mask_from, candidate.end)
+            else {
+                continue;
+            };
+            if share > LOOPMIX_MAX_SUNG_SHARE || longest_run > LOOPMIX_MAX_SUNG_RUN_SEC {
+                continue;
+            }
+            let loop_beat = (candidate.end - candidate.start) / (bars * 4) as f64;
+            return Some(LoopMixPick {
+                loop_start: candidate.start,
+                loop_end: candidate.end,
+                bars,
+                beat_sec: loop_beat,
+                bpm: 60.0 / loop_beat,
+                vocal: share,
+                checked_by: LoopMixCheck::Mask,
+            });
+        }
+    }
+    None
+}
+
+/// Build a LoopMix transition plan from two analyses, or `None` when there is
+/// no loop mix to make: either song has no usable grid, or no instrumental
+/// bars at all. Port of upstream `LoopMix.plan`.
+///
+/// `earliest_out_sec` is the earliest the outgoing loop may start (the
+/// playhead plus setup time).
+pub(super) fn loopmix_plan(
+    outgoing: &Analysis,
+    incoming: &Analysis,
+    earliest_out_sec: f64,
+) -> Option<TransitionPlan> {
+    // Both sides need a usable tempo grid.
+    if outgoing.bpm <= 0.0 || outgoing.beat_interval <= 0.0 {
+        return None;
+    }
+    if incoming.bpm <= 0.0 || incoming.beat_interval <= 0.0 {
+        return None;
+    }
+    let out_duration = if outgoing.duration > 0.0 {
+        outgoing.duration
+    } else {
+        outgoing.content_end
+    };
+    let in_duration = if incoming.duration > 0.0 {
+        incoming.duration
+    } else {
+        incoming.content_end
+    };
+    if out_duration <= 0.0 || in_duration <= 0.0 {
+        return None;
+    }
+
+    // Outgoing: the latest instrumental loop that ends before the song does.
+    let out_end = out_duration - 0.5;
+    let out_first = earliest_out_sec.max(out_duration - LOOPMIX_OUT_SEARCH_SEC);
+    let out_pick = loopmix_first_clean(outgoing, out_first, out_end, true)?;
+
+    // Incoming: the earliest instrumental loop in its opening.
+    let in_bar_sec = incoming.beat_interval * 4.0;
+    let in_end = (LOOPMIX_IN_SEARCH_SEC + LOOPMIX_LOOP_BARS as f64 * in_bar_sec)
+        .min(in_duration - 20.0);
+    if in_end <= 0.0 {
+        return None;
+    }
+    let in_pick = loopmix_first_clean(incoming, 0.0, in_end, false)?;
+
+    let out_beat = (out_pick.loop_end - out_pick.loop_start) / (out_pick.bars * 4) as f64;
+    let in_beat = (in_pick.loop_end - in_pick.loop_start) / (in_pick.bars * 4) as f64;
+    let out_bpm = 60.0 / out_beat;
+    let in_bpm = 60.0 / in_beat;
+
+    // Fold: 1, or 2 / 0.5 when double or half time is closer.
+    let fold = [1.0f64, 2.0, 0.5]
+        .iter()
+        .min_by(|a, b| {
+            (in_bpm / **a / out_bpm)
+                .ln()
+                .abs()
+                .partial_cmp(&(in_bpm / **b / out_bpm).ln().abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .copied()
+        .unwrap_or(1.0);
+    let target = in_bpm / fold;
+    let ramp_bars = ((target - out_bpm).abs() / LOOPMIX_MAX_BPM_PER_BAR)
+        .ceil()
+        .max(LOOPMIX_MIN_RAMP_BARS as f64)
+        .min(LOOPMIX_MAX_RAMP_BARS as f64) as u32;
+    // The incoming loop lets go only at its own loop boundary: round the mix
+    // up to whole incoming loops.
+    let in_loop_out_bars = in_pick.bars as f64 / fold;
+    let total_bars = (((LOOPMIX_ENTER_BARS + ramp_bars + LOOPMIX_EXIT_BARS) as f64
+        / in_loop_out_bars)
+        .ceil()
+        * in_loop_out_bars)
+        .round() as u32;
+    let exit_bars = total_bars
+        .saturating_sub(LOOPMIX_ENTER_BARS + ramp_bars);
+
+    let plan = LoopMixPlan {
+        out: out_pick.clone(),
+        inn: in_pick.clone(),
+        fold,
+        enter_bars: LOOPMIX_ENTER_BARS,
+        ramp_bars,
+        exit_bars,
+        total_bars,
+    };
+    let clock = crate::mixer::LoopMixClock::new(plan);
+    let fade_seconds = clock.release_at();
+
+    Some(TransitionPlan {
+        style: TransitionStyle::DjBlend,
+        bass_swap: true,
+        bass_swap_fraction: 0.5,
+        filter_sweep: 0.0,
+        vocal_overlap: 0.0,
+        fade_seconds,
+        outgoing_hold_seconds: 0.0,
+        bridge_start_seconds: 0.0,
+        bridge_seconds: 0.0,
+        bridge_repeats: 0,
+        effect_seconds: 0.0,
+        effect_start_seconds: 0.0,
+        transition_end_seconds: out_pick.loop_start + fade_seconds,
+        cue_seconds: in_pick.loop_start,
+        playback_rate: 1.0,
+        bed_fraction: 0.0,
+        bed_gain_db: 0.0,
+        dip_depth: 0.0,
+        dip_width: 0.0,
+        post_glide_seconds: 0.0,
+        outgoing_duration_seconds: out_duration,
+        beat_seconds: out_beat,
+        reason: format!(
+            "loopmix: out {:.1}s-{:.1}s ({} bars), in {:.1}s-{:.1}s ({} bars), fold={:.1}, ramp={} bars",
+            out_pick.loop_start,
+            out_pick.loop_end,
+            out_pick.bars,
+            in_pick.loop_start,
+            in_pick.loop_end,
+            in_pick.bars,
+            fold,
+            ramp_bars,
+        ),
+        loopmix_out_loop_start: out_pick.loop_start,
+        loopmix_out_loop_end: out_pick.loop_end,
+        loopmix_in_loop_start: in_pick.loop_start,
+        loopmix_in_loop_end: in_pick.loop_end,
+        loopmix_fold: fold,
+        loopmix_enter_bars: LOOPMIX_ENTER_BARS,
+        loopmix_ramp_bars: ramp_bars,
+        loopmix_exit_bars: exit_bars,
+        loopmix_total_bars: total_bars,
+        loopmix_out_bars: out_pick.bars,
+        loopmix_in_bars: in_pick.bars,
+    })
 }
 
 pub(super) fn plan_from_with_phrase_bars(
@@ -39,6 +416,7 @@ pub(super) fn plan_from_with_phrase_bars(
     fade: f64,
     allow_effects: bool,
     phrase_bars: u32,
+    loopmix_enabled: bool,
 ) -> TransitionPlan {
     let entry = incoming_entry(incoming);
     // Upstream `MIN_SMART_DURATION_SECONDS`: a track too short to spend a smart
@@ -100,6 +478,17 @@ pub(super) fn plan_from_with_phrase_bars(
     // blend. Two singers, or a weak grid, stays inside upstream's 8–16 beats.
     let long = long_blend_allowed(outgoing, incoming) && !vocal_conflict;
     let key_distance = key_distance(&trusted_key(outgoing), &trusted_key(incoming));
+    // A loop repeats the handover, so keep the normal tempo, vocal and key
+    // safeguards and respect the session's effect budget. The host's LoopMix
+    // switch gates this technique alone; every other effect is unaffected.
+    if allow_effects && loopmix_enabled && same_beat && long && matches!(tier, Tier::Beatmatched)
+        && key_distance.is_none_or(|d| d <= 4)
+        && outgoing.beat_confidence >= 0.5 && incoming.beat_confidence >= 0.5
+    {
+        if let Some(plan) = loopmix_plan(outgoing, incoming, 0.0) {
+            return plan;
+        }
+    }
     let overlap_beats = if long {
         LONG_BLEND_BEATS as f64
     } else if !vocal_conflict && ((1.0 - ratio).abs() > 0.07 || key_distance.is_some_and(|d| d > 4))
@@ -325,6 +714,17 @@ pub(super) fn plan_from_with_phrase_bars(
         bridge_start_seconds: 0.0,
         bridge_seconds: 0.0,
         bridge_repeats: 0,
+        loopmix_out_loop_start: 0.0,
+        loopmix_out_loop_end: 0.0,
+        loopmix_in_loop_start: 0.0,
+        loopmix_in_loop_end: 0.0,
+        loopmix_fold: 0.0,
+        loopmix_enter_bars: 0,
+        loopmix_ramp_bars: 0,
+        loopmix_exit_bars: 0,
+        loopmix_total_bars: 0,
+        loopmix_out_bars: 0,
+        loopmix_in_bars: 0,
         effect_seconds: 0.0,
         effect_start_seconds: 0.0,
         transition_end_seconds: transition_start + fade_seconds,

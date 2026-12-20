@@ -2,7 +2,9 @@ package com.metrolist.innertubex
 
 import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeLocale
+import com.metrolist.innertubex.models.response.BrowseResponse
 import io.ktor.client.HttpClient
+import io.ktor.client.call.body
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondOk
@@ -11,6 +13,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
@@ -26,6 +29,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -140,7 +147,7 @@ class InnerTubeSessionTest {
         }
 
     @Test
-    fun stalledVisitorProducerTimesOutAndAllowsFreshFlight() =
+    fun stalledVisitorProducerUsesFailureCooldownAndAllowsForcedRefresh() =
         runBlocking {
             var attempts = 0
             val innerTube =
@@ -156,7 +163,11 @@ class InnerTubeSessionTest {
                 )
             try {
                 withTimeout(20_000) {
-                    assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> { innerTube.fetchFreshVisitorData() }
+                    val session = innerTube.sessionSnapshot()
+                    assertNull(innerTube.fetchFreshVisitorData(session))
+                    assertEquals(2, attempts)
+                    assertNull(innerTube.fetchFreshVisitorData(session))
+                    assertEquals(2, attempts)
                     assertEquals("recovered", innerTube.fetchFreshVisitorData())
                 }
                 assertEquals(3, attempts)
@@ -721,6 +732,77 @@ class InnerTubeSessionTest {
             assertEquals("SAPISID=secret", request.headers[HttpHeaders.Cookie])
             assertTrue(request.headers[HttpHeaders.Authorization]?.startsWith("SAPISIDHASH ") == true)
             assertEquals("0", request.headers["X-Goog-AuthUser"])
+            assertNull(request.headers["X-Goog-PageId"])
+        }
+
+    @Test
+    fun brandAccountStatsAndPlayerRequestsNameTheDelegatedPage() =
+        runBlocking {
+            val engine = MockEngine { respondOk() }
+            val innerTube = InnerTube(HttpClient(engine) { install(ContentNegotiation) { json() } })
+            innerTube.replaceSession(
+                cookie = "SAPISID=secret",
+                visitorData = null,
+                dataSyncId = "brand-page",
+                authUser = "0",
+                useLoginForBrowse = true,
+                delegatedSessionId = "brand-page",
+            )
+            val session = innerTube.sessionSnapshot()
+
+            innerTube.registerPlaybackWithSession(
+                YouTubeClient.WEB_REMIX,
+                "https://music.youtube.com/api/stats/playback",
+                "cpn",
+                null,
+                session,
+            )
+            innerTube.registerWatchtimeWithSession(
+                YouTubeClient.WEB_REMIX,
+                "https://music.youtube.com/api/stats/watchtime",
+                "cpn",
+                startTimes = "0",
+                endTimes = "10",
+                currentMediaTime = "10",
+                realTime = "10",
+                final = false,
+                format = null,
+                requestSession = session,
+            )
+            innerTube.playerWithSessionBound(YouTubeClient.WEB_REMIX, "video", null, null, null, null, session)
+
+            assertEquals(3, engine.requestHistory.size)
+            engine.requestHistory.forEach { request ->
+                assertEquals("brand-page", request.headers["X-Goog-PageId"])
+                assertEquals("0", request.headers["X-Goog-AuthUser"])
+            }
+        }
+
+    @Test
+    fun signedOutStatsRegistrationSendsNeitherCookiesNorDelegatedPage() =
+        runBlocking {
+            val engine = MockEngine { respondOk() }
+            val innerTube = InnerTube(HttpClient(engine))
+            innerTube.replaceSession(
+                cookie = null,
+                visitorData = null,
+                dataSyncId = null,
+                authUser = "0",
+                useLoginForBrowse = false,
+                delegatedSessionId = "brand-page",
+            )
+
+            innerTube.registerPlaybackWithSession(
+                YouTubeClient.WEB_REMIX,
+                "https://music.youtube.com/api/stats/playback",
+                "cpn",
+                null,
+                innerTube.sessionSnapshot(),
+            )
+
+            val request = engine.requestHistory.single()
+            assertNull(request.headers[HttpHeaders.Cookie])
+            assertNull(request.headers["X-Goog-PageId"])
         }
 
     @Test
@@ -789,6 +871,7 @@ class InnerTubeSessionTest {
                 MockEngine { request ->
                     assertNull(request.headers[HttpHeaders.Authorization])
                     assertEquals("test-agent", request.headers[HttpHeaders.UserAgent])
+                    assertEquals("identity", request.headers[HttpHeaders.AcceptEncoding])
                     respond("abc", headers = headersOf(HttpHeaders.ContentLength, "3"))
                 }
             val innerTube = InnerTube(HttpClient(engine))
@@ -799,6 +882,7 @@ class InnerTubeSessionTest {
                     mapOf(
                         HttpHeaders.Authorization to "Bearer secret",
                         HttpHeaders.UserAgent to "test-agent",
+                        HttpHeaders.AcceptEncoding to "gzip",
                     ),
                 )
 
@@ -1093,7 +1177,10 @@ class InnerTubeSessionTest {
 
             innerTube.browse(YouTubeClient.WEB_REMIX, browseId = "FEmusic_home")
 
-            assertEquals("en", engine.requestHistory.single().headers[HttpHeaders.AcceptLanguage])
+            val request = engine.requestHistory.single()
+            assertEquals("en", request.headers[HttpHeaders.AcceptLanguage])
+            // InnerTube rejects "gl":"" with HTTP 400.
+            assertTrue("\"gl\":\"\"" !in (request.body as io.ktor.http.content.TextContent).text)
         }
 
     @Test
@@ -1177,6 +1264,104 @@ class InnerTubeSessionTest {
             val body = (request.body as io.ktor.http.content.TextContent).text
             assertTrue(body.contains("\"visitorData\":null"))
             assertFalse(body.contains("visitor-data"))
+        }
+
+    @Test
+    fun browseContinuationUsesResponseVisitorWithoutChangingSession() =
+        runBlocking {
+            for (regionOverride in listOf(false, true)) {
+                // Reduced from the anonymous WEB_REMIX responses recorded for Metrolist #5395.
+                val engine =
+                    MockEngine { request ->
+                        val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                        val payload =
+                            if (body["continuation"]?.jsonPrimitive?.contentOrNull == "track-page") {
+                                """
+                                {
+                                  "responseContext": {"visitorData": "page-visitor"},
+                                  "onResponseReceivedActions": [
+                                    {"appendContinuationItemsAction": {"continuationItems": []}}
+                                  ]
+                                }
+                                """.trimIndent()
+                            } else {
+                                """
+                                {
+                                  "responseContext": {"visitorData": "page-visitor"},
+                                  "contents": {"twoColumnBrowseResultsRenderer": {}}
+                                }
+                                """.trimIndent()
+                            }
+                        respond(payload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                val innerTube =
+                    clientWithContentNegotiation(engine).also {
+                        it.locale = YouTubeLocale(gl = "FR", hl = "fr-FR")
+                        it.visitorData = "session-visitor"
+                        it.regionOverrideActive = regionOverride
+                    }
+                try {
+                    val session = innerTube.sessionSnapshot()
+                    val firstPage =
+                        innerTube.browse(YouTubeClient.WEB_REMIX, browseId = "VLplaylist").body<BrowseResponse>()
+                    val pageVisitor =
+                        firstPage.responseContext
+                            ?.get("visitorData")
+                            ?.jsonPrimitive
+                            ?.contentOrNull
+                    assertEquals("page-visitor", pageVisitor)
+
+                    for ((explicitVisitor, expectedVisitor) in listOf(
+                        pageVisitor to "page-visitor",
+                        "page-\r\nvisitor" to "page-visitor",
+                        "\u0000" to null,
+                        " \r\n " to null,
+                    )) {
+                        val continuation =
+                            innerTube
+                                .browse(YouTubeClient.WEB_REMIX, continuation = "track-page", requestVisitorData = explicitVisitor)
+                                .body<BrowseResponse>()
+                        val request = engine.requestHistory.last()
+                        val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                        val context =
+                            body
+                                .getValue("context")
+                                .jsonObject
+                                .getValue("client")
+                                .jsonObject
+                        assertEquals(expectedVisitor, request.headers["X-Goog-Visitor-Id"])
+                        assertEquals(expectedVisitor, context["visitorData"]?.jsonPrimitive?.contentOrNull)
+                        assertEquals("track-page", body.getValue("continuation").jsonPrimitive.content)
+                        assertEquals("FR", context.getValue("gl").jsonPrimitive.content)
+                        assertEquals("fr-FR", context.getValue("hl").jsonPrimitive.content)
+                        assertEquals(
+                            "page-visitor",
+                            continuation.responseContext
+                                ?.get("visitorData")
+                                ?.jsonPrimitive
+                                ?.contentOrNull,
+                        )
+                        assertEquals(session, innerTube.sessionSnapshot())
+                    }
+
+                    innerTube.browse(YouTubeClient.WEB_REMIX, browseId = "VLanother-playlist", requestVisitorData = null)
+                    val unrelatedRequest = engine.requestHistory.last()
+                    val unrelatedBody = Json.parseToJsonElement((unrelatedRequest.body as TextContent).text).jsonObject
+                    val unrelatedContext =
+                        unrelatedBody
+                            .getValue("context")
+                            .jsonObject
+                            .getValue("client")
+                            .jsonObject
+                    val expectedVisitor = if (regionOverride) null else "session-visitor"
+                    assertEquals(expectedVisitor, unrelatedRequest.headers["X-Goog-Visitor-Id"])
+                    assertEquals(expectedVisitor, unrelatedContext["visitorData"]?.jsonPrimitive?.contentOrNull)
+                    assertEquals(session, innerTube.sessionSnapshot())
+                } finally {
+                    innerTube.close()
+                    innerTube.httpClient.close()
+                }
+            }
         }
 
     @Test

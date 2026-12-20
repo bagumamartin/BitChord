@@ -115,7 +115,10 @@ fn main() {
         hash.update(path.to_string_lossy().as_bytes());
         hash.update(std::fs::read(path).unwrap());
     }
-    let digest = format!("{:x}", hash.finalize());
+    // sha2 0.11: the digest output is `hybrid_array::Array` which does not
+    // implement `LowerHex`; encode the bytes manually.
+    let digest_bytes = hash.finalize();
+    let digest: String = digest_bytes.iter().map(|b| format!("{b:02x}")).collect();
     println!(
         "cargo:rustc-env=BITCHORD_CORE_REVISION={revision}+{}",
         &digest[..12]

@@ -188,4 +188,36 @@ class SpotifyImportTest {
         assertEquals(0, page.read)
         assertNull(total)
     }
+
+    // ---- Language preference -------------------------------------------------
+
+    @Test
+    fun noPreferenceMeansNoLanguageFilter() {
+        assertNull(SpotifyImport.effectiveLanguage(null))
+        assertNull(SpotifyImport.effectiveLanguage(""))
+        assertNull(SpotifyImport.effectiveLanguage("   "))
+        assertNull(SpotifyImport.effectiveLanguage("No Preference"))
+        assertNull(SpotifyImport.effectiveLanguage("no preference"))
+        assertNull(SpotifyImport.effectiveLanguage("Multilingual"))
+        assertNull(SpotifyImport.effectiveLanguage("multilingual"))
+    }
+
+    @Test
+    fun aNamedLanguagePassesThrough() {
+        assertEquals("Tamil", SpotifyImport.effectiveLanguage("Tamil"))
+        assertEquals("Hindi", SpotifyImport.effectiveLanguage("  Hindi  "))
+        assertEquals("English", SpotifyImport.effectiveLanguage("English"))
+    }
+
+    @Test
+    fun languagePreferencesIncludeTheUpstreamSet() {
+        val prefs = SpotifyImport.LANGUAGE_PREFERENCES
+        assertTrue("Tamil" in prefs)
+        assertTrue("Telugu" in prefs)
+        assertTrue("Hindi" in prefs)
+        assertTrue("English" in prefs)
+        assertTrue("Multilingual" in prefs)
+        assertTrue("No Preference" in prefs)
+        assertTrue("Manual / Other" in prefs)
+    }
 }

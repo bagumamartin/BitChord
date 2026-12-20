@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.proxy.ProxyRouter
 import com.music.bitchord.data.sources.addon.AddonClient
 import com.music.bitchord.data.sources.addon.AddonNotFound
 import com.music.bitchord.data.sources.addon.AddonStream
@@ -84,12 +85,19 @@ class AddonSource(override val config: SourceConfig) : MusicSource, ConfigBacked
         limit: Int,
         waitForAll: Boolean,
         request: StreamRequest?,
+        target: TrackMatcher.Target?,
     ): List<Song> {
         // An addon that asks to be used only on a lossless-capable output sits
         // out while the listener is on, say, AirPods — its own rule, not ours.
         if (request != null && !outputPermitted()) return emptyList()
         val tier = request?.tier ?: AddonClient.TIER_HIGH
-        val result = client.search(query, tier)
+        val result = client.search(
+            query,
+            tier,
+            // The track's own metadata, not the query's folded words.
+            title = target?.title.orEmpty(),
+            artist = target?.artist.orEmpty(),
+        )
         result.exceptionOrNull()?.let { failure ->
             // A miss is not worth a line; anything else is, because this is the
             // only place that knows why an addon did not answer.
@@ -117,6 +125,10 @@ class AddonSource(override val config: SourceConfig) : MusicSource, ConfigBacked
             return null
         }
         val answer = result.getOrNull() ?: return null
+        // The stream URL is often on a CDN rather than the addon's own host;
+        // the fetch that follows should take the same proxy route as the
+        // request that produced it.
+        ProxyRouter.rememberStreamHost(config.id, answer.url)
         return answer.toSourceStream(config.id, request)
     }
 

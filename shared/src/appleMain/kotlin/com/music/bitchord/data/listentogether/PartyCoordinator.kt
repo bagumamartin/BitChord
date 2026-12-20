@@ -2,8 +2,11 @@ package com.music.bitchord.data.listentogether
 
 import kotlin.concurrent.Volatile
 import com.music.bitchord.BuildDefaults
+import com.music.bitchord.data.auth.AccountStore
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.InstallId
+import com.music.bitchord.data.settings.PlatformSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import kotlinx.coroutines.CancellationException
@@ -15,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * The one place a Listen Together session is owned.
@@ -76,7 +81,19 @@ object PartyCoordinator {
     /** One client, not one per call: each would bring its own connection pool. */
     private val client = HttpClient(Darwin)
 
-    private val api = PartyClient(scope = scope, client = client, localNowMs = { localNowMs() })
+    private val api = PartyClient(
+        scope = scope,
+        client = client,
+        localNowMs = { localNowMs() },
+        clientProvider = { url -> ProxyHttpClients.clientFor(url) },
+    )
+    private val membershipStore = PartyMembershipStore.platform()
+    private val pseudonymSecretMutex = Mutex()
+
+    @Volatile
+    private var cachedPseudonymSecret: String? = null
+
+    private const val KEY_PSEUDONYM_SECRET = "pseudonym_secret"
 
     /**
      * Monotonic, boot-relative milliseconds.
@@ -133,12 +150,16 @@ object PartyCoordinator {
 
     private var socketJob: Job? = null
 
+    /** Identifies the socket allowed to mutate the current membership. */
+    @Volatile
+    private var socketGeneration = 0L
+
     /**
      * The party this device is in.
      *
      * Public because it holds the **token**, which is the credential for the socket
      * and the only thing that makes this device's membership real. The token is never
-     * displayed and never leaves the process.
+     * displayed or written to ordinary preferences; its saved copy is Keychain-only.
      */
     @Volatile
     var membership: PartyMembership? = null
@@ -220,33 +241,50 @@ object PartyCoordinator {
      */
     @Throws(PartyException::class, CancellationException::class)
     suspend fun create(nickname: String, autoplay: Boolean): PartyMembership {
-        val identity = identity(nickname)
+        val target = base()
         val result = call {
-            api.create(base(), identity.userId, identity.deviceId, identity.displayName, identity.avatarUrl, autoplay)
+            val identity = identity(nickname, target)
+            api.create(target, identity.userId, identity.deviceId, identity.displayName, identity.avatarUrl, autoplay)
         }
-        join(result)
+        join(result, target)
         return result
     }
 
     /**
-     * Join an existing party by its code.
+     * Join an existing party by its code, reclaiming this device's membership when
+     * the server still holds it.
      *
-     * Leaving a current party first is deliberate rather than incidental: a device in
-     * two parties at once would be counted twice against two member limits and would
-     * be told about playbacks it is not playing. A failure to leave is not allowed to
-     * stop the switch — the target is what the listener asked for, and the server
-     * expires an abandoned membership on its own — but it is recorded, because
-     * "you are still in the old party" is worth knowing.
+     * A live membership for the same canonical server and code is kept while the
+     * join is attempted, and its token is sent as the bearer credential required by
+     * upstream 1.11.1. A different current party is left first, as before. A saved
+     * credential is considered only for the same server and code, so switching
+     * servers never forwards a bearer token to a different deployment.
      */
     @Throws(PartyException::class, CancellationException::class)
     suspend fun join(code: String, nickname: String): PartyMembership {
         val cleaned = code.trim().uppercase()
-        leave()
-        val identity = identity(nickname)
+        val target = base()
+        val current = membership
+        val live = current?.let { PartyCredential(_session.serverBase, it.code, it.token) }
+        val rejoinToken = membershipStore.tokenFor(target, cleaned, live)
+        val sameLiveParty = current != null &&
+            PartyPseudonyms.canonicalServer(_session.serverBase) == PartyPseudonyms.canonicalServer(target) &&
+            current.code.trim().equals(cleaned, ignoreCase = true)
+        if (current != null && !sameLiveParty) leave()
+
         val result = call {
-            api.join(base(), cleaned, identity.userId, identity.deviceId, identity.displayName, identity.avatarUrl)
+            val identity = identity(nickname, target)
+            api.join(
+                base = target,
+                code = cleaned,
+                userId = identity.userId,
+                deviceId = identity.deviceId,
+                displayName = identity.displayName,
+                avatarUrl = identity.avatarUrl,
+                rejoinToken = rejoinToken,
+            )
         }
-        join(result)
+        join(result, target)
         return result
     }
 
@@ -321,65 +359,77 @@ object PartyCoordinator {
 
     // ---- The socket --------------------------------------------------------
 
-    /**
-     * Open the socket for [party] and stay in it until it ends.
-     *
-     * Every frame goes through [PartySession.apply], and the three things that are
-     * true of a frame rather than of the state are done here: a pong measures the
-     * clock, a queue the session does not hold is asked for again, and a `bye` ends
-     * the session rather than the socket.
-     */
-    private fun join(party: PartyMembership) {
+    /** Open the socket for [party] on the server that granted the membership. */
+    private fun join(party: PartyMembership, serverBase: String) {
         disconnect()
+        val generation = socketGeneration
         membership = party
-        val base = party.serverBase()
-        _session.begin(serverBase = base, code = party.code)
+        _session.begin(serverBase = serverBase, code = party.code)
+        membershipStore.save(PartyCredential(serverBase, party.code, party.token))
         publish()
         socketJob = scope.launch {
-            PartySocketBridge.connect(base, party.code, party.token) { json ->
-                onFrame(json)
-            }
+            PartySocketBridge.connect(
+                base = serverBase,
+                code = party.code,
+                token = party.token,
+                frameHandler = { json ->
+                    if (generation == socketGeneration) onFrame(json)
+                },
+                terminalHandler = { error ->
+                    if (generation == socketGeneration) onTerminal(error)
+                },
+            )
         }
     }
 
-    /**
-     * The server this membership was granted by.
-     *
-     * Taken from the session rather than recomputed, and the reason is a bug worth
-     * naming: the address in [ServerSelection] is the result of a *probe*, and a
-     * probe can land on the built-in server while the listener is joined to their
-     * own. Opening the socket against the probe's answer rather than the one the
-     * membership came from connects to a server that has never heard of this party.
-     */
-    private fun PartyMembership.serverBase(): String =
-        ServerUrl.parseAndNormalize(_server.value.base).normalizedOrNull
-            ?.takeIf { it.isNotEmpty() }
-            ?: base()
-
-    private fun onFrame(json: String) {
+    /** A null frame is an unexpected transport drop, not a server decision. */
+    private fun onFrame(json: String?) {
+        if (json == null) {
+            _session.reconnecting()
+            publish()
+            return
+        }
         val frame = PartyFrameCodec.decode(json) ?: return
         if (frame is PartyFrame.Pong) {
             _session.recordPong(frame.clientMs, frame.serverMs, localNowMs())
         }
         val applied = _session.apply(frame)
         if (applied is PartySession.Applied.Queue) _session.queueRefetchSent()
-        if (applied is PartySession.Applied.Left) {
-            // A `bye` is a decision, so the membership goes with it. The token is for
-            // a session that has ended, and keeping it would leave a credential lying
-            // around for a party this device is no longer in.
-            membership = null
-            socketJob = null
-        }
+        if (applied is PartySession.Applied.Left) endMembership()
         publish()
     }
 
-    /** End the socket and the session, and forget the membership. */
-    fun disconnect() {
+    /** Map a terminal socket handshake refusal onto the portable session policy. */
+    private fun onTerminal(error: String) {
+        val message = when (error) {
+            "bad_token" -> "This device is not a member of that party."
+            "no_such_party" -> "No party with that code."
+            else -> "The party server ended this membership."
+        }
+        val applied = _session.apply(PartyFrame.Failure(error = error, message = message))
+        if (applied is PartySession.Applied.Left) endMembership()
+        publish()
+    }
+
+    /** Stop reconnecting and forget the credential without erasing the reason. */
+    private fun endMembership() {
+        socketGeneration += 1
         socketJob?.cancel()
         socketJob = null
         PartySocketBridge.stop()
-        _session.reset()
         membership = null
+        membershipStore.clear()
+    }
+
+    /** End the socket and the session, and forget the membership and saved token. */
+    fun disconnect() {
+        socketGeneration += 1
+        socketJob?.cancel()
+        socketJob = null
+        PartySocketBridge.stop()
+        membership = null
+        membershipStore.clear()
+        _session.reset()
         publish()
     }
 
@@ -467,22 +517,58 @@ object PartyCoordinator {
         return ServerUrl.parseAndNormalize(fallback).normalizedOrNull.orEmpty()
     }
 
-    /**
-     * Who this device is to the server.
-     *
-     * The device id is this install's, and the user id is a digest of the account when
-     * there is one. See [PartyIdentityFactory] for why the two are separate and why
-     * the account is optional.
-     */
-    private fun identity(nickname: String): PartyIdentity {
-        val account = AppSettings.partyAccount.value
+    /** Who this device is to one particular server. */
+    private suspend fun identity(nickname: String, serverBase: String): PartyIdentity {
+        if (serverBase.isBlank()) {
+            throw PartyException(null, "no_server", "Set the party server address first.")
+        }
+        val selection = AccountStore.activeSelection()
+        val fallback = AppSettings.partyAccount.value
+        val account = selection?.account
+        val profile = selection?.profile
         return PartyIdentityFactory.resolve(
-            deviceId = InstallId.get(),
+            installId = InstallId.get(),
+            serverBase = serverBase,
+            pseudonymSecret = pseudonymSecret(),
             nickname = nickname,
-            accountName = account?.name,
-            accountEmail = account?.email,
-            accountAvatarUrl = account?.avatarUrl,
+            accountName = profile?.name?.takeIf { it.isNotBlank() }
+                ?: account?.name?.takeIf { it.isNotBlank() }
+                ?: fallback?.name,
+            accountEmail = account?.email?.takeIf { it.isNotBlank() } ?: fallback?.email,
+            accountAvatarUrl = profile?.avatar ?: fallback?.avatarUrl,
+            accountId = account?.accountId,
+            profileId = profile?.profileId,
+        ) ?: throw PartyException(
+            null,
+            "identity_unavailable",
+            "Secure identity storage is unavailable. Unlock the device and try again.",
         )
+    }
+
+    /**
+     * Return the verified derivation key, migrating a legacy plain preference only
+     * after the Keychain write succeeds. Failures are not cached, so unlocking the
+     * device can recover on the next attempt; concurrent first use shares one key.
+     */
+    private suspend fun pseudonymSecret(): String? {
+        cachedPseudonymSecret?.let { return it }
+        return pseudonymSecretMutex.withLock {
+            cachedPseudonymSecret ?: PartySecretStore(
+                readSecure = {
+                    val stored = PlatformSettings.readSecret(KEY_PSEUDONYM_SECRET)
+                    if (stored.available) stored.value else null
+                },
+                writeSecureVerified = { value ->
+                    PlatformSettings.writeSecret(KEY_PSEUDONYM_SECRET, value)
+                },
+                readLegacy = {
+                    PlatformSettings.getString(KEY_PSEUDONYM_SECRET, "").ifBlank { null }
+                },
+                removeLegacy = {
+                    PlatformSettings.putString(KEY_PSEUDONYM_SECRET, "")
+                },
+            ).secretOrNull()?.also { cachedPseudonymSecret = it }
+        }
     }
 
     // ---- Plumbing ----------------------------------------------------------

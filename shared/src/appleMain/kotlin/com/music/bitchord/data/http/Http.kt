@@ -5,11 +5,6 @@ import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
-import io.ktor.client.plugins.HttpSend
-import io.ktor.client.plugins.plugin
-import io.ktor.client.request.HttpRequestBuilder
-import io.ktor.http.URLBuilder
-import io.ktor.http.takeFrom
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.forms.FormDataContent
@@ -25,6 +20,11 @@ import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import com.music.bitchord.data.innertube.PlayerClient
+import com.music.bitchord.data.proxy.ClientRoute
+import com.music.bitchord.data.proxy.ProxyHttpClients
+import com.music.bitchord.data.proxy.crossRouteReroute
+import com.music.bitchord.data.proxy.installProxyAwareRedirects
+import com.music.bitchord.data.proxy.walkCrossRouteRedirects
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.Parameters
@@ -117,42 +117,33 @@ actual object Http {
         expectSuccess = false
         followRedirects = false
     }.apply {
-        plugin(HttpSend).intercept { initial ->
-            if (initial.attributes.getOrNull(com.music.bitchord.data.sources.addon.AddonSessionTransport.noRedirects) == true) {
-                return@intercept execute(initial)
-            }
-            var request = initial
-            var call = execute(request)
-            repeat(5) {
-                if (call.response.status.value !in setOf(301, 302, 303, 307, 308) ||
-                    request.method !in setOf(HttpMethod.Get, HttpMethod.Head)) return@intercept call
-                val location = call.response.headers["Location"] ?: return@intercept call
-                val from = request.url.build().toString()
-                val destination = URLBuilder(request.url).apply { takeFrom(location) }.build().toString()
-                val hasProviderCookie = cookieJar.cookies?.filterIsInstance<NSHTTPCookie>()?.any { cookie ->
-                    val host = request.url.host.lowercase()
-                    val domain = cookie.domain.removePrefix(".").lowercase()
-                    host == domain || host.endsWith(".$domain")
-                } == true
-                val credentials = hasProviderCookie || request.headers.names().any {
-                    it.equals("Authorization", true) || it.equals("Cookie", true) || it.startsWith("X-Goog-", true)
-                }
-                if (!CredentialPolicy.mayRedirect(from, destination, credentials)) return@intercept call
-                val next = HttpRequestBuilder().apply {
-                    takeFrom(request)
-                    url.takeFrom(destination)
-                    if (!CredentialPolicy.sameOrigin(from, destination)) {
-                        listOf("Authorization", "Cookie", "Origin", "X-Origin", "Referer", "X-Goog-Visitor-Id", "X-Goog-PageId", "X-Goog-AuthUser")
-                            .forEach { headers.remove(it) }
-                    }
-                }
-                call.response.bodyAsChannel().cancel(null)
-                request = next
-                call = execute(request)
-            }
-            call
+        // The shared redirect walk, gated on the direct route: a hop is
+        // followed on this session only while both ends resolve to Direct and
+        // CredentialPolicy allows it. A hop to a proxied or broken route is
+        // handed back as the 3xx it is — following it here would connect
+        // direct around a configured proxy — and the seam walks it by hand
+        // onto the client the table decides (see walkCrossRouteRedirects).
+        installProxyAwareRedirects(ClientRoute.Direct) { request ->
+            hasProviderCookieForHost(request.url.host)
         }
     }
+
+    /**
+     * Whether the jar holds a provider cookie that would ride a request to
+     * [host]. Jar cookies count as credentials for redirect policy, exactly
+     * as the interceptor's own check counts them.
+     */
+    private fun hasProviderCookieForHost(host: String?): Boolean {
+        val name = host?.lowercase() ?: return false
+        return cookieJar.cookies?.filterIsInstance<NSHTTPCookie>()?.any { cookie ->
+            val domain = cookie.domain.removePrefix(".").lowercase()
+            name == domain || name.endsWith(".$domain")
+        } == true
+    }
+
+    /** The same check for a full URL, for the seam's cross-route walk. */
+    private fun hasProviderCookieForUrl(url: String): Boolean =
+        hasProviderCookieForHost(runCatching { io.ktor.http.Url(url).host }.getOrNull())
 
     /** Throws for a non-2xx, standing in for what `expectSuccess = true` would. */
     private fun HttpResponse.requireSuccess(what: String) {
@@ -162,6 +153,17 @@ actual object Http {
         }
     }
 
+    /**
+     * The client [url] must be fetched with, honouring the proxy route table.
+     *
+     * Every outbound request this object makes goes through here rather than
+     * touching [client] directly: a configured proxy — global or per-source —
+     * is actually routed through, and a broken route fails the call before any
+     * connection is planned rather than silently connecting direct.
+     */
+    private suspend fun clientFor(url: String): HttpClient =
+        ProxyHttpClients.clientFor(url)
+
     @Throws(Exception::class)
     actual suspend fun postJson(
         url: String,
@@ -169,7 +171,7 @@ actual object Http {
         headers: Map<String, String>,
         query: Map<String, String>,
         timeoutMillis: Long,
-    ): String = client.post(url) {
+    ): String = clientFor(url).post(url) {
         contentType(ContentType.Application.Json)
         setBody(body)
         timeout {
@@ -186,13 +188,17 @@ actual object Http {
         headers: Map<String, String>,
         query: Map<String, String>,
         timeoutMillis: Long,
-    ): String = client.get(url) {
-        timeout {
-            requestTimeoutMillis = timeoutMillis
-            connectTimeoutMillis = 20_000
+    ): String = walkCrossRouteRedirects(
+        url, HttpMethod.Get, headers, query, hasProviderCookie = ::hasProviderCookieForUrl,
+    ) { currentUrl, currentHeaders, currentQuery ->
+        clientFor(currentUrl).get(currentUrl) {
+            timeout {
+                requestTimeoutMillis = timeoutMillis
+                connectTimeoutMillis = 20_000
+            }
+            currentHeaders.forEach { (key, value) -> header(key, value) }
+            currentQuery.forEach { (key, value) -> parameter(key, value) }
         }
-        headers.forEach { (key, value) -> header(key, value) }
-        query.forEach { (key, value) -> parameter(key, value) }
     }.also { it.requireSuccess("GET $url") }.bodyAsText()
 
     @Throws(Exception::class)
@@ -201,13 +207,17 @@ actual object Http {
         headers: Map<String, String>,
         query: Map<String, String>,
         timeoutMillis: Long,
-    ): Int = client.get(url) {
-        timeout {
-            requestTimeoutMillis = timeoutMillis
-            connectTimeoutMillis = 20_000
+    ): Int = walkCrossRouteRedirects(
+        url, HttpMethod.Get, headers, query, hasProviderCookie = ::hasProviderCookieForUrl,
+    ) { currentUrl, currentHeaders, currentQuery ->
+        clientFor(currentUrl).get(currentUrl) {
+            timeout {
+                requestTimeoutMillis = timeoutMillis
+                connectTimeoutMillis = 20_000
+            }
+            currentHeaders.forEach { (key, value) -> header(key, value) }
+            currentQuery.forEach { (key, value) -> parameter(key, value) }
         }
-        headers.forEach { (key, value) -> header(key, value) }
-        query.forEach { (key, value) -> parameter(key, value) }
     }.status.value
 
     @Throws(Exception::class)
@@ -215,12 +225,16 @@ actual object Http {
         url: String,
         headers: Map<String, String>,
         timeoutMillis: Long,
-    ): ByteArray = client.get(url) {
-        timeout {
-            requestTimeoutMillis = timeoutMillis
-            connectTimeoutMillis = 20_000
+    ): ByteArray = walkCrossRouteRedirects(
+        url, HttpMethod.Get, headers, emptyMap(), hasProviderCookie = ::hasProviderCookieForUrl,
+    ) { currentUrl, currentHeaders, _ ->
+        clientFor(currentUrl).get(currentUrl) {
+            timeout {
+                requestTimeoutMillis = timeoutMillis
+                connectTimeoutMillis = 20_000
+            }
+            currentHeaders.forEach { (key, value) -> header(key, value) }
         }
-        headers.forEach { (key, value) -> header(key, value) }
     }.also { it.requireSuccess("GET $url") }.bodyAsBytes()
 
     @Throws(Exception::class)
@@ -229,7 +243,7 @@ actual object Http {
         fields: Map<String, String>,
         headers: Map<String, String>,
         timeoutMillis: Long,
-    ): String = client.post(url) {
+    ): String = clientFor(url).post(url) {
         timeout {
             requestTimeoutMillis = timeoutMillis
             connectTimeoutMillis = 20_000
@@ -247,13 +261,17 @@ actual object Http {
         query: Map<String, String>,
         timeoutMillis: Long,
     ): RawHttpText {
-        val response = client.get(url) {
-            timeout {
-                requestTimeoutMillis = timeoutMillis
-                connectTimeoutMillis = 8_000
+        val response = walkCrossRouteRedirects(
+            url, HttpMethod.Get, headers, query, hasProviderCookie = ::hasProviderCookieForUrl,
+        ) { currentUrl, currentHeaders, currentQuery ->
+            clientFor(currentUrl).get(currentUrl) {
+                timeout {
+                    requestTimeoutMillis = timeoutMillis
+                    connectTimeoutMillis = 8_000
+                }
+                currentHeaders.forEach { (key, value) -> header(key, value) }
+                currentQuery.forEach { (key, value) -> parameter(key, value) }
             }
-            headers.forEach { (key, value) -> header(key, value) }
-            query.forEach { (key, value) -> parameter(key, value) }
         }
         val body = runCatching { response.bodyAsText() }.getOrNull()
         return RawHttpText(status = response.status.value, body = body)
@@ -267,7 +285,7 @@ actual object Http {
         headers: Map<String, String>,
         timeoutMillis: Long,
     ): RawHttpBytes {
-        val response = client.post(url) {
+        val response = clientFor(url).post(url) {
             timeout {
                 requestTimeoutMillis = timeoutMillis
                 connectTimeoutMillis = 8_000
@@ -296,22 +314,25 @@ actual object Http {
         headers: Map<String, String>,
         timeoutMillis: Long,
     ): RawHttpText {
-        val response = client.request(url) {
-            // Set on the builder rather than passed to `request`, because Ktor 3
-            // has no `request(url, method)` overload — and a WebDAV method is a
-            // perfectly ordinary token, so naming it is better than reaching for
-            // the one verb Ktor does have an overload for. Qualified because this
-            // function's own parameter is called `method` too, and Kotlin binds the
-            // nearer one.
-            this.method = HttpMethod(method)
-            timeout {
-                requestTimeoutMillis = timeoutMillis
-                connectTimeoutMillis = 20_000
-            }
-            headers.forEach { (key, value) -> header(key, value) }
-            if (body != null) {
-                header("Content-Type", "application/xml; charset=utf-8")
-                setBody(body)
+        val httpMethod = HttpMethod(method)
+        val response = walkCrossRouteRedirects(
+            url, httpMethod, headers, emptyMap(), hasProviderCookie = ::hasProviderCookieForUrl,
+        ) { currentUrl, currentHeaders, _ ->
+            clientFor(currentUrl).request(currentUrl) {
+                // Set on the builder rather than passed to `request`, because Ktor 3
+                // has no `request(url, method)` overload — and a WebDAV method is a
+                // perfectly ordinary token, so naming it is better than reaching for
+                // the one verb Ktor does have an overload for.
+                this.method = httpMethod
+                timeout {
+                    requestTimeoutMillis = timeoutMillis
+                    connectTimeoutMillis = 20_000
+                }
+                currentHeaders.forEach { (key, value) -> header(key, value) }
+                if (body != null) {
+                    header("Content-Type", "application/xml; charset=utf-8")
+                    setBody(body)
+                }
             }
         }
         val text = runCatching { response.bodyAsText() }.getOrNull()
@@ -327,20 +348,25 @@ actual object Http {
         headers: Map<String, String>,
         timeoutMillis: Long,
     ): RawHttpBytes {
-        val response = client.request(url) {
-            this.method = HttpMethod(method)
-            timeout {
-                // A hundred-megabyte FLAC on a slow connection is minutes, not
-                // seconds. The connect bound still applies, so a dead server is
-                // refused promptly rather than after the whole timeout.
-                requestTimeoutMillis = timeoutMillis
-                connectTimeoutMillis = 20_000
+        val httpMethod = HttpMethod(method)
+        val response = walkCrossRouteRedirects(
+            url, httpMethod, headers, emptyMap(), hasProviderCookie = ::hasProviderCookieForUrl,
+        ) { currentUrl, currentHeaders, _ ->
+            clientFor(currentUrl).request(currentUrl) {
+                this.method = httpMethod
+                timeout {
+                    // A hundred-megabyte FLAC on a slow connection is minutes, not
+                    // seconds. The connect bound still applies, so a dead server is
+                    // refused promptly rather than after the whole timeout.
+                    requestTimeoutMillis = timeoutMillis
+                    connectTimeoutMillis = 20_000
+                }
+                currentHeaders.forEach { (key, value) ->
+                    if (!key.equals("Content-Type", ignoreCase = true)) header(key, value)
+                }
+                header("Content-Type", contentType)
+                setBody(body)
             }
-            headers.forEach { (key, value) ->
-                if (!key.equals("Content-Type", ignoreCase = true)) header(key, value)
-            }
-            header("Content-Type", contentType)
-            setBody(body)
         }
         val bytes = runCatching { response.bodyAsBytes() }.getOrNull()
         return RawHttpBytes(
@@ -356,14 +382,38 @@ actual object Http {
         headers: Map<String, String>,
         maxBytes: Int,
         timeoutMillis: Long,
+    ): RawHttpBytes = getBytesRawWalking(url, headers, maxBytes, timeoutMillis, hop = 0)
+
+    /**
+     * [getBytesRaw] with the cross-route walk folded in. The walk lives inside
+     * the execute block because the bounded read only exists there; a rerouted
+     * hop re-enters this function on the client the table decides for the
+     * destination, so the bound on bytes read is preserved per hop rather than
+     * defeated by buffering the body through another client's pipeline.
+     */
+    private suspend fun getBytesRawWalking(
+        url: String,
+        headers: Map<String, String>,
+        maxBytes: Int,
+        timeoutMillis: Long,
+        hop: Int,
     ): RawHttpBytes {
-        return client.prepareGet(url) {
+        return clientFor(url).prepareGet(url) {
             timeout {
                 requestTimeoutMillis = timeoutMillis
                 connectTimeoutMillis = 20_000
             }
             headers.forEach { (key, value) -> header(key, value) }
         }.execute { response ->
+        val reroute = crossRouteReroute(
+            response, HttpMethod.Get, headers, hop, ::hasProviderCookieForUrl,
+        )
+        if (reroute != null) {
+            runCatching { response.bodyAsChannel().cancel(null) }
+            return@execute getBytesRawWalking(
+                reroute.destination, reroute.headers, maxBytes, timeoutMillis, hop + 1,
+            )
+        }
         val bytes = if (maxBytes >= Int.MAX_VALUE) {
             runCatching { response.bodyAsBytes() }.getOrNull()
         } else {
@@ -495,10 +545,14 @@ actual object Http {
         headers: Map<String, String>,
         from: Long,
         length: Long,
-    ): HttpResponse = client.get(url) {
-        header("Range", "bytes=$from-${from + length - 1}")
-        timeout { requestTimeoutMillis = PROBE_TIMEOUT_MS }
-        headers.forEach { (key, value) -> header(key, value) }
+    ): HttpResponse = walkCrossRouteRedirects(
+        url, HttpMethod.Get, headers, emptyMap(), hasProviderCookie = ::hasProviderCookieForUrl,
+    ) { currentUrl, currentHeaders, _ ->
+        clientFor(currentUrl).get(currentUrl) {
+            header("Range", "bytes=$from-${from + length - 1}")
+            timeout { requestTimeoutMillis = PROBE_TIMEOUT_MS }
+            currentHeaders.forEach { (key, value) -> header(key, value) }
+        }
     }
 
     /** Read [PROBE_READ_BYTES] then cancel — do not drain the full ranged body. */

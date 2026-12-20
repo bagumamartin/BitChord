@@ -9,7 +9,8 @@ import kotlinx.serialization.json.Json
 
 /**
  * The signed-in accounts, and which YouTube identity is active, as Swift sees
- * it. Upstream `AuthStore` + `AccountSessions`, ported whole.
+ * it. Upstream `AuthStore` + `AccountSessions` + `AccountTransition`, ported
+ * whole.
  *
  * ## Why accounts are stored as one JSON blob
  *
@@ -46,6 +47,26 @@ object AccountStore {
     private val json = Json { ignoreUnknownKeys = true }
 
     private const val KEY = "account_sessions"
+    private const val KEY_TRANSITION_FROM = "account_transition_from"
+    private const val KEY_TRANSITION_TO = "account_transition_to"
+    private const val KEY_TRANSITION_STARTED_AT = "account_transition_started_at"
+
+    /**
+     * The journal of an in-flight account switch, persisted beside the accounts
+     * it moves between. Written before a switch moves anything and cleared once
+     * the target is active, so a process death in between is detectable on the
+     * next launch — see [recoverPendingTransition]. Upstream keeps the same
+     * journal in its `EncryptedPrefs`; here the secrets seam is the Keychain.
+     */
+    private val transitionJournal = AccountTransitionJournal(
+        fromKey = KEY_TRANSITION_FROM,
+        toKey = KEY_TRANSITION_TO,
+        startedKey = KEY_TRANSITION_STARTED_AT,
+        readString = { key -> PlatformSettings.getSecret(key) },
+        writeString = { key, value -> PlatformSettings.putSecret(key, value) },
+        readLong = { key -> PlatformSettings.getSecret(key)?.toLongOrNull() ?: 0L },
+        writeLong = { key, value -> PlatformSettings.putSecret(key, value.toString()) },
+    )
 
     /** The active account belongs with the accounts it selects. Older installs
      * stored only the list; [load] accepts that shape and upgrades on next save. */
@@ -102,10 +123,67 @@ object AccountStore {
     }
 
     /** Reapply the saved cookie and channel at launch or after a rejected
-     * candidate. No write is made, so a locked Keychain is left untouched. */
+     * candidate. No write is made, so a locked Keychain is left untouched.
+     * Recovery of an interrupted switch is [recoverPendingTransition], which
+     * the launch path calls before this. */
     fun restore() {
         accounts()
         apply()
+    }
+
+    // ---- Account-switch journal --------------------------------------------
+
+    /** Records that a switch to [to] is beginning. Called before anything moves. */
+    fun beginTransition(from: String?, to: String) = transitionJournal.begin(from, to)
+
+    /** Clears the journal once the switch has completed or been abandoned. */
+    fun clearTransition() = transitionJournal.clear()
+
+    fun hasPendingTransition(): Boolean = transitionJournal.hasPending()
+
+    fun pendingTransition(): AccountTransition? = transitionJournal.pending()
+
+    /**
+     * Finishes or rolls back an account switch that died mid-flight. Called at
+     * launch, before the saved state is put into effect, so the first cookie
+     * applied is the recovered one. Upstream
+     * `MainViewModel.recoverPendingAccountTransition`, ported whole.
+     *
+     * Returns false when no switch was in flight. A switch whose target is
+     * still stored is resumed from the target's own recorded state; one whose
+     * target is gone rolls back to the source; one whose target already became
+     * active (the process died after the save but before the journal was
+     * cleared) is simply forgotten. A resume that cannot be persisted leaves
+     * the journal in place for the next launch rather than half-applying.
+     */
+    fun recoverPendingTransition(): Boolean {
+        val transition = pendingTransition() ?: return false
+        val all = accounts()
+        val available = all.map { it.accountId }.toSet()
+        when {
+            AccountTransitionRules.shouldClear(transition, activeAccountId) -> {
+                clearTransition()
+            }
+            AccountTransitionRules.isRecoverable(transition, available) -> {
+                val target = all.first { it.accountId == transition.to }
+                select(
+                    target.accountId,
+                    target.activeProfileId ?: target.profiles.firstOrNull()?.profileId,
+                )
+            }
+            else -> {
+                val rollback = AccountTransitionRules.rollbackTarget(transition, available)
+                clearTransition()
+                if (rollback != null && rollback in available) {
+                    val source = all.first { it.accountId == rollback }
+                    select(
+                        source.accountId,
+                        source.activeProfileId ?: source.profiles.firstOrNull()?.profileId,
+                    )
+                }
+            }
+        }
+        return true
     }
 
     /**
@@ -137,13 +215,20 @@ object AccountStore {
         )
         val at = all.indexOfFirst { it.accountId == id }
         if (at >= 0) all[at] = session else all.add(session)
+        // Journal the switch before the selection moves, so a process death
+        // before the save is recovered on the next launch rather than leaving
+        // the new account's state interleaved with the old one's.
+        val switching = activeAccountId != id
+        if (switching) beginTransition(activeAccountId, id)
         activeAccountId = id
         activeProfileId = session.activeProfileId
         if (!save(all)) {
+            // The journal stays recorded: recovery resumes or rolls back.
             load()
             return false
         }
         apply()
+        if (switching) clearTransition()
         return true
     }
 
@@ -169,6 +254,13 @@ object AccountStore {
             return false
         }
         apply()
+        // A journal naming the forgotten account can never complete or roll
+        // back to it, and the selection has already moved to whatever remains:
+        // clear it here rather than replaying a dead switch on the next launch.
+        val pending = pendingTransition()
+        if (pending != null && (pending.to == accountId || pending.from == accountId)) {
+            clearTransition()
+        }
         return true
     }
 
@@ -187,6 +279,11 @@ object AccountStore {
         // Set only after the account is known to exist, so a selection naming a
         // forgotten account cannot leave the headers pointing at a cookie that
         // is no longer stored.
+        // An account switch is journaled before anything moves; a profile change
+        // inside one account is not a switch — the session epoch already
+        // isolates it — so it carries no journal entry.
+        val switching = activeAccountId != account.accountId
+        if (switching) beginTransition(activeAccountId, account.accountId)
         activeAccountId = account.accountId
         val profile = account.profiles.firstOrNull { it.profileId == profileId }
         activeProfileId = profile?.profileId
@@ -197,10 +294,12 @@ object AccountStore {
                 it
             }
         })) {
+            // The journal stays recorded: recovery resumes or rolls back.
             load()
             return false
         }
         apply()
+        if (switching) clearTransition()
         return true
     }
 

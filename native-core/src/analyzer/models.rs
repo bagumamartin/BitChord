@@ -168,7 +168,9 @@ fn digest(path: &str) -> String {
                 if count == 0 { break; }
                 hasher.update(&bytes[..count]);
             }
-            format!("{:x}", hasher.finalize())
+            // sha2 0.11: digest output no longer implements `LowerHex`.
+            let digest = hasher.finalize();
+            digest.iter().map(|b| format!("{b:02x}")).collect()
         }
         Err(_) => "missing".into(),
     }

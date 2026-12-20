@@ -451,6 +451,53 @@ class SabrCoreTest {
     }
 
     @Test
+    fun videoVariantsSkipWebmWhenTheHostCannotPlayIt() {
+        fun video(
+            itag: Int,
+            height: Int,
+            bitrate: Int,
+            mimeType: String,
+        ) = PlayerResponse.StreamingData.Format(
+            itag = itag,
+            mimeType = mimeType,
+            bitrate = bitrate,
+            width = height * 16 / 9,
+            height = height,
+            lastModified = "200",
+        )
+        val selected = video(136, 720, 1_000_000, "video/mp4; codecs=\"avc1\"")
+        val base = bootstrapPlayerResponse()
+        val streaming = checkNotNull(base.streamingData)
+        val response =
+            base.copy(
+                streamingData =
+                    streaming.copy(
+                        adaptiveFormats =
+                            streaming.adaptiveFormats +
+                                listOf(
+                                    selected,
+                                    video(247, 720, 800_000, "video/webm; codecs=\"vp9\""),
+                                    video(313, 2160, 9_000_000, "video/webm; codecs=\"vp9\""),
+                                ),
+                    ),
+            )
+
+        fun variants(allowWebmVideo: Boolean) =
+            response
+                .toSabrBootstrap(
+                    clientId = 3,
+                    clientVersion = "1",
+                    audioFormat = bootstrapAudioFormat(),
+                    videoFormat = selected,
+                    allowWebmVideo = allowWebmVideo,
+                ).videoVariants
+                .map { it.height to it.format.itag }
+
+        assertEquals(listOf(720 to 247, 2160 to 313), variants(allowWebmVideo = true).filter { it.first >= 720 })
+        assertEquals(listOf(720 to 136), variants(allowWebmVideo = false).filter { it.first >= 720 })
+    }
+
+    @Test
     fun sabrUrlRejectsUnexpectedPathsAndUserInfo() {
         assertFailsWith<SabrProtocolException> {
             requireAllowedSabrUrl("https://example.googlevideo.com/not-videoplayback")
@@ -650,6 +697,78 @@ class SabrCoreTest {
         processor.finish()
 
         assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun processorDiscardsSelectedPayloadWithoutAllocatingMediaBuffers() {
+        val processor =
+            SabrUmpProcessor(
+                shouldDiscardMedia = { true },
+                maxCollectedSegmentSize = 8_192,
+                maxPendingMediaBytes = 1,
+                maxResponseMediaBytes = 8_192,
+            )
+        val response =
+            umpPart(UmpPartType.MEDIA_HEADER, mediaHeader(contentLength = 8_192)) +
+                umpPart(UmpPartType.MEDIA, byteArrayOf(1) + ByteArray(8_192)) +
+                umpPart(UmpPartType.MEDIA_END, byteArrayOf(1)) +
+                umpPart(UmpPartType.END_OF_TRACK, byteArrayOf())
+        val events = mutableListOf<SabrEvent>()
+        for (chunk in response.asList().chunked(101)) {
+            events += processor.feed(chunk.toByteArray())
+            assertEquals(0, processor.retainedMediaBufferCount)
+        }
+        processor.finish()
+        assertEquals(1, events.filterIsInstance<SabrEvent.MediaHeader>().size)
+        assertTrue(events.none { it is SabrEvent.Segment })
+        assertEquals(SabrEvent.EndOfTrack, events.last())
+    }
+
+    @Test
+    fun processorRejectsInvalidDiscardedSelectedHeaders() {
+        for (header in listOf(mediaHeader(compression = 1), mediaHeader(contentLength = 5))) {
+            val processor = SabrUmpProcessor(shouldDiscardMedia = { true }, maxCollectedSegmentSize = 4)
+            assertFailsWith<SabrProtocolException> { processor.feed(umpPart(UmpPartType.MEDIA_HEADER, header)) }
+        }
+    }
+
+    @Test
+    fun processorValidatesDiscardedSelectedPayloads() {
+        val invalidPayloads =
+            listOf(
+                4 to byteArrayOf(1, 2, 3),
+                4 to byteArrayOf(1, 2, 3, 4, 5),
+                0 to byteArrayOf(1, 2, 3, 4, 5),
+                0 to byteArrayOf(),
+            )
+        for ((contentLength, payload) in invalidPayloads) {
+            val processor = SabrUmpProcessor(shouldDiscardMedia = { true }, maxCollectedSegmentSize = 4)
+            val response =
+                umpPart(UmpPartType.MEDIA_HEADER, mediaHeader(contentLength = contentLength)) +
+                    umpPart(UmpPartType.MEDIA, byteArrayOf(1) + payload) +
+                    umpPart(UmpPartType.MEDIA_END, byteArrayOf(1))
+            assertFailsWith<SabrProtocolException> { processor.feed(response) }
+        }
+    }
+
+    @Test
+    fun processorCountsDiscardedSelectedMediaTowardResponseLimit() {
+        val processor = SabrUmpProcessor(shouldDiscardMedia = { true }, maxResponseMediaBytes = 5)
+        val response =
+            umpPart(UmpPartType.MEDIA_HEADER, mediaHeader(contentLength = 3)) +
+                umpPart(UmpPartType.MEDIA, byteArrayOf(1, 1, 2, 3)) +
+                umpPart(UmpPartType.MEDIA_END, byteArrayOf(1))
+        processor.feed(response)
+        val error = assertFailsWith<SabrProtocolException> { processor.feed(response) }
+        assertEquals("SABR response media exceeded the memory limit", error.message)
+        assertEquals(0, processor.retainedMediaBufferCount)
+
+        processor.resetForNextResponse()
+        processor.feed(response)
+        processor.finish()
+
+        val rawLimit = SabrUmpProcessor(shouldDiscardMedia = { true }, maxResponseBytes = response.size.toLong() - 1)
+        assertFailsWith<SabrProtocolException> { rawLimit.feed(response) }
     }
 
     @Test

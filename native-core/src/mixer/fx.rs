@@ -494,6 +494,80 @@ fn glide(from: f64, to: f64, amount: f64) -> f64 {
     from * (to / from).powf(amount.clamp(0.0, 1.0))
 }
 
+// ---- LoopMix envelopes (port of upstream `LoopMixSession.build` gains) -----
+
+/// The outgoing deck's gain at mix time `t`, from the upstream envelope:
+/// unity through the entry, falling to 0.6 across the ramp, then to 0 at the
+/// release. Smoothed over `HANDOVER_SEC` at t0.
+pub(crate) fn loopmix_out_gain(
+    t: f64,
+    enter_end: f64,
+    ramp_end: f64,
+    release_at: f64,
+    handover_sec: f64,
+) -> f32 {
+    let gain = if t < enter_end {
+        1.0
+    } else if t < ramp_end {
+        1.0 + (0.6 - 1.0) * (t - enter_end) / (ramp_end - enter_end).max(1e-9)
+    } else if t < release_at {
+        0.6 * (1.0 - (t - ramp_end) / (release_at - ramp_end).max(1e-9))
+    } else {
+        0.0
+    };
+    let smoothed = if t < handover_sec && handover_sec > 0.0 {
+        gain * (t / handover_sec)
+    } else {
+        gain
+    };
+    smoothed as f32
+}
+
+/// The incoming deck's gain at mix time `t`: 0 at t0, rising to 0.55 at the
+/// entry end, then to unity at the ramp end.
+pub(crate) fn loopmix_in_gain(t: f64, enter_end: f64, ramp_end: f64) -> f32 {
+    let gain = if t < enter_end {
+        0.55 * (t / enter_end.max(1e-9))
+    } else if t < ramp_end {
+        0.55 + (1.0 - 0.55) * (t - enter_end) / (ramp_end - enter_end).max(1e-9)
+    } else {
+        1.0
+    };
+    gain as f32
+}
+
+/// The bass-swap progress at mix time `t`: 0 before the swap window, 1 after
+/// it. The swap runs over one bar centred on the ramp midpoint.
+pub(crate) fn loopmix_bass_swap_progress(t: f64, handoff_at: f64, swap_bar: f64) -> f64 {
+    let from = handoff_at - swap_bar / 2.0;
+    let to = handoff_at + swap_bar / 2.0;
+    ((t - from) / (to - from).max(1e-9)).clamp(0.0, 1.0)
+}
+
+/// The outgoing's high-pass drain cutoff at mix time `t`: exponential from
+/// `FROM_HZ` at the ramp end to `TO_HZ` at the release. Returns `OFF_HZ`
+/// (filter bypassed) before the ramp ends.
+pub(crate) fn loopmix_out_high_pass_hz(
+    t: f64,
+    ramp_end: f64,
+    release_at: f64,
+    from_hz: f64,
+    to_hz: f64,
+    off_hz: f32,
+) -> f32 {
+    if t < ramp_end {
+        return off_hz;
+    }
+    let p = ((t - ramp_end) / (release_at - ramp_end).max(1e-9)).clamp(0.0, 1.0);
+    (from_hz * (to_hz / from_hz).powf(p)) as f32
+}
+
+/// Maps a bass-cut amount (0 = full bass, 1 = fully cut) to a high-pass
+/// cutoff frequency, for the TransitionFilter's high-pass stage.
+pub(crate) fn loopmix_bass_cut_hz(cut: f64, off_hz: f32) -> f32 {
+    (off_hz as f64 + (250.0 - off_hz as f64) * cut.clamp(0.0, 1.0)) as f32
+}
+
 /// Feedback delay with the repeats darkened and thinned on every pass, the way
 /// a tape or dub echo loses top and bottom — so the tail sits behind the new
 /// record instead of fighting its kick and its vocal.

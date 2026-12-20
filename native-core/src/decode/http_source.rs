@@ -4,9 +4,38 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use symphonia::core::io::MediaSource;
+
+/// The app-wide HTTP proxy, set from the Swift/Kotlin layer via
+/// [`set_http_proxy`]. `None` means direct connections.
+///
+/// The native decoder fetches stream media over ureq, which does not share
+/// the platform URLSession the rest of the app uses. Without this hook the
+/// media path would connect direct even when the user configured a proxy —
+/// the exact bypass the proxy setting exists to prevent.
+static HTTP_PROXY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn proxy_cell() -> &'static Mutex<Option<String>> {
+    HTTP_PROXY.get_or_init(|| Mutex::new(None))
+}
+
+/// Sets the app-wide HTTP proxy URL (e.g. `http://user:pass@host:port`), or
+/// `None` to connect directly. Called from the app layer whenever the global
+/// proxy setting changes. Per-source overrides are resolved app-side before
+/// the URL reaches the decoder; the decoder only needs the endpoint that
+/// applies to the URL it is fetching.
+pub fn set_http_proxy(proxy_url: Option<String>) {
+    if let Ok(mut guard) = proxy_cell().lock() {
+        *guard = proxy_url;
+    }
+}
+
+/// The current proxy URL, if any.
+fn current_proxy() -> Option<String> {
+    proxy_cell().lock().ok()?.clone()
+}
 
 pub(super) struct StreamBuffer {
     pub(super) data: Vec<u8>,
@@ -140,6 +169,28 @@ pub(super) fn fetch_loop(
     generation: u64,
 ) {
     let result = (|| -> Result<(), String> {
+        // ureq 3.x: timeouts live on the Agent, not the request builder.
+        // One agent per fetch loop; each ranged chunk reuses it.
+        let mut config_builder = ureq::Agent::config_builder()
+            .tls_config(ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build())
+            .timeout_global(Some(std::time::Duration::from_secs(20)));
+        // Honour the app-wide proxy setting: a configured proxy is routed
+        // through, and a proxy URL that fails to parse fails the fetch rather
+        // than silently connecting direct.
+        if let Some(proxy_url) = current_proxy() {
+            match ureq::Proxy::new(&proxy_url) {
+                Ok(proxy) => {
+                    config_builder = config_builder.proxy(Some(proxy));
+                }
+                Err(e) => {
+                    return Err(format!("proxy URL invalid: {e}"));
+                }
+            }
+        }
+        let agent: ureq::Agent = config_builder.build().into();
         let mut pos = from;
         loop {
             if state.kill.load(Ordering::SeqCst)
@@ -155,24 +206,31 @@ pub(super) fn fetch_loop(
                 .map(|t| (pos + HTTP_CHUNK - 1).min(t.saturating_sub(1)))
                 .unwrap_or(pos + HTTP_CHUNK - 1);
             let range = format!("bytes={pos}-{end}");
-            let mut req = ureq::get(&url)
-                .timeout(std::time::Duration::from_secs(20))
-                .set("Range", &range);
+            // ureq 3.x: `.set()` was renamed to `.header()`.
+            let mut req = agent.get(&url).header("Range", &range);
             for (key, value) in &headers {
-                req = req.set(key, value);
+                req = req.header(key, value);
             }
             let response = match req.call() {
                 Ok(r) => r,
                 // Past EOF (MP4 probe seeking to moov, or a CDN that does not
                 // honour a range past Content-Length). Same as a clean end.
-                Err(ureq::Error::Status(416, _)) => return Ok(()),
+                // ureq 3.x: `Error::Status(code, response)` became
+                // `Error::StatusCode(code)` — the response is no longer carried.
+                Err(ureq::Error::StatusCode(416)) => return Ok(()),
                 Err(e) => return Err(format!("GET: {e}")),
             };
 
             {
                 let mut buf = lock_buf(&state.buffer);
                 if buf.total_len.is_none() {
-                    if let Some(range) = response.header("content-range") {
+                    // ureq 3.x: responses are `http::Response<Body>`; headers
+                    // are read through the `http` crate's HeaderMap.
+                    if let Some(range) = response
+                        .headers()
+                        .get("content-range")
+                        .and_then(|v| v.to_str().ok())
+                    {
                         if let Some(total) =
                             range.rsplit('/').next().and_then(|t| t.parse::<u64>().ok())
                         {
@@ -181,7 +239,9 @@ pub(super) fn fetch_loop(
                             }
                         }
                     } else if let Some(len) = response
-                        .header("content-length")
+                        .headers()
+                        .get("content-length")
+                        .and_then(|v| v.to_str().ok())
                         .and_then(|l| l.parse::<u64>().ok())
                     {
                         buf.total_len = Some(pos + len);
@@ -189,7 +249,9 @@ pub(super) fn fetch_loop(
                 }
             }
 
-            let mut reader = response.into_reader();
+            // ureq 3.x: `response.into_reader()` became
+            // `response.into_body().into_reader()`.
+            let mut reader = response.into_body().into_reader();
             let mut chunk = [0u8; 64 * 1024];
             let mut got: u64 = 0;
             loop {
@@ -337,5 +399,53 @@ impl Drop for HttpMediaSource {
         if let Some(handle) = lock_handle(&self.fetcher).take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_defaults_to_none() {
+        // The cell starts empty; a fresh process connects direct.
+        // (Other tests may have set it, so we only assert the setter round-trips.)
+        set_http_proxy(None);
+        assert!(current_proxy().is_none());
+    }
+
+    #[test]
+    fn proxy_set_and_clear_round_trips() {
+        set_http_proxy(Some("http://proxy.example:8080".to_string()));
+        assert_eq!(
+            current_proxy().as_deref(),
+            Some("http://proxy.example:8080")
+        );
+        set_http_proxy(None);
+        assert!(current_proxy().is_none());
+    }
+
+    #[test]
+    fn proxy_with_credentials_round_trips() {
+        let url = "http://user:p%40ss%3Aword@proxy.example:8080";
+        set_http_proxy(Some(url.to_string()));
+        assert_eq!(current_proxy().as_deref(), Some(url));
+        set_http_proxy(None);
+    }
+
+    #[test]
+    fn socks5_proxy_url_round_trips() {
+        let url = "socks5://proxy.example:1080";
+        set_http_proxy(Some(url.to_string()));
+        assert_eq!(current_proxy().as_deref(), Some(url));
+        set_http_proxy(None);
+    }
+
+    #[test]
+    fn invalid_proxy_url_fails_at_agent_build() {
+        // A URL with no scheme and no host is rejected by ureq::Proxy::new.
+        // The fetch loop turns that into an error rather than falling back
+        // to a direct connection.
+        assert!(ureq::Proxy::new("://missing-scheme-and-host").is_err());
     }
 }

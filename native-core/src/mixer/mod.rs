@@ -34,6 +34,7 @@ pub use deck::{
     MAX_TRANSITION_BOOST_DB, MAX_TRANSITION_MATCH_DB, MIN_LOUDNESS_GAIN_DB,
 };
 pub use state::NerdSnapshot;
+pub(crate) use types::{LOOPMIX_LOOP_BARS, LOOPMIX_LOOP_LENGTHS, LOOPMIX_ENTER_BARS, LOOPMIX_EXIT_BARS, LOOPMIX_SETTLE_BARS, LOOPMIX_MAX_BPM_PER_BAR, LOOPMIX_MIN_RAMP_BARS, LOOPMIX_MAX_RAMP_BARS, LOOPMIX_MAX_SUNG_SHARE, LOOPMIX_MAX_SUNG_RUN_SEC, LOOPMIX_MIN_MASK_COVERAGE, LOOPMIX_MIN_LOUDNESS, LOOPMIX_SILENT_RMS, LOOPMIX_OUT_SEARCH_SEC, LOOPMIX_IN_SEARCH_SEC, LOOPMIX_HANDOVER_SEC, LOOPMIX_BASS_CUT_DB, LOOPMIX_HIGH_PASS_FROM_HZ, LOOPMIX_HIGH_PASS_TO_HZ, LoopMixCheck, LoopMixPick, LoopMixPlan, LoopMixClock, LoopMixSide};
 pub use types::{
     Command, EngineEvents, QueuedTrack, TrackInfo, TrackSource, TransitionPlan, TransitionStyle,
 };
@@ -46,6 +47,7 @@ use crossbeam_channel::Receiver;
 use rtrb::Producer;
 
 use crate::eq::EqualizerProcessor;
+use crate::sing::SingProcessor;
 use crate::sound::{Clarity, ClarityTuning, LoudnessMode, Protector, SoundMode};
 
 use commands::handle_command;
@@ -195,6 +197,7 @@ pub fn run_mixer(
         clarity_tuning: ClarityTuning::default(),
         clarity: Clarity::new(device_rate),
         protector: Protector::new(device_rate),
+        sing: SingProcessor::new(device_rate),
         pipeline_tail_frames: 0,
         output_generation: 0,
         queue_target_ms: 250,

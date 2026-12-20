@@ -13,12 +13,18 @@
 //! Symphonia 0.6.1 has no bundled Opus decoder, so the one missing codec is
 //! supplied by the libopus adapter. This lets configured sources serve WebM and
 //! Ogg Opus directly instead of forcing an AAC fallback.
+//!
+//! Symphonia also has no DSD support of any kind, so DSF/DFF files are decoded
+//! by `dsd` ahead of the probe: 1-bit DSD decimated to 176.4 kHz float PCM,
+//! which every later stage treats like any other hi-res PCM track.
 
 #[cfg(target_vendor = "apple")]
 mod apple_aac;
 mod codec;
+pub(crate) mod dsd;
 mod growing_file;
 mod http_source;
+pub use http_source::set_http_proxy;
 mod opus;
 mod pcm;
 pub mod resampler;
@@ -28,6 +34,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 
 use symphonia::core::audio::Channels;
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS};
@@ -64,7 +71,21 @@ impl SourceKind {
 }
 
 /// Fully decoded stream state for one track.
+///
+/// Two decoders sit behind this one type: the symphonia pipeline for every
+/// container symphonia knows, and the DSD decimator for DSF/DFF, which
+/// symphonia cannot probe at all. Callers cannot tell them apart.
 pub struct SymphoniaDecoder {
+    inner: DecoderInner,
+}
+
+enum DecoderInner {
+    Symphonia(SymphoniaState),
+    Dsd(dsd::DsdDecoder<MediaSourceStream<'static>>),
+}
+
+/// The symphonia pipeline's state for one track.
+struct SymphoniaState {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
@@ -160,6 +181,145 @@ impl SymphoniaDecoder {
             }
         }
 
+        // DSF and DFF get their own decoder ahead of the probe: symphonia has
+        // no DSD support of any kind, so without this a .dsf/.dff fails to
+        // sniff. The magic is content, not extension — a renamed file still
+        // decodes, and a .dsf that is really something else still probes.
+        let mut mss = mss;
+        let mut magic = [0u8; 4];
+        let is_dsd = matches!(mss.read(&mut magic), Ok(4)) && dsd::sniff_magic(&magic);
+        mss.seek(SeekFrom::Start(0))
+            .map_err(|e| DecodeError(format!("rewind: {e}")))?;
+        if is_dsd {
+            let decoder = dsd::DsdDecoder::open(mss)?;
+            let label = match source {
+                SourceKind::Path(p) => p.rsplit('/').next().unwrap_or(p),
+                SourceKind::Url(_) => "url",
+            };
+            log::info!(
+                "opened {label}: codec={} rate={} ch={} bits=1 duration={:.3}s (DSD)",
+                decoder.codec(),
+                decoder.sample_rate(),
+                decoder.channels(),
+                decoder.duration_seconds().unwrap_or(0.0)
+            );
+            return Ok(Self {
+                inner: DecoderInner::Dsd(decoder),
+            });
+        }
+
+        Ok(Self {
+            inner: DecoderInner::Symphonia(SymphoniaState::open(mss, hint, source)?),
+        })
+    }
+
+    /// Packet payload rate over the decoded window; a VBR estimate, not a claim.
+    pub fn estimated_kbps(&self) -> Option<u32> {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.estimated_kbps(),
+            DecoderInner::Dsd(d) => d.estimated_kbps(),
+        }
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.sample_rate(),
+            DecoderInner::Dsd(d) => d.sample_rate(),
+        }
+    }
+
+    pub fn channels(&self) -> usize {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.channels(),
+            DecoderInner::Dsd(d) => d.channels(),
+        }
+    }
+
+    pub fn codec(&self) -> &str {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.codec(),
+            DecoderInner::Dsd(d) => d.codec(),
+        }
+    }
+
+    pub fn bit_depth(&self) -> u32 {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.bit_depth(),
+            DecoderInner::Dsd(d) => d.bit_depth(),
+        }
+    }
+
+    /// Source-domain duration in seconds, when the container declares it.
+    pub fn duration_seconds(&self) -> Option<f64> {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.duration_seconds(),
+            DecoderInner::Dsd(d) => d.duration_seconds(),
+        }
+    }
+
+    /// Source-domain frames decoded since open/last seek.
+    pub fn decoded_frames(&self) -> u64 {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.decoded_frames(),
+            DecoderInner::Dsd(d) => d.decoded_frames(),
+        }
+    }
+
+    /// Source-domain position of the next frame returned to the caller.
+    /// A compressed seek keeps decoder preroll pending until the first read,
+    /// but those discarded frames must not move the playback position back.
+    pub fn position_seconds(&self) -> f64 {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.position_seconds(),
+            DecoderInner::Dsd(d) => d.position_seconds(),
+        }
+    }
+
+    pub fn sanitized_samples(&self) -> u64 {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.sanitized_samples(),
+            DecoderInner::Dsd(d) => d.sanitized_samples(),
+        }
+    }
+
+    pub fn implementation(&self) -> &str {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.implementation(),
+            DecoderInner::Dsd(d) => d.implementation(),
+        }
+    }
+
+    pub fn layout(&self) -> String {
+        match &self.inner {
+            DecoderInner::Symphonia(s) => s.layout(),
+            DecoderInner::Dsd(d) => d.layout(),
+        }
+    }
+
+    /// Seeks to `seconds` in source time.
+    pub fn seek_seconds(&mut self, seconds: f64) -> Result<(), DecodeError> {
+        match &mut self.inner {
+            DecoderInner::Symphonia(s) => s.seek_seconds(seconds),
+            DecoderInner::Dsd(d) => d.seek_seconds(seconds),
+        }
+    }
+
+    /// Reads up to `max_frames` source-domain frames as interleaved stereo
+    /// f32 (mono is upmixed; >2 channels fold onto L/R). Empty slice = EOS.
+    pub fn read_stereo(&mut self, max_frames: usize) -> Result<Vec<f32>, DecodeError> {
+        match &mut self.inner {
+            DecoderInner::Symphonia(s) => s.read_stereo(max_frames),
+            DecoderInner::Dsd(d) => d.read_stereo(max_frames),
+        }
+    }
+}
+
+impl SymphoniaState {
+    fn open(
+        mss: MediaSourceStream<'static>,
+        hint: Hint,
+        source: &SourceKind,
+    ) -> Result<Self, DecodeError> {
         let probe = symphonia::default::get_probe();
         let format = probe
             .probe(

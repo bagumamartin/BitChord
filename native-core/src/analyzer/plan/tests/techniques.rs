@@ -382,3 +382,33 @@ fn effect_earned_only_for_a_real_clash() {
     assert!(effect_earned(true, 0.0));
     assert!(effect_earned(false, 0.071));
 }
+
+/// A pair that clears every LoopMix gate: the same confident 120 BPM grid on
+/// both sides, the same key, a long blend allowed, and flat instrumental
+/// energy so a clean loop exists on each side.
+fn loopmix_pair() -> (Analysis, Analysis) {
+    let seconds = 200.0;
+    let mut out = matched(0.0, seconds);
+    with_vocal_curve(&mut out, seconds, 0.0);
+    let mut inc = matched(0.0, seconds);
+    with_vocal_curve(&mut inc, seconds, 0.0);
+    (out, inc)
+}
+
+#[test]
+fn loopmix_needs_the_host_switch_on_top_of_the_musical_gates() {
+    let (out, inc) = loopmix_pair();
+    let enabled = plan_from_with_phrase_bars(&out, &inc, 8.0, true, 0, true);
+    assert!(
+        enabled.is_loopmix(),
+        "the pair clears every musical gate, so LoopMix should run: {:?} {}",
+        enabled.style,
+        enabled.reason
+    );
+    let disabled = plan_from_with_phrase_bars(&out, &inc, 8.0, true, 0, false);
+    assert!(
+        !disabled.is_loopmix(),
+        "LoopMix ran with the host switch off: {}",
+        disabled.reason
+    );
+}

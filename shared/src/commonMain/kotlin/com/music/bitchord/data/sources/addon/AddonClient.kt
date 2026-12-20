@@ -1,9 +1,17 @@
 package com.music.bitchord.data.sources.addon
 
 import com.music.bitchord.data.DebugLog
-import com.music.bitchord.data.http.Http
+import com.music.bitchord.data.http.CredentialPolicy
+import com.music.bitchord.data.proxy.ProxyHttpClients
+import com.music.bitchord.data.sources.SourceHostPolicy
 import com.music.bitchord.data.sources.percent
 import com.music.bitchord.data.sources.module.SharedCalls
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.URLBuilder
+import io.ktor.http.takeFrom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -128,11 +136,23 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
      * The protocol has no limit parameter — an addon returns what it returns — so
      * trimming the list is the caller's job. Nothing else here is negotiable
      * either: the spec fixes the path, the parameter name and the shape coming back.
+     *
+     * [title] and [artist], when known, go along as their own parameters beside
+     * `q`. `q` mixes the two into one string, so an addon cannot tell which words
+     * name the singer; given them apart it can keep the right recording of a
+     * title several artists have sung. An addon that does not read them ignores
+     * them, as it does any unknown parameter.
      */
-    suspend fun search(query: String, tier: String): Result<List<AddonTrack>> {
+    suspend fun search(
+        query: String,
+        tier: String,
+        title: String = "",
+        artist: String = "",
+    ): Result<List<AddonTrack>> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return Result.success(emptyList())
-        val params = settingsFor(tier)
+        val params = settingsFor(tier) +
+            listOf("title" to title.trim(), "artist" to artist.trim()).filter { it.second.isNotEmpty() }
         val identity = cacheIdentity().getOrElse { return Result.failure(it) }
         return searches.get(
             // The parameters are in the key because they are in the request: the
@@ -279,6 +299,7 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
      */
     private suspend fun body(url: String): String = withContext(Dispatchers.Default) {
         var attempt = 0
+        var redirects = 0
         var requestUrl = AddonRefresh.rewrite(url, baseUrl, refreshUrl)
         var renewed = false
         while (true) {
@@ -288,12 +309,30 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
             }
 
             val wait = try {
-                val response = Http.getRaw(
-                    url = requestUrl,
-                    headers = mapOf("Accept" to "application/json", "User-Agent" to USER_AGENT),
-                    timeoutMillis = CALL_TIMEOUT_MS,
-                )
+                // The address is judged on every hop, not once at the top: a
+                // renewal rewrite or a redirect names a new host, and each one
+                // has to pass the same gate the original did.
+                SourceHostPolicy.refusalFor(requestUrl)?.let { throw AddonException(it) }
+                // The proxy gate lives in performGet: every hop asks
+                // [ProxyHttpClients] for the client its own route decides, so a
+                // configured proxy is actually routed through rather than
+                // silently bypassed, and a broken route fails the call here
+                // instead of connecting direct.
+                val response = performGet(requestUrl)
                 when {
+                    response.status in 300..399 -> {
+                        // Followed by hand because the shared interceptor would
+                        // otherwise walk them silently: the addon's address can
+                        // carry a token in its path, and where a redirect goes —
+                        // and how many times — is a decision this protocol makes
+                        // with its eyes open.
+                        val next = response.location?.let { redirectTarget(requestUrl, it) }
+                            ?: throw AddonException("Addon redirect without a usable Location")
+                        redirects++
+                        if (redirects > MAX_REDIRECTS) throw AddonException("Addon redirected too many times")
+                        requestUrl = next
+                        continue
+                    }
                     response.status in 200..299 ->
                         return@withContext response.body?.takeIf { it.isNotBlank() }
                             ?: throw AddonException("Empty response")
@@ -314,7 +353,7 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
                     response.status >= 500 -> throw AddonUnavailable("HTTP ${response.status}")
                     response.status != 429 -> throw AddonException("HTTP ${response.status}")
                     attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting BitChord")
-                    else -> retryAfter(response.body, attempt)
+                    else -> retryAfter(response.retryAfter, response.body, attempt)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -333,15 +372,68 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
     }
 
     /**
+     * One GET through the client this address's proxy route decides, answering
+     * status, `Location` and body.
+     *
+     * [ProxyHttpClients.clientFor] is the per-hop proxy gate: it throws before
+     * any connection is planned when the route is broken or unsupported, and
+     * otherwise hands back a client whose session actually carries the route's
+     * proxy — the shared client takes a proxy only as a whole-session
+     * configuration and cannot. Made on that client directly rather than
+     * through the shared raw-text seam because the raw seam carries no response
+     * headers — and a redirect is only followable by hand when the `Location`
+     * that names its target can be read. The [AddonSessionTransport.noRedirects]
+     * attribute keeps the shared interceptor's own redirect walk out of
+     * direct-route calls; proxied clients never install that interceptor.
+     */
+    private suspend fun performGet(url: String): AddonResponse =
+        ProxyHttpClients.clientFor(url).prepareGet(url) {
+            attributes.put(AddonSessionTransport.noRedirects, true)
+            timeout {
+                requestTimeoutMillis = CALL_TIMEOUT_MS
+                connectTimeoutMillis = 8_000
+            }
+            header("Accept", "application/json")
+            header("User-Agent", USER_AGENT)
+        }.execute { response ->
+            AddonResponse(
+                status = response.status.value,
+                location = response.headers["Location"],
+                retryAfter = response.headers["Retry-After"],
+                body = runCatching { response.bodyAsText() }.getOrNull(),
+            )
+        }
+
+    /**
+     * Where a redirect points, resolved against the URL that produced it, or
+     * null when the target is unusable.
+     *
+     * The shared [CredentialPolicy] rules apply: http(s) only, no credentials
+     * embedded in the target, and never a downgrade from https to plain http —
+     * an addon's token rides in its URL path, and a silent downgrade would put
+     * it on the wire in the clear.
+     */
+    private fun redirectTarget(currentUrl: String, location: String): String? {
+        val next = runCatching {
+            URLBuilder(currentUrl).apply { takeFrom(location) }.build().toString()
+        }.getOrNull() ?: return null
+        return next.takeIf { CredentialPolicy.mayRedirect(currentUrl, it, carriesCredentials = false) }
+    }
+
+    /**
      * How long to wait after a 429.
      *
-     * `Retry-After` is a response *header*, which the shared `Http` seam does not
-     * currently surface, so the header is not available here and the exponential
-     * backoff stands on its own. Recorded rather than worked around: the honest fix
-     * is for [Http.getRaw] to carry response headers, which every caller of a
-     * rate-limited API would then get.
+     * `Retry-After` is believed when sent — it is a response *header*, which
+     * [performGet] surfaces even though the shared raw-text seam does not.
+     * Otherwise the wait doubles from the backoff base, with the body's own
+     * `retryAfter` hint (some hosts put it in JSON rather than the header) as a
+     * second opinion. All three are capped, so a rate-limited addon delays a
+     * track rather than stalling it.
      */
-    private fun retryAfter(body: String?, attempt: Int): Duration {
+    private fun retryAfter(header: String?, body: String?, attempt: Int): Duration {
+        header?.trim()?.toDoubleOrNull()?.let {
+            return (it.seconds).coerceIn(BACKOFF_BASE, BACKOFF_CAP)
+        }
         body?.let { text ->
             Regex("\"retryAfter\"\\s*:\\s*([0-9.]+)", RegexOption.IGNORE_CASE)
                 .find(text)?.groupValues?.get(1)?.toDoubleOrNull()
@@ -403,7 +495,9 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
         /**
          * A base URL from whatever the user pasted.
          *
-         * Both forms the spec names are accepted — `https://host/` and
+         * An [AddonUrlCodec] share blob is decoded first, so a paste of
+         * `{"url":"..."}` (or its base64) lands on the same base as the URL
+         * itself. Both forms the spec names are accepted — `https://host/` and
          * `https://host/manifest.json` — because both are what people copy: an
          * addon's page lists one and the browser's address bar shows the other. A
          * token-bearing URL is left entirely intact apart from that filename, since
@@ -415,7 +509,7 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
          * `…/addon.json/search`.
          */
         fun normalizeBase(raw: String): String {
-            val trimmed = raw.trim().trimEnd('/')
+            val trimmed = AddonUrlCodec.resolve(raw).trim().trimEnd('/')
             // Inspect the path only: a hostname can itself end in `.json`.
             val path = trimmed.substringAfter("://", "").substringAfter('/', "")
             val lastSegment = path.substringAfterLast('/')
@@ -466,6 +560,7 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
         val STREAM_TTL: Duration = 5.minutes
 
         private const val MAX_RETRIES = 2
+        private const val MAX_REDIRECTS = 3
         private val BACKOFF_BASE: Duration = 500.milliseconds
         private val BACKOFF_CAP: Duration = 8.seconds
         private val MAX_QUIET: Duration = 8.seconds
@@ -499,6 +594,14 @@ class AddonUnavailable(message: String) : Exception(message)
 
 /** The addon answered, and does not have what was asked for. A miss, not a fault. */
 class AddonNotFound : Exception("Not held by this addon")
+
+/** One addon GET as [AddonClient.performGet] answers it: status, headers of note, body. */
+private data class AddonResponse(
+    val status: Int,
+    val location: String?,
+    val retryAfter: String?,
+    val body: String?,
+)
 
 /** Percent-encoding for one path segment or query value. */
 private fun encode(value: String): String =

@@ -6,6 +6,104 @@ that `0.x` releases may contain breaking API changes.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
+### Added
+
+- Parsed page models in `com.metrolist.innertubex.pages`: home, charts, moods and genres, artist, album,
+  playlist, podcast, search and up next pages, with `continuationFlow` to load the rest of a list.
+- `lyrics(browseId)` and `lyricsForVideo(videoId)` return a song's plain lyrics from YouTube Music.
+- `syncedLyrics(browseId)` and `syncedLyricsForVideo(videoId)` return lyrics timed per line, when YouTube has them.
+- Authenticated comment creation, replies, and action endpoints preserve delegated account selection
+  and disable authenticated POST redirects.
+- `ContentHints.withStreamCapabilities(allowWebmVideo = false)` leaves WebM video formats out of video
+  selection and SABR video variants for hosts such as AVPlayer that cannot play them, so selection can
+  fall back to MP4 where available.
+
+### Fixed
+
+- Reject stale player responses when token minting changes the session after the response arrives.
+- Preserve bounded SABR retries when Ktor wraps a response-body I/O failure in cancellation, and
+  retain stream progress and protection state across interrupted responses.
+- Preserve response visitor context for regional browse continuations and reduce repeated
+  configuration and client requests during extraction.
+
+### Changed
+
+- Align Kotlin 2.5.0, Android Gradle Plugin 9.5.3, Ktor 3.6.2, kotlinx.serialization 1.13.0, and Gradle
+  9.9.3 with Metrolist. Update Dokka to 2.3.0 and setup-java to 6.3.0.
+- `withStreamCapabilities` and the explicit-client `toSabrBootstrap` overload gain a WebM capability
+  parameter. Existing compiled consumers must be rebuilt.
+
+## [0.13.2] - 2026-11-27
+
+### Fixed
+
+- Brand-account sessions send `X-Goog-PageId` on `player`, `stats/playback` and `stats/watchtime`, so
+  plays reach the brand account's YouTube Music history. `SessionSnapshot` and `replaceSession` gain
+  an optional `delegatedSessionId`.
+
+## [0.13.1] - 2026-11-23
+
+### Fixed
+
+- A blank `YouTubeLocale.gl` or `hl` is left out of the request context instead of being sent as
+  an empty string, which InnerTube rejects with HTTP 400. A system locale without a region, such as
+  a bare `it`, previously broke every request on native targets.
+
+## [0.13.0] - 2026-11-21
+
+### Fixed
+
+- Streamed watch and embed config parsing avoids repeated whole-page regular expressions,
+  reducing temporary allocations on Android. It preserves player URL precedence and waits
+  for complete signature timestamps across chunk boundaries.
+
+## [0.12.0] - 2026-11-20
+
+### Added
+
+- `IOS_PRODUCER` (client ID 92) plays normal, explicit and made-for-kids media without a PO token,
+  login or signature work. YouTube only returns muxed progressive itag 18 (360p video with
+  low-quality AAC) for it, so automatic selection tries it after every other healthy client.
+- `PlaybackTransport.PROGRESSIVE` and `ContentHints.allowProgressive`. Hosts opt in through the new
+  `allowProgressive` parameter of `withStreamCapabilities` once their player can play audio from a
+  file that also carries a video track. It is off by default, and video requests never select it.
+
+### Changed
+
+- `withStreamCapabilities` takes a fourth parameter. Callers recompile unchanged; previously compiled
+  binaries need a rebuild.
+- `MWEB_SABR` and `WEB_SAFARI_SABR` are probe-only and no longer part of automatic selection. On a
+  signed-in Android device their SABR media requests now fail with HTTP 4xx and playback does not
+  advance, and they were the two most common final profiles of exhausted stream retries in Metrolist
+  14.0.1. Both remain available for benchmarks.
+
+## [0.11.9] - 2026-11-17
+
+### Fixed
+
+- A track YouTube reports as unavailable to every client is looked up through YouTube Music's
+  `navigation/resolve_url`. When YouTube Music now serves the song under a new video ID, as it does
+  for re-released catalogue tracks, extraction plays that ID instead of failing.
+
+## [0.11.8] - 2026-11-17
+
+### Fixed
+
+- Every script variant of a player build (`player_es6`, `player_embed_es6`, `tv-player-ias` and
+  others) now resolves to its `player_ias` script for signature and n transforms. QuackJS cannot
+  parse those variants, so embed and TV player URLs left ciphered formats without a URL and web
+  clients fell back to HLS streams the CDN refused.
+
+## [0.11.7] - 2026-11-13
+
+### Fixed
+
+- Audio-only extraction prefers YouTube Music SABR profiles, minting a PO token for
+  them first. A WEB SABR session whose token YouTube kept attestation-pending stopped
+  after about 60 seconds of audio.
+
 ## [0.11.6] - 2026-11-07
 
 ### Fixed

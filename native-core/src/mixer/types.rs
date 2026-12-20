@@ -192,6 +192,76 @@ pub struct TransitionPlan {
     pub beat_seconds: f64,
     /// Why the planner chose this style, for the transition log.
     pub reason: String,
+    // ---- LoopMix (upstream `playback.smart.LoopMix`) --------------------------
+    /// LoopMix: the outgoing instrumental loop start, in track seconds.
+    pub loopmix_out_loop_start: f64,
+    /// LoopMix: the outgoing instrumental loop end, in track seconds.
+    pub loopmix_out_loop_end: f64,
+    /// LoopMix: the incoming instrumental loop start, in track seconds.
+    pub loopmix_in_loop_start: f64,
+    /// LoopMix: the incoming instrumental loop end, in track seconds.
+    pub loopmix_in_loop_end: f64,
+    /// LoopMix: incoming beats per outgoing beat (1, 2, or 0.5 for double/half time).
+    pub loopmix_fold: f64,
+    /// LoopMix: bars the incoming loop takes to come in at the outgoing tempo.
+    pub loopmix_enter_bars: u32,
+    /// LoopMix: bars the master tempo takes to ramp from outgoing to incoming BPM.
+    pub loopmix_ramp_bars: u32,
+    /// LoopMix: bars the outgoing loop takes to drain away once the tempo has arrived.
+    pub loopmix_exit_bars: u32,
+    /// LoopMix: total outgoing bars from the outgoing loop's start to the incoming loop's release.
+    pub loopmix_total_bars: u32,
+    /// LoopMix: the outgoing loop's length in its own bars (4, 2, or 1).
+    pub loopmix_out_bars: u32,
+    /// LoopMix: the incoming loop's length in its own bars (4, 2, or 1).
+    pub loopmix_in_bars: u32,
+}
+
+impl TransitionPlan {
+    /// Whether this plan is a LoopMix (beat-matched instrumental loop mix).
+    /// Detected by the presence of LoopMix loop fields rather than a dedicated
+    /// `TransitionStyle` variant, so the UniFFI-exposed style enum and its
+    /// exhaustive matches stay untouched.
+    pub fn is_loopmix(&self) -> bool {
+        self.loopmix_total_bars > 0 && self.loopmix_out_loop_end > self.loopmix_out_loop_start
+    }
+
+    /// Reconstruct the LoopMix beat clock from the plan fields, or `None`
+    /// when this is not a LoopMix plan.
+    pub fn loopmix_clock(&self) -> Option<LoopMixClock> {
+        if !self.is_loopmix() {
+            return None;
+        }
+        let out_beat = (self.loopmix_out_loop_end - self.loopmix_out_loop_start)
+            / (self.loopmix_out_bars * 4) as f64;
+        let in_beat = (self.loopmix_in_loop_end - self.loopmix_in_loop_start)
+            / (self.loopmix_in_bars * 4) as f64;
+        Some(LoopMixClock::new(LoopMixPlan {
+            out: LoopMixPick {
+                loop_start: self.loopmix_out_loop_start,
+                loop_end: self.loopmix_out_loop_end,
+                bars: self.loopmix_out_bars,
+                beat_sec: out_beat,
+                bpm: 60.0 / out_beat,
+                vocal: 0.0,
+                checked_by: LoopMixCheck::Mask,
+            },
+            inn: LoopMixPick {
+                loop_start: self.loopmix_in_loop_start,
+                loop_end: self.loopmix_in_loop_end,
+                bars: self.loopmix_in_bars,
+                beat_sec: in_beat,
+                bpm: 60.0 / in_beat,
+                vocal: 0.0,
+                checked_by: LoopMixCheck::Mask,
+            },
+            fold: self.loopmix_fold,
+            enter_bars: self.loopmix_enter_bars,
+            ramp_bars: self.loopmix_ramp_bars,
+            exit_bars: self.loopmix_exit_bars,
+            total_bars: self.loopmix_total_bars,
+        }))
+    }
 }
 
 impl Default for TransitionPlan {
@@ -220,6 +290,17 @@ impl Default for TransitionPlan {
             outgoing_duration_seconds: 0.0,
             beat_seconds: 0.0,
             reason: String::new(),
+            loopmix_out_loop_start: 0.0,
+            loopmix_out_loop_end: 0.0,
+            loopmix_in_loop_start: 0.0,
+            loopmix_in_loop_end: 0.0,
+            loopmix_fold: 1.0,
+            loopmix_enter_bars: 0,
+            loopmix_ramp_bars: 0,
+            loopmix_exit_bars: 0,
+            loopmix_total_bars: 0,
+            loopmix_out_bars: 0,
+            loopmix_in_bars: 0,
         }
     }
 }
@@ -344,6 +425,12 @@ pub enum Command {
     SetClarityTuning(ClarityTuning),
     SetLoudnessMode(LoudnessMode),
     SetLoudnessMeasurement(crate::LoudnessMeasurement),
+    /// Sing vocal reduction level, 0.0 (off) … 1.0 (full). Smoothed inside
+    /// the processor so a slider drag never steps. Bypassed in bit-perfect.
+    SetSingLevel(f32),
+    /// Vocal-probability curve computed offline (e.g. by the open-unmix
+    /// model), one entry per `sing::CURVE_HOP_FRAMES` frames. Empty clears.
+    SetSingVocalCurve(Vec<f32>),
     /// AirPods / speaker swap: new ring producer plus the device's native rate.
     SetOutputFormat {
         rate: u32,
@@ -355,3 +442,268 @@ pub enum Command {
 }
 
 // ---- Crossfade constants (verbatim from upstream CrossfadeController) ------
+
+// ---- LoopMix (port of upstream `playback.smart.LoopMix`) -------------------
+
+/// The longest loop, in each song's own bars; shorter ones are tried when no
+/// 4 clean bars exist.
+pub const LOOPMIX_LOOP_BARS: u32 = 4;
+/// Loop lengths tried, longest first: a 1-bar instrumental loop beats a 4-bar
+/// one with a word in it.
+pub const LOOPMIX_LOOP_LENGTHS: [u32; 3] = [4, 2, 1];
+/// Bars the incoming loop takes to come in at the outgoing tempo.
+pub const LOOPMIX_ENTER_BARS: u32 = 4;
+/// Bars the outgoing loop takes to drain away once the tempo has arrived.
+pub const LOOPMIX_EXIT_BARS: u32 = 2;
+/// Bars after the incoming loop lets go before its own player takes over.
+pub const LOOPMIX_SETTLE_BARS: u32 = 2;
+/// The fastest the master tempo moves: past this a ramp is heard as a lurch.
+pub const LOOPMIX_MAX_BPM_PER_BAR: f64 = 2.5;
+pub const LOOPMIX_MIN_RAMP_BARS: u32 = 2;
+pub const LOOPMIX_MAX_RAMP_BARS: u32 = 24;
+/// Share of sung mask frames a loop may still have (a breath), and the longest
+/// sung run it may hold.
+pub const LOOPMIX_MAX_SUNG_SHARE: f64 = 0.03;
+pub const LOOPMIX_MAX_SUNG_RUN_SEC: f64 = 0.2;
+/// The vocal windows must cover this share of a loop (and the beat before it).
+pub const LOOPMIX_MIN_MASK_COVERAGE: f64 = 0.8;
+/// A loop quieter than this share of the stretch around it is a breakdown.
+pub const LOOPMIX_MIN_LOUDNESS: f64 = 0.6;
+/// An RMS this low is silence, whatever the stretch around it does.
+pub const LOOPMIX_SILENT_RMS: f64 = 0.01;
+/// How far from the end the outgoing loop is looked for, and from the start
+/// the incoming one.
+pub const LOOPMIX_OUT_SEARCH_SEC: f64 = 60.0;
+pub const LOOPMIX_IN_SEARCH_SEC: f64 = 45.0;
+/// Element <-> deck handovers: identical audio crossed this quickly is heard as one.
+pub const LOOPMIX_HANDOVER_SEC: f64 = 0.025;
+pub const LOOPMIX_BASS_CUT_DB: f64 = -18.0;
+pub const LOOPMIX_HIGH_PASS_FROM_HZ: f64 = 20.0;
+pub const LOOPMIX_HIGH_PASS_TO_HZ: f64 = 1500.0;
+
+/// What said a loop is instrumental: the vocal mask, or the mask with lyrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopMixCheck {
+    Mask,
+    LyricsAndMask,
+}
+
+/// One instrumental loop pick, in track seconds.
+#[derive(Debug, Clone)]
+pub struct LoopMixPick {
+    pub loop_start: f64,
+    pub loop_end: f64,
+    /// The loop's length in this song's own bars: 4, or 2 or 1.
+    pub bars: u32,
+    /// Track seconds per beat on this loop: its length over its beats.
+    pub beat_sec: f64,
+    pub bpm: f64,
+    /// Share of the loop that is sung (0..1).
+    pub vocal: f64,
+    pub checked_by: LoopMixCheck,
+}
+
+impl LoopMixPick {
+    pub fn beats(&self) -> u32 {
+        self.bars * 4
+    }
+}
+
+/// A loop mix plan: both loop picks plus the tempo-ramp shape.
+#[derive(Debug, Clone)]
+pub struct LoopMixPlan {
+    pub out: LoopMixPick,
+    pub inn: LoopMixPick,
+    /// Incoming beats per outgoing beat: 1, or 2 / 0.5 when double or half
+    /// time is closer.
+    pub fold: f64,
+    pub enter_bars: u32,
+    pub ramp_bars: u32,
+    pub exit_bars: u32,
+    /// Outgoing bars from the outgoing loop's start to the incoming loop's release.
+    pub total_bars: u32,
+}
+
+impl LoopMixPlan {
+    /// The tempo the ramp arrives at, in outgoing beats per minute.
+    pub fn target_bpm(&self) -> f64 {
+        self.inn.bpm / self.fold
+    }
+}
+
+/// A loop mix plan laid out in time. t0 = 0 is the moment the outgoing song
+/// reaches its loop start. Every time is seconds after t0.
+///
+/// Port of upstream `LoopMix.Clock`. Everything is placed on one beat clock:
+/// beat k of the mix (in outgoing beats) is at `beat_times[k]` seconds after
+/// t0, and each deck's position at beat k is worked out from the loop it is
+/// in, so nothing drifts.
+#[derive(Debug, Clone)]
+pub struct LoopMixClock {
+    pub plan: LoopMixPlan,
+    /// Beats of the mix proper, in outgoing beats; then the incoming song's settle.
+    pub beats: u32,
+    pub settle_beats: u32,
+    pub ramp_from: u32,
+    pub ramp_to: u32,
+    /// Beat k of the mix, for k in 0..=beats+settle_beats, in seconds after t0.
+    pub beat_times: Vec<f64>,
+}
+
+impl LoopMixClock {
+    pub fn new(plan: LoopMixPlan) -> Self {
+        let beats = plan.total_bars * 4;
+        let settle_beats = ((LOOPMIX_SETTLE_BARS * 4) as f64 / plan.fold).round() as u32;
+        let ramp_from = plan.enter_bars * 4;
+        let ramp_to = (plan.enter_bars + plan.ramp_bars) * 4;
+        let total = (beats + settle_beats) as usize;
+        let mut beat_times = Vec::with_capacity(total + 1);
+        beat_times.push(0.0);
+        for k in 0..total {
+            let t = beat_times[k] + 60.0 / Self::tempo_for(&plan, ramp_from, ramp_to, k as u32);
+            beat_times.push(t);
+        }
+        Self {
+            plan,
+            beats,
+            settle_beats,
+            ramp_from,
+            ramp_to,
+            beat_times,
+        }
+    }
+
+    fn tempo_for(plan: &LoopMixPlan, ramp_from: u32, ramp_to: u32, k: u32) -> f64 {
+        if k < ramp_from {
+            plan.out.bpm
+        } else if k >= ramp_to {
+            plan.target_bpm()
+        } else {
+            plan.out.bpm
+                + (plan.target_bpm() - plan.out.bpm) * ((k - ramp_from) as f64 + 0.5)
+                    / (ramp_to - ramp_from) as f64
+        }
+    }
+
+    /// Master tempo during outgoing beat `k`.
+    pub fn tempo(&self, k: u32) -> f64 {
+        Self::tempo_for(&self.plan, self.ramp_from, self.ramp_to, k)
+    }
+
+    pub fn enter_end(&self) -> f64 {
+        self.beat_times[self.ramp_from as usize]
+    }
+
+    pub fn ramp_end(&self) -> f64 {
+        self.beat_times[self.ramp_to as usize]
+    }
+
+    /// Middle of the ramp: the app moves to the incoming song.
+    pub fn handoff_at(&self) -> f64 {
+        self.beat_times[((self.ramp_from + self.ramp_to) / 2) as usize]
+    }
+
+    /// One bar at the tempo mid-ramp: how long the bass swap takes.
+    pub fn swap_bar(&self) -> f64 {
+        4.0 * 60.0 / self.tempo((self.ramp_from + self.ramp_to) / 2)
+    }
+
+    /// The incoming loop lets go; the outgoing one is silent.
+    pub fn release_at(&self) -> f64 {
+        self.beat_times[self.beats as usize]
+    }
+
+    /// The incoming player takes over here, at this track position.
+    pub fn element_at(&self) -> f64 {
+        self.beat_times[(self.beats + self.settle_beats) as usize]
+    }
+
+    pub fn element_track_time(&self) -> f64 {
+        self.plan.inn.loop_end + (self.element_at() - self.release_at())
+    }
+
+    /// The unwrapped track position each deck plays at beat `k`.
+    pub fn out_position_at(&self, k: u32) -> f64 {
+        self.plan.out.loop_start + k as f64 * self.plan.out.beat_sec
+    }
+
+    pub fn in_position_at(&self, k: u32) -> f64 {
+        self.plan.inn.loop_start + k as f64 * self.plan.fold * self.plan.inn.beat_sec
+    }
+
+    /// Unwrapped position past which the incoming deck no longer loops.
+    pub fn in_release_position(&self) -> f64 {
+        self.in_position_at(self.beats)
+    }
+
+    /// The beat `t` falls in, and how far through it (0..1).
+    pub fn beat_at(&self, t: f64) -> (i64, f64) {
+        if t < 0.0 {
+            return (-1, 0.0);
+        }
+        let mut low = 0usize;
+        let mut high = self.beat_times.len() - 1;
+        while low < high {
+            let mid = (low + high + 1) / 2;
+            if self.beat_times[mid] <= t {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let k = low;
+        if k + 1 >= self.beat_times.len() {
+            return (k as i64, 0.0);
+        }
+        let frac = ((t - self.beat_times[k]) / (self.beat_times[k + 1] - self.beat_times[k])).min(1.0);
+        (k as i64, frac)
+    }
+}
+
+/// Which deck a position query is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopMixSide {
+    Out,
+    In,
+}
+
+/// Where a song is in its own seconds `t` seconds after t0, from the same
+/// beat clock the decks run on. `None` where that side isn't sounding from a
+/// deck: either side before t0, and the outgoing one once its loop stops.
+pub fn loopmix_position_at(clock: &LoopMixClock, side: LoopMixSide, t: f64) -> Option<f64> {
+    let plan = &clock.plan;
+    if t < 0.0 {
+        return None;
+    }
+    if side == LoopMixSide::In && t >= clock.release_at() {
+        return Some(plan.inn.loop_end + (t - clock.release_at()));
+    }
+    if side == LoopMixSide::Out && t >= clock.release_at() {
+        return None;
+    }
+    let (k, frac) = clock.beat_at(t);
+    if k >= clock.beats as i64 {
+        return None;
+    }
+    let k = k as u32;
+    match side {
+        LoopMixSide::Out => {
+            let beats = plan.out.beats();
+            Some(plan.out.loop_start + ((k % beats) as f64 + frac) * plan.out.beat_sec)
+        }
+        LoopMixSide::In => {
+            let beats = plan.inn.beats();
+            let folded = (k as f64 * plan.fold) % beats as f64;
+            Some(plan.inn.loop_start + (folded + frac * plan.fold) * plan.inn.beat_sec)
+        }
+    }
+}
+
+/// Where in its beat the mix is at `t`, 0 on the beat and rising to 1;
+/// `None` outside the mix.
+pub fn loopmix_beat_phase_at(clock: &LoopMixClock, t: f64) -> Option<f64> {
+    if !t.is_finite() || t < 0.0 || t > *clock.beat_times.last()? {
+        return None;
+    }
+    Some(clock.beat_at(t).1)
+}

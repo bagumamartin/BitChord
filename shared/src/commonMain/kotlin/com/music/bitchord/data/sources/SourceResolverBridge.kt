@@ -2,9 +2,16 @@ package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.proxy.ProxyMode
+import com.music.bitchord.data.proxy.ProxyProtocol
+import com.music.bitchord.data.proxy.ProxyDecision
+import com.music.bitchord.data.proxy.ProxyRouter
+import com.music.bitchord.data.proxy.SourceProxy
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.sources.addon.AddonRefresh
+import com.music.bitchord.data.sources.addon.AddonUrlCodec
+import com.music.bitchord.data.sources.module.ModuleSandboxPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -278,16 +285,31 @@ object SourceResolverBridge {
         baseUrl: String,
         label: String,
         callback: ActionCallback,
-    ) = probeCandidateWithRefresh(kind, baseUrl, label, false, "", callback)
+    ) = probeCandidateWithRefresh(kind, baseUrl, label, false, "", callback = callback)
 
     fun probeCandidateWithRefresh(
         kind: String, baseUrl: String, label: String,
-        refreshEnabled: Boolean, refreshUrl: String, callback: ActionCallback,
+        refreshEnabled: Boolean, refreshUrl: String,
+        proxyMode: String = "INHERIT", proxyProtocol: String = "HTTP",
+        proxyHost: String = "", proxyPort: Int = 0,
+        proxyUsername: String = "", proxyPassword: String = "",
+        callback: ActionCallback,
     ) {
         scope.launch {
             val resolved = SourceKind.entries.firstOrNull { it.name == kind }
             if (resolved == null) {
                 callback.onResult(false, "Unknown kind \"$kind\"")
+                return@launch
+            }
+            // The same gates a save applies, so Test answers about the config
+            // that would actually be stored rather than one that never could be.
+            SourceHostPolicy.refusalFor(baseUrl)?.let {
+                callback.onResult(false, it)
+                return@launch
+            }
+            val proxy = readProxy(proxyMode, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword)
+            if (proxy == null) {
+                callback.onResult(false, "Enter a usable proxy address, or choose Direct connection")
                 return@launch
             }
             val health = SourceRegistry.probeCandidate(
@@ -299,6 +321,7 @@ object SourceResolverBridge {
                     enabled = true,
                     refreshEnabled = refreshEnabled,
                     refreshUrl = refreshUrl,
+                    proxy = proxy,
                 ),
             )
             // Reported through the action channel because it is one question with
@@ -309,6 +332,30 @@ object SourceResolverBridge {
                 healthDetail(health),
             )
         }
+    }
+
+    /**
+     * The [SourceProxy] the editor's fields describe, or null when a CUSTOM
+     * route's endpoint is not usable.
+     *
+     * INHERIT and DIRECT carry no endpoint to validate; their retained fields
+     * are kept as typed so switching back to CUSTOM loses nothing.
+     */
+    private fun readProxy(
+        mode: String, protocol: String, host: String, port: Int,
+        username: String, password: String,
+    ): SourceProxy? {
+        val resolvedMode = ProxyMode.entries.firstOrNull { it.name == mode } ?: ProxyMode.INHERIT
+        val resolvedProtocol = ProxyProtocol.entries.firstOrNull { it.name == protocol } ?: ProxyProtocol.HTTP
+        val proxy = SourceProxy(
+            mode = resolvedMode,
+            protocol = resolvedProtocol,
+            host = host,
+            port = port,
+            username = username,
+            password = password,
+        ).normalized()
+        return if (proxy.validationError() == null) proxy else null
     }
 
     /**
@@ -331,12 +378,25 @@ object SourceResolverBridge {
             return
         }
         saveWithRefresh(id, kind, label, baseUrl, enabled,
-            existing?.refreshEnabled ?: false, existing?.refreshUrl.orEmpty(), existing?.refreshUrlUnavailable ?: false, callback)
+            existing?.refreshEnabled ?: false, existing?.refreshUrl.orEmpty(), existing?.refreshUrlUnavailable ?: false,
+            // The plainer save path keeps the stored proxy untouched rather
+            // than resetting it to INHERIT.
+            existing?.proxy?.mode?.name ?: "INHERIT",
+            existing?.proxy?.protocol?.name ?: "HTTP",
+            existing?.proxy?.host.orEmpty(),
+            existing?.proxy?.port ?: 0,
+            existing?.proxy?.username.orEmpty(),
+            existing?.proxy?.password.orEmpty(),
+            callback)
     }
 
     fun saveWithRefresh(
         id: String, kind: String, label: String, baseUrl: String, enabled: Boolean,
-        refreshEnabled: Boolean, refreshUrl: String, preserveUnavailableRefreshUrl: Boolean = false, callback: ActionCallback,
+        refreshEnabled: Boolean, refreshUrl: String, preserveUnavailableRefreshUrl: Boolean = false,
+        proxyMode: String = "INHERIT", proxyProtocol: String = "HTTP",
+        proxyHost: String = "", proxyPort: Int = 0,
+        proxyUsername: String = "", proxyPassword: String = "",
+        callback: ActionCallback,
     ) {
         scope.launch {
             try {
@@ -345,10 +405,32 @@ object SourceResolverBridge {
                     callback.onResult(false, "Enter an HTTPS renewal link from the addon provider")
                     return@launch
                 }
+                // The address policy is enforced here at the editor's funnel
+                // and again at request time in the sources themselves, so a
+                // config stored by an older build fails with a say-why rather
+                // than silently sending a token in the clear.
+                SourceHostPolicy.refusalFor(baseUrl)?.let {
+                    callback.onResult(false, it)
+                    return@launch
+                }
                 val resolved = SourceKind.entries.firstOrNull { it.name == kind }
                 if (resolved == null) {
                     callback.onResult(false, "Unknown kind \"$kind\"")
                     return@launch
+                }
+                val existing = SourceRegistry.config(id)
+                val typed = readProxy(proxyMode, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword)
+                if (typed == null) {
+                    callback.onResult(false, "Enter a usable proxy address, or choose Direct connection")
+                    return@launch
+                }
+                // A blank password field means "keep what is stored", not
+                // "clear it": the password never crosses the bridge back to the
+                // editor, so the field cannot show it.
+                val proxy = if (typed.password.isEmpty() && existing != null) {
+                    typed.copy(password = existing.proxy.password)
+                } else {
+                    typed
                 }
                 val config = SourceConfig(
                     id = id,
@@ -359,6 +441,8 @@ object SourceResolverBridge {
                     refreshEnabled = refreshEnabled,
                     refreshUrl = refreshUrl,
                     refreshUrlUnavailable = preserveLink,
+                    proxy = proxy,
+                    proxyPasswordUnavailable = existing?.proxyPasswordUnavailable == true && proxyPassword.isEmpty(),
                 )
                 if (SourceRegistry.config(id) == null) {
                     SourceRegistry.add(config)
@@ -423,6 +507,178 @@ object SourceResolverBridge {
      */
     fun isDuplicate(url: String, exceptId: String?): Boolean =
         runCatching { SourceRegistry.duplicateOf(url, exceptId) != null }.getOrDefault(false)
+
+    // ── Share blobs, address policy, sandbox and proxy hooks ──────────────
+
+    fun interface TextCallback {
+        fun onResult(text: String?)
+    }
+
+    /**
+     * The shareable blob for one addon's address — what "Copy Share Link"
+     * puts on the pasteboard. Null for a kind that is not an addon.
+     *
+     * The blob is obfuscation, not encryption: it hides the host from a casual
+     * glance while it travels, never from the network.
+     */
+    fun shareBlob(configId: String, callback: TextCallback) {
+        val blob = runCatching {
+            val config = SourceRegistry.config(configId) ?: return@runCatching null
+            if (config.kind != SourceKind.ADDON) return@runCatching null
+            AddonUrlCodec.encode(SourceRegistry.baseUrlOf(config))
+        }.getOrNull()
+        callback.onResult(blob)
+    }
+
+    /**
+     * Why [url] may not be used as a source address, as a line fit to show a
+     * user, or null when it may. The editor shows this inline as the address
+     * is typed; save and test enforce the same answer.
+     */
+    fun sourceUrlVerdict(url: String): String? = SourceHostPolicy.refusalFor(url)
+
+    /** Whether the listener has allowed plain-http sources on the local network. */
+    fun localNetworkOptIn(): Boolean = SourceHostPolicy.localNetworkOptIn()
+
+    fun setLocalNetworkOptIn(enabled: Boolean, callback: ActionCallback) {
+        sourceAction(callback) { SourceHostPolicy.setLocalNetworkOptIn(enabled) }
+    }
+
+    /**
+     * Whether a module script may fetch [targetUrl] having been served from
+     * [fetchBase]. Consulted by the Swift host that runs module JavaScript
+     * before every fetch the script attempts — the execution safeguard's one
+     * hook into the engine.
+     */
+    fun moduleFetchAllowed(targetUrl: String, fetchBase: String): Boolean =
+        runCatching { ModuleSandboxPolicy.allowsDestination(targetUrl, fetchBase) }.getOrDefault(false)
+
+    /** Whether a module index or script may be downloaded from [url] at all. */
+    fun moduleDownloadAllowed(url: String): Boolean =
+        runCatching { ModuleSandboxPolicy.allowsModuleDownload(url) }.getOrDefault(false)
+
+    /**
+     * How [url] would be routed under the proxy table, as a short line:
+     * `direct`, the proxy endpoint, or the reason the route fails.
+     *
+     * A display string for the sources screen. The Swift transport uses
+     * [proxyConfigFor] for actual routing — see [ProxyRouter] for what
+     * enforcement exists on each path and what does not.
+     */
+    fun proxyDecisionFor(url: String): String = runCatching {
+        when (val decision = ProxyRouter.decisionFor(url)) {
+            is ProxyDecision.Direct -> "direct"
+            is ProxyDecision.ViaProxy ->
+                "${decision.config.protocol.name.lowercase()}://${decision.config.host}:${decision.config.port}"
+        }
+    }.getOrElse { it.message ?: "unusable route" }
+
+    /**
+     * The full proxy route for [url], as a JSON document the Swift transport
+     * can act on — the endpoint, protocol and credentials included.
+     *
+     * Unlike [proxyDecisionFor], which is a display string, this carries
+     * everything a URLSession needs to actually route the call:
+     *
+     *  - `{"mode":"direct"}` — no proxy; connect directly.
+     *  - `{"mode":"proxy",...}` — route through the named endpoint. The
+     *    password is included because the transport needs it for proxy
+     *    authentication; it never rests in the source list document and is
+     *    redacted in [ProxyConfig.toString].
+     *  - `{"mode":"error","message":"..."}` — the route is enabled but
+     *    unusable. The transport must fail the call here rather than
+     *    connecting direct: a user who configured a proxy asked not to be
+     *    routed around it.
+     *
+     * [ProxyRouter.decisionFor] throws [ProxyConfigurationException] for a
+     * fail-closed route; that is caught and encoded as the error mode rather
+     * than propagated across the bridge.
+     */
+    fun proxyConfigFor(url: String): String = runCatching {
+        when (val decision = ProxyRouter.decisionFor(url)) {
+            is ProxyDecision.Direct -> """{"mode":"direct"}"""
+            is ProxyDecision.ViaProxy -> json.encodeToString(
+                ProxyConfigDocument.serializer(),
+                ProxyConfigDocument(
+                    mode = "proxy",
+                    protocol = decision.config.protocol.name,
+                    host = decision.config.host,
+                    port = decision.config.port,
+                    username = decision.config.username,
+                    password = decision.config.password,
+                ),
+            )
+        }
+    }.getOrElse { failure ->
+        json.encodeToString(
+            ProxyConfigDocument.serializer(),
+            ProxyConfigDocument(
+                mode = "error",
+                message = failure.message ?: "unusable route",
+            ),
+        )
+    }
+
+    /**
+     * The global proxy as a URL string for the native decoder's ureq agent,
+     * or null when connecting directly.
+     *
+     * The Rust streaming reader fetches media over ureq, which does not share
+     * the platform URLSession — it cannot consult [proxyConfigFor] per
+     * request. The app layer resolves the route for the URL being fetched and
+     * pushes the endpoint here whenever the global setting changes, so the
+     * decoder's media path honours the same proxy as every other path.
+     *
+     * The URL format ureq expects: `http://[user:pass@]host:port`. The password
+     * is percent-encoded so a credential containing `@` or `:` cannot rewrite
+     * the URL's structure.
+     *
+     * **Fail closed.** Null means "connect direct" to the decoder, so it is
+     * answered only for a proxy that is switched off. An enabled route that is
+     * invalid, or that speaks a protocol this transport cannot use, is answered
+     * with [UNUSABLE_PROXY_ROUTE_URL] instead of null: a URL the ureq agent
+     * rejects when it builds the agent, which its fetch loop turns into an
+     * error rather than a direct connection. Returning null for a broken
+     * enabled route would silently route the media path around the proxy the
+     * listener configured — the exact bypass the setting exists to prevent —
+     * and throwing would not survive the Swift bridge, so the failure travels
+     * as data.
+     */
+    fun globalProxyUrl(): String? {
+        val config = ProxyRouter.globalConfig()
+        if (!config.enabled) return null
+        if (config.validationError(requireConfigured = true) != null) return UNUSABLE_PROXY_ROUTE_URL
+        // SOCKS5 is unsupported on every Apple transport in this app — the
+        // URLSession path throws for it outright — and the decoder's ureq
+        // agent is built without SOCKS support, so the route fails closed
+        // here rather than emitting a URL the agent cannot honour.
+        if (config.protocol == ProxyProtocol.SOCKS5) return UNUSABLE_PROXY_ROUTE_URL
+        val auth = if (config.username.isNotEmpty()) {
+            val user = config.username.encodeURLParameter()
+            val pass = config.password.encodeURLParameter()
+            "$user:$pass@"
+        } else ""
+        // HTTP and HTTPS alike: no transport in this app opens TLS to the
+        // proxy itself, so both are handed over as plain http, the same
+        // treatment every other decision point gives the HTTPS choice.
+        return "http://$auth${config.host}:${config.port}"
+    }
+
+    /**
+     * The answer [globalProxyUrl] gives for an enabled global route that is
+     * invalid or unsupported. Shaped like the unparseable proxy URL
+     * native-core's own tests rely on ureq rejecting, so the decoder's fetch
+     * fails with a proxy error instead of connecting direct.
+     */
+    private const val UNUSABLE_PROXY_ROUTE_URL = "://global-proxy-route-unusable"
+
+    /** Percent-encodes a credential for embedding in a proxy URL. */
+    private fun String.encodeURLParameter(): String =
+        encodeToByteArray().joinToString("") { byte ->
+            val c = byte.toInt().toChar()
+            if ((c.isLetterOrDigit() && c.code < 128) || c in "-_.~") c.toString()
+            else "%${(byte.toInt() and 0xFF).toString(16).uppercase().padStart(2, '0')}"
+        }
 
     /** Recovery retries must ask enabled addons again rather than reuse an expired URL. */
     fun refreshPlaybackSources() {
@@ -520,6 +776,13 @@ object SourceResolverBridge {
                     refreshEnabled = config.refreshEnabled,
                     refreshUrl = config.refreshUrl,
                     refreshUrlUnavailable = config.refreshUrlUnavailable,
+                    proxyMode = config.proxy.mode.name,
+                    proxyProtocol = config.proxy.protocol.name,
+                    proxyHost = config.proxy.host,
+                    proxyPort = config.proxy.port,
+                    proxyUsername = config.proxy.username,
+                    proxyPasswordSet = config.proxy.password.isNotEmpty(),
+                    proxyPasswordUnavailable = config.proxyPasswordUnavailable,
                 )
             },
         )
@@ -572,10 +835,43 @@ data class ConfigDocument(
     val refreshEnabled: Boolean = false,
     val refreshUrl: String = "",
     val refreshUrlUnavailable: Boolean = false,
+    /** The source's proxy route, by name — INHERIT, DIRECT or CUSTOM. */
+    val proxyMode: String = "INHERIT",
+    val proxyProtocol: String = "HTTP",
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val proxyUsername: String = "",
+    /**
+     * Whether a proxy password is stored. The password itself never crosses
+     * the bridge; the editor's blank field means "keep what is stored".
+     */
+    val proxyPasswordSet: Boolean = false,
+    val proxyPasswordUnavailable: Boolean = false,
 )
 
 @Serializable
 data class ConfigListing(val sources: List<ConfigDocument>)
+
+/**
+ * The proxy route for one URL, as [SourceResolverBridge.proxyConfigFor]
+ * answers it. `mode` is `"direct"`, `"proxy"` or `"error"`; the endpoint
+ * fields are only meaningful for `"proxy"`, and `message` only for `"error"`.
+ *
+ * The password travels here because the Swift URLSession transport needs it
+ * for proxy authentication. It is never written to a log — [ProxyConfig]'s
+ * redacted [toString][com.music.bitchord.data.proxy.ProxyConfig.toString]
+ * covers the Kotlin side, and the Swift transport does not log the document.
+ */
+@Serializable
+data class ProxyConfigDocument(
+    val mode: String,
+    val protocol: String = "HTTP",
+    val host: String = "",
+    val port: Int = 0,
+    val username: String = "",
+    val password: String = "",
+    val message: String = "",
+)
 
 private fun FormatDocument.toFormat(): StreamFormat = StreamFormat(
     codec = codec,

@@ -156,6 +156,44 @@ class StreamResolverRecoveryTest {
         }
     }
 
+    @Test fun explicitRecoveryClearsFailureMemoryBeforeRetrying() = runTest {
+        fixture {
+            Innertube.cookie = "SAPISID=synthetic"
+            var attempts = 0
+            StreamResolver.extraction = { id, _, _ ->
+                attempts++
+                if (attempts == 1) throw IllegalStateException("refused") else stream(id)
+            }
+            assertFailsWith<IllegalStateException> { StreamResolver.resolve("track") }
+            StreamResolver.forgetPlaybackUrl("track")
+            assertEquals("https://media.invalid/track", StreamResolver.resolve("track")?.url)
+            assertEquals(2, attempts)
+        }
+    }
+
+    @Test fun rebuildCancelsObsoleteFlightBeforeFreshResolution() = runTest {
+        fixture {
+            Innertube.cookie = "SAPISID=synthetic"
+            val entered = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            StreamResolver.extraction = { _, _, _ ->
+                try {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+            val obsolete = async { StreamResolver.resolve("track") }
+            entered.await()
+            StreamResolver.rebuildSession("track")
+            assertFailsWith<CancellationException> { obsolete.await() }
+            withContext(Dispatchers.Default) { withTimeout(3_000) { cancelled.await() } }
+            StreamResolver.extraction = { id, _, _ -> stream("fresh-$id") }
+            assertEquals("https://media.invalid/fresh-track", StreamResolver.resolve("track")?.url)
+        }
+    }
+
     private fun refused(vararg outcomes: String) = com.metrolist.innertubex.extraction.StreamResolveException(
         reason = com.metrolist.innertubex.extraction.StreamResolveException.Reason.NO_PLAYABLE_STREAM,
         message = "No playable stream found for this track.",

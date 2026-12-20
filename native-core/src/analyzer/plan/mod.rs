@@ -162,6 +162,7 @@ pub fn plan_pair(
         tier_label,
         allow_effects,
         0,
+        true,
         decode,
         duration_of,
     )
@@ -180,6 +181,7 @@ pub fn plan_pair_with_phrase_bars(
     tier_label: &str,
     allow_effects: bool,
     phrase_bars: u32,
+    loopmix_enabled: bool,
     decode: impl Fn(&str, f64, f64, bool) -> Option<(Vec<f32>, u32, f64)>,
     duration_of: impl Fn(&str) -> f64,
 ) -> TransitionPlan {
@@ -234,6 +236,17 @@ pub fn plan_pair_with_phrase_bars(
                 bridge_start_seconds: 0.0,
                 bridge_seconds: 0.0,
                 bridge_repeats: 0,
+                loopmix_out_loop_start: 0.0,
+                loopmix_out_loop_end: 0.0,
+                loopmix_in_loop_start: 0.0,
+                loopmix_in_loop_end: 0.0,
+                loopmix_fold: 1.0,
+                loopmix_enter_bars: 0,
+                loopmix_ramp_bars: 0,
+                loopmix_exit_bars: 0,
+                loopmix_total_bars: 0,
+                loopmix_out_bars: 0,
+                loopmix_in_bars: 0,
                 effect_seconds: 0.0,
                 effect_start_seconds: 0.0,
                 transition_end_seconds: 0.0,
@@ -258,7 +271,7 @@ pub fn plan_pair_with_phrase_bars(
     // a WSOLA phrase-switch before the adaptive overlap (upstream `phraseSwitch`).
     let mut plan =
         phrase_switch(&out, &inc).unwrap_or_else(|| {
-            plan_from_with_phrase_bars(&out, &inc, fade, allow_effects, phrase_bars)
+            plan_from_with_phrase_bars(&out, &inc, fade, allow_effects, phrase_bars, loopmix_enabled)
         });
     respect_music_edges(&out, &inc, &mut plan);
     apply_bridge(&out, &mut plan);
@@ -381,6 +394,17 @@ fn plain_fallback(fade: f64, outgoing: &Analysis) -> TransitionPlan {
         bridge_start_seconds: 0.0,
         bridge_seconds: 0.0,
         bridge_repeats: 0,
+        loopmix_out_loop_start: 0.0,
+        loopmix_out_loop_end: 0.0,
+        loopmix_in_loop_start: 0.0,
+        loopmix_in_loop_end: 0.0,
+        loopmix_fold: 1.0,
+        loopmix_enter_bars: 0,
+        loopmix_ramp_bars: 0,
+        loopmix_exit_bars: 0,
+        loopmix_total_bars: 0,
+        loopmix_out_bars: 0,
+        loopmix_in_bars: 0,
         effect_seconds: 0.0,
         effect_start_seconds: 0.0,
         transition_end_seconds: end,

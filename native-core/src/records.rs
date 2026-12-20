@@ -76,6 +76,28 @@ pub struct TransitionPlanRec {
     pub bridge_seconds: f64,
     #[uniffi(default = 0)]
     pub bridge_repeats: u32,
+    #[uniffi(default = 0.0)]
+    pub loopmix_out_loop_start: f64,
+    #[uniffi(default = 0.0)]
+    pub loopmix_out_loop_end: f64,
+    #[uniffi(default = 0.0)]
+    pub loopmix_in_loop_start: f64,
+    #[uniffi(default = 0.0)]
+    pub loopmix_in_loop_end: f64,
+    #[uniffi(default = 0.0)]
+    pub loopmix_fold: f64,
+    #[uniffi(default = 0)]
+    pub loopmix_enter_bars: u32,
+    #[uniffi(default = 0)]
+    pub loopmix_ramp_bars: u32,
+    #[uniffi(default = 0)]
+    pub loopmix_exit_bars: u32,
+    #[uniffi(default = 0)]
+    pub loopmix_total_bars: u32,
+    #[uniffi(default = 0)]
+    pub loopmix_out_bars: u32,
+    #[uniffi(default = 0)]
+    pub loopmix_in_bars: u32,
     /// The effect's own window inside the blend; 0 = no effect.
     #[uniffi(default = 0.0)]
     pub effect_seconds: f64,
@@ -136,6 +158,17 @@ impl From<TransitionPlanRec> for TransitionPlan {
             bridge_start_seconds: rec.bridge_start_seconds,
             bridge_seconds: rec.bridge_seconds,
             bridge_repeats: rec.bridge_repeats,
+            loopmix_out_loop_start: rec.loopmix_out_loop_start,
+            loopmix_out_loop_end: rec.loopmix_out_loop_end,
+            loopmix_in_loop_start: rec.loopmix_in_loop_start,
+            loopmix_in_loop_end: rec.loopmix_in_loop_end,
+            loopmix_fold: rec.loopmix_fold,
+            loopmix_enter_bars: rec.loopmix_enter_bars,
+            loopmix_ramp_bars: rec.loopmix_ramp_bars,
+            loopmix_exit_bars: rec.loopmix_exit_bars,
+            loopmix_total_bars: rec.loopmix_total_bars,
+            loopmix_out_bars: rec.loopmix_out_bars,
+            loopmix_in_bars: rec.loopmix_in_bars,
             effect_seconds: rec.effect_seconds,
             effect_start_seconds: rec.effect_start_seconds,
             transition_end_seconds: rec.transition_end_seconds,
@@ -177,6 +210,17 @@ impl From<TransitionPlan> for TransitionPlanRec {
             bridge_start_seconds: plan.bridge_start_seconds,
             bridge_seconds: plan.bridge_seconds,
             bridge_repeats: plan.bridge_repeats,
+            loopmix_out_loop_start: plan.loopmix_out_loop_start,
+            loopmix_out_loop_end: plan.loopmix_out_loop_end,
+            loopmix_in_loop_start: plan.loopmix_in_loop_start,
+            loopmix_in_loop_end: plan.loopmix_in_loop_end,
+            loopmix_fold: plan.loopmix_fold,
+            loopmix_enter_bars: plan.loopmix_enter_bars,
+            loopmix_ramp_bars: plan.loopmix_ramp_bars,
+            loopmix_exit_bars: plan.loopmix_exit_bars,
+            loopmix_total_bars: plan.loopmix_total_bars,
+            loopmix_out_bars: plan.loopmix_out_bars,
+            loopmix_in_bars: plan.loopmix_in_bars,
             effect_seconds: plan.effect_seconds,
             effect_start_seconds: plan.effect_start_seconds,
             transition_end_seconds: plan.transition_end_seconds,
@@ -277,6 +321,8 @@ pub struct NerdStatsRec {
     pub decoded_layout: String,
     pub queued_target_ms: u64,
     pub loudness_origin: String,
+    /// Current Sing vocal-reduction level, 0.0 (off) … 1.0 (full).
+    pub sing_level: f32,
 }
 
 #[derive(uniffi::Record, Debug, Clone)]

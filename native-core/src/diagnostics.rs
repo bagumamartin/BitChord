@@ -175,7 +175,9 @@ pub fn fingerprint(path: &Path) -> std::io::Result<String> {
         }
         hash.update(&bytes[..n]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    // sha2 0.11: digest output no longer implements `LowerHex`.
+    let digest = hash.finalize();
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 pub fn write_float_wav(path: &Path, rate: u32, pcm: &[f32]) -> std::io::Result<()> {
     let mut f = BufWriter::new(std::fs::File::create(path)?);

@@ -23,11 +23,10 @@ import kotlin.coroutines.resume
  * ## What the implementation is told, and not asked to decide
  *
  * It is given a base, a code and a token, and it is given a callback. It is *not*
- * asked to parse frames, to apply them, to know what a party is, or to decide when
- * to give up — every one of those is policy, and policy that lives in Swift is
- * policy that cannot be tested without a socket. The one decision it does make is
- * the one only it can: [Impl.onBye] tells [PartySession] that the server ended the
- * session on purpose, which is the single fact that must stop a reconnect loop.
+ * asked to parse frames, to apply them, or to know what a party is. The transport
+ * reports raw frames, unexpected drops and terminal handshake refusals;
+ * [PartySession] owns the membership and reconnect policy that can be tested
+ * without a socket.
  */
 object PartySocketBridge {
 
@@ -57,6 +56,9 @@ object PartySocketBridge {
     fun interface FrameCallback {
         /** A frame as raw JSON, or null when the socket closed without one. */
         fun onFrame(json: String?)
+
+        /** A terminal HTTP/WebSocket refusal which must not be retried. */
+        fun onTerminal(error: String) {}
     }
 
     @Volatile
@@ -75,11 +77,28 @@ object PartySocketBridge {
      * frames themselves go to the callback rather than being returned, because there
      * are unboundedly many of them and the end is the only thing worth awaiting.
      */
-    suspend fun connect(base: String, code: String, token: String, onFrame: (String) -> Unit) {
+    suspend fun connect(base: String, code: String, token: String, onFrame: (String) -> Unit) =
+        connect(
+            base = base,
+            code = code,
+            token = token,
+            frameHandler = { json -> if (json != null) onFrame(json) },
+            terminalHandler = {},
+        )
+
+    /** Connect with transport-drop and terminal-refusal events included. */
+    suspend fun connect(
+        base: String,
+        code: String,
+        token: String,
+        frameHandler: (String?) -> Unit,
+        terminalHandler: (String) -> Unit,
+    ) {
         val bridge = impl ?: return
         suspendCancellableCoroutine<Unit> { cont ->
-            val callback = FrameCallback { json ->
-                if (json != null) onFrame(json)
+            val callback = object : FrameCallback {
+                override fun onFrame(json: String?) = frameHandler(json)
+                override fun onTerminal(error: String) = terminalHandler(error)
             }
             bridge.connect(base, code, token, callback)
             cont.invokeOnCancellation { bridge.stop() }

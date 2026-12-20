@@ -66,6 +66,7 @@ class JioSaavnSource internal constructor(
         limit: Int,
         waitForAll: Boolean,
         request: StreamRequest?,
+        target: TrackMatcher.Target?,
     ): List<Song> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()

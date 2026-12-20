@@ -5,29 +5,43 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Who this install is, to a party server.
- *
- * The device id is the sharp end of this. The server's `backend/party.Join` matches a
- * returning member on `DeviceId` alone, so a constant there is not a cosmetic
- * limitation: it is the second Mac refused a place in a party the first Mac is
- * standing in. These tests exist so that cannot come back quietly.
- *
- * Nothing here goes through [InstallId.get]. That reaches the real `NSUserDefaults`,
- * and a test that wrote there would leave an id behind for every other test in the
- * build — and, worse, on the machine that ran them.
- */
+/** Identity derivation and the local install-id contract, without real settings. */
 class PartyIdentityTest {
 
-    // ---- The device id, which is the whole point ---------------------------
+    private fun identity(
+        installId: String = "install-1",
+        serverBase: String = SERVER,
+        secret: String? = "secret",
+        nickname: String = "Sam",
+        accountName: String? = null,
+        accountEmail: String? = null,
+        accountAvatarUrl: String? = null,
+        accountId: String? = null,
+        profileId: String? = null,
+    ): PartyIdentity = assertNotNull(
+        PartyIdentityFactory.resolve(
+            installId = installId,
+            serverBase = serverBase,
+            pseudonymSecret = secret,
+            nickname = nickname,
+            accountName = accountName,
+            accountEmail = accountEmail,
+            accountAvatarUrl = accountAvatarUrl,
+            accountId = accountId,
+            profileId = profileId,
+        )
+    )
+
+    // ---- The install -------------------------------------------------------
 
     @Test
     fun `two installs are two devices`() {
-        val one = PartyIdentityFactory.resolve(deviceId = InstallId.mint(), nickname = "Sam")
-        val two = PartyIdentityFactory.resolve(deviceId = InstallId.mint(), nickname = "Sam")
+        val one = identity(installId = InstallId.mint())
+        val two = identity(installId = InstallId.mint())
         assertNotEquals(one.deviceId, two.deviceId)
     }
 
@@ -61,8 +75,6 @@ class PartyIdentityTest {
 
     @Test
     fun `a minted device id is a version 4 uuid`() {
-        // The shape, because a party server's logs are read by people, and a value
-        // that is merely 32 hex characters is not recognisable as an identifier.
         val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
         repeat(40) { assertTrue(uuid.matches(InstallId.mint()), "not a version 4 UUID") }
     }
@@ -73,122 +85,156 @@ class PartyIdentityTest {
         assertEquals(ids.size, ids.toSet().size, "a mint that repeats would collide two installs")
     }
 
-    // ---- The person ---------------------------------------------------------
+    // ---- Server-scoped pseudonyms -----------------------------------------
 
     @Test
-    fun `the same account on two devices is the same person`() {
-        val phone = PartyIdentityFactory.resolve(deviceId = InstallId.mint(), nickname = "", accountEmail = "sam@example.com")
-        val laptop = PartyIdentityFactory.resolve(deviceId = InstallId.mint(), nickname = "", accountEmail = "sam@example.com")
-        assertEquals(phone.userId, laptop.userId)
-        assertNotEquals(phone.deviceId, laptop.deviceId)
+    fun `the same install account and server are stable across calls`() {
+        val first = identity(accountEmail = "sam@example.com")
+        val again = identity(accountEmail = "sam@example.com")
+        assertEquals(first.userId, again.userId)
+        assertEquals(first.deviceId, again.deviceId)
+    }
+
+    @Test
+    fun `the derivation matches the upstream subject construction`() {
+        val value = identity(accountEmail = "Sam@Example.com")
+        assertEquals(
+            PartyPseudonyms.derive("secret", SERVER, "user:sam@example.com:"),
+            value.userId,
+        )
+        assertEquals(
+            PartyPseudonyms.derive("secret", SERVER, "device:install-1"),
+            value.deviceId,
+        )
+    }
+
+    @Test
+    fun `account and profile ids use the exact upstream subject`() {
+        val value = identity(
+            accountId = "a",
+            profileId = "profile",
+            accountEmail = "not-the-subject@example.com",
+        )
+        assertEquals(
+            PartyPseudonyms.derive("secret", SERVER, "user:a:profile"),
+            value.userId,
+        )
     }
 
     @Test
     fun `the account email is not what reaches the server`() {
-        val identity = PartyIdentityFactory.resolve(deviceId = "d", nickname = "", accountEmail = "sam@example.com")
-        assertFalse(identity.userId.contains("sam"), "the raw account leaked: ${identity.userId}")
-        assertFalse(identity.userId.contains("example"), "the raw account leaked: ${identity.userId}")
+        val value = identity(nickname = "", accountEmail = "sam@example.com")
+        assertFalse(value.userId.contains("sam"), "the raw account leaked: ${value.userId}")
+        assertFalse(value.userId.contains("example"), "the raw account leaked: ${value.userId}")
+        assertFalse(value.deviceId.contains("install"), "the raw install id leaked: ${value.deviceId}")
     }
 
     @Test
     fun `the case of an account does not change who it is`() {
-        val lower = PartyIdentityFactory.resolve(deviceId = "d", nickname = "", accountEmail = "Sam@Example.com")
-        val upper = PartyIdentityFactory.resolve(deviceId = "d", nickname = "", accountEmail = "sam@example.com")
+        val lower = identity(accountEmail = "sam@example.com")
+        val upper = identity(accountEmail = "Sam@Example.com")
         assertEquals(lower.userId, upper.userId)
     }
 
     @Test
-    fun `an absent account still gets a person id rather than a blank one`() {
-        val identity = PartyIdentityFactory.resolve(deviceId = "install-1", nickname = "Sam")
-        assertTrue(identity.userId.isNotBlank())
+    fun `two servers cannot correlate the same install or account`() {
+        val one = identity(serverBase = "https://a.example", accountEmail = "sam@example.com")
+        val two = identity(serverBase = "https://b.example", accountEmail = "sam@example.com")
+        assertNotEquals(one.userId, two.userId)
+        assertNotEquals(one.deviceId, two.deviceId)
     }
 
     @Test
-    fun `a signed out install is still stable to itself`() {
-        val first = PartyIdentityFactory.resolve(deviceId = "install-1", nickname = "Sam")
-        val again = PartyIdentityFactory.resolve(deviceId = "install-1", nickname = "Sam")
+    fun `different install secrets produce different pseudonyms`() {
+        val one = identity(secret = "secret-one", accountEmail = "sam@example.com")
+        val two = identity(secret = "secret-two", accountEmail = "sam@example.com")
+        assertNotEquals(one.userId, two.userId)
+        assertNotEquals(one.deviceId, two.deviceId)
+    }
+
+    @Test
+    fun `an absent account still gets stable nonblank ids`() {
+        val first = identity(nickname = "Sam")
+        val again = identity(nickname = "Sam")
+        assertTrue(first.userId.isNotBlank())
+        assertTrue(first.deviceId.isNotBlank())
         assertEquals(first.userId, again.userId)
+        assertEquals(first.deviceId, again.deviceId)
     }
 
     @Test
-    fun `two accounts do not collide when the parts are split differently`() {
-        // Without a separator in the hashed string, "ab" + "c" and "a" + "bc" would
-        // digest the same input and be the same person.
-        val one = PartyIdentityFactory.userIdOf(accountEmail = null, accountName = "ab", deviceId = "c")
-        val two = PartyIdentityFactory.userIdOf(accountEmail = null, accountName = "a", deviceId = "bc")
-        assertNotEquals(one, two)
+    fun `two accounts stay distinct on one server`() {
+        val one = identity(accountEmail = "one@example.com")
+        val two = identity(accountEmail = "two@example.com")
+        assertNotEquals(one.userId, two.userId)
     }
 
     @Test
-    fun `a signed out user id is the install's and not a constant`() {
-        val one = PartyIdentityFactory.userIdOf(null, null, "install-1")
-        val two = PartyIdentityFactory.userIdOf(null, null, "install-2")
-        assertNotEquals(one, two)
+    fun `both ids fit the existing wire fields`() {
+        val value = identity()
+        assertEquals(32, value.userId.length)
+        assertEquals(32, value.deviceId.length)
     }
 
     @Test
-    fun `the person id is the length upstream sends`() {
-        // The two clients are meant to be indistinguishable to the server; a longer
-        // id here would be the one place the port is visibly its own thing.
-        assertEquals(32, PartyIdentityFactory.resolve(deviceId = "d", nickname = "Sam").userId.length)
+    fun `missing secure identity inputs fail closed`() {
+        assertNull(PartyIdentityFactory.resolve("install-1", SERVER, null, "Sam"))
+        assertNull(PartyIdentityFactory.resolve("install-1", SERVER, "  ", "Sam"))
+        assertNull(PartyIdentityFactory.resolve(" ", SERVER, "secret", "Sam"))
+        assertNull(PartyIdentityFactory.resolve("install-1", " ", "secret", "Sam"))
     }
 
-    // ---- The name -----------------------------------------------------------
+    // ---- The name ----------------------------------------------------------
 
     @Test
     fun `a chosen nickname is the name used`() {
-        val identity = PartyIdentityFactory.resolve(deviceId = "d", nickname = "  Sam  ", accountName = "Sam Smith")
-        assertEquals("Sam", identity.displayName)
+        val value = identity(nickname = "  Sam  ", accountName = "Sam Smith")
+        assertEquals("Sam", value.displayName)
     }
 
     @Test
     fun `without a nickname the account name is used`() {
-        val identity = PartyIdentityFactory.resolve(
-            deviceId = "d", nickname = "   ", accountName = "Sam Smith", accountEmail = "sam@example.com",
+        val value = identity(
+            nickname = "   ", accountName = "Sam Smith", accountEmail = "sam@example.com",
         )
-        assertEquals("Sam Smith", identity.displayName)
+        assertEquals("Sam Smith", value.displayName)
     }
 
     @Test
     fun `without either the part of the email before the at sign is used`() {
-        val identity = PartyIdentityFactory.resolve(deviceId = "d", nickname = "", accountEmail = "sam@example.com")
-        assertEquals("sam", identity.displayName)
+        val value = identity(nickname = "", accountEmail = "sam@example.com")
+        assertEquals("sam", value.displayName)
     }
 
     @Test
     fun `with nothing at all there is still a name to show`() {
-        // A member row with a blank name is a row a host cannot tell from a second
-        // one of themselves.
-        val identity = PartyIdentityFactory.resolve(deviceId = "d", nickname = "")
-        assertEquals(PartyIdentityFactory.FALLBACK_NAME, identity.displayName)
+        assertEquals(PartyIdentityFactory.FALLBACK_NAME, identity(nickname = "").displayName)
     }
 
     @Test
     fun `a name is bounded because every other device renders it`() {
-        val identity = PartyIdentityFactory.resolve(deviceId = "d", nickname = "x".repeat(500))
-        assertEquals(PartyIdentityFactory.MAX_NAME_LENGTH, identity.displayName.length)
+        val value = identity(nickname = "x".repeat(500))
+        assertEquals(PartyIdentityFactory.MAX_NAME_LENGTH, value.displayName.length)
     }
 
-    // ---- The face -----------------------------------------------------------
+    // ---- The face ----------------------------------------------------------
 
     @Test
     fun `an https avatar is carried`() {
-        val identity = PartyIdentityFactory.resolve(
-            deviceId = "d", nickname = "Sam", accountAvatarUrl = "https://example.com/a.jpg",
-        )
-        assertEquals("https://example.com/a.jpg", identity.avatarUrl)
+        val value = identity(accountAvatarUrl = "https://example.com/a.jpg")
+        assertEquals("https://example.com/a.jpg", value.avatarUrl)
     }
 
     @Test
     fun `an avatar that is not a web address is refused`() {
-        // The server's `JoinRequest.Validate` refuses anything not prefixed http:// or
-        // https://, so a value accepted here but not there is a *refused join* rather
-        // than a missing avatar. "httpx://" is the case a loose prefix check lets
-        // through.
         listOf("file:///etc/passwd", "data:image/png;base64;AAAA", "javascript:alert(1)", "httpx://evil.test/a.png")
             .forEach { candidate ->
-                val identity = PartyIdentityFactory.resolve(deviceId = "d", nickname = "Sam", accountAvatarUrl = candidate)
-                assertNull(identity.avatarUrl, "accepted $candidate")
+                val value = identity(accountAvatarUrl = candidate)
+                assertNull(value.avatarUrl, "accepted $candidate")
             }
+    }
+
+    private companion object {
+        const val SERVER = "https://parties.example"
     }
 }

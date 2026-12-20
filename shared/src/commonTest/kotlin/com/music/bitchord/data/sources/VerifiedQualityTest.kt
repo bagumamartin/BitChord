@@ -88,7 +88,7 @@ class VerifiedQualityTest {
         override val kind = SourceKind.ADDON
         override val displayName = configId
         override suspend fun health(): SourceHealth = SourceHealth.Ok()
-        override suspend fun search(query: String, limit: Int, waitForAll: Boolean, request: StreamRequest?) =
+        override suspend fun search(query: String, limit: Int, waitForAll: Boolean, request: StreamRequest?, target: TrackMatcher.Target?) =
             listOf(Song(videoId = configId, title = "Example", artist = "Artist", durationText = "5:00"))
         override suspend fun stream(trackId: String, request: StreamRequest): SourceStream {
             delay(latency)

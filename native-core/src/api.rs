@@ -68,6 +68,7 @@ pub(super) fn plan_automix_impl_with_tier(
         tier,
         allow_effects,
         0,
+        true,
         None,
     )
 }
@@ -86,6 +87,7 @@ pub(super) fn plan_automix_impl_with_tier_and_phrase_bars(
     tier: AutomixTier,
     allow_effects: bool,
     phrase_bars: u32,
+    loopmix_enabled: bool,
     thread_cap: Option<u32>,
 ) -> TransitionPlanRec {
     // The governor's cap clamps below the user's tier, never above it.
@@ -112,6 +114,7 @@ pub(super) fn plan_automix_impl_with_tier_and_phrase_bars(
         tier.name(),
         allow_effects,
         phrase_bars,
+        loopmix_enabled,
         |path, start, dur, mono| {
             let headers = if path == outgoing {
                 outgoing_headers
@@ -153,6 +156,19 @@ pub(super) fn plan_automix_impl_with_tier_and_phrase_bars(
     TransitionPlanRec::from(plan)
 }
 
+/// Sets the app-wide HTTP proxy for the native decoder's streaming reader.
+///
+/// The decoder fetches stream media over ureq, which does not share the
+/// platform URLSession. Without this hook the media path would connect direct
+/// even when the user configured a proxy. Pass `None` to connect directly.
+///
+/// The URL format is `http://[user:pass@]host:port` for HTTP proxies and
+/// `socks5://[user:pass@]host:port` for SOCKS5.
+#[uniffi::export]
+pub fn set_http_proxy(proxy_url: Option<String>) {
+    crate::decode::set_http_proxy(proxy_url);
+}
+
 /// lofty-backed metadata read for the local library scanner (spec §4).
 #[uniffi::export]
 pub fn read_track_metadata(path: String) -> Option<TrackMetadata> {
@@ -175,6 +191,18 @@ pub fn write_track_tags(
     artwork: Vec<u8>,
 ) -> bool {
     crate::metadata::write_track_tags(&path, &title, &artist, &album, &artwork)
+}
+
+/// Preserve both portable lyrics and word timing when the container supports them.
+#[uniffi::export]
+pub fn write_track_tags_with_lyrics(
+    path: String, title: String, artist: String, album: String, artwork: Vec<u8>,
+    plain_lyrics: Option<String>, synced_lyrics: Option<String>,
+) -> bool {
+    crate::metadata::write_track_tags_with_lyrics(
+        &path, &title, &artist, &album, &artwork,
+        plain_lyrics.as_deref(), synced_lyrics.as_deref(),
+    )
 }
 
 /// Locates the next local energy dip in the audio curve for the given source

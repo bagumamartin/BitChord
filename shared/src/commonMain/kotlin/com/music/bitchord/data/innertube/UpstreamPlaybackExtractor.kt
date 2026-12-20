@@ -13,7 +13,8 @@ import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertubex.models.YouTubeClient
 import com.music.bitchord.data.DebugLog
-import com.music.bitchord.data.http.Http
+import com.music.bitchord.data.proxy.ProxyHttpClients
+import com.music.bitchord.data.proxy.ProxyRouter
 import com.music.bitchord.data.settings.YtmCodecPreference
 import io.ktor.client.statement.bodyAsText
 import kotlin.concurrent.atomics.AtomicReference
@@ -76,7 +77,13 @@ internal object UpstreamPlaybackExtractor {
     private val N_PARAMETER_REGEX = Regex("(?:[?&]|%26)n(?:=|%3[dD])", RegexOption.IGNORE_CASE)
     private val CODECS_REGEX = Regex("codecs=\"([^\"]+)\"")
 
-    private class Session(val generation: Long, val innerTube: InnerTube, val extractor: InnerTubeExtractor, val cipher: YouTubeCipherService)
+    private class Session(
+        val generation: Long,
+        val proxyGeneration: Long,
+        val innerTube: InnerTube,
+        val extractor: InnerTubeExtractor,
+        val cipher: YouTubeCipherService,
+    )
     private data class Issued(val id: String, val profile: String, val generation: Long)
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val issued = AtomicReference<Map<String, Issued>>(emptyMap())
@@ -115,6 +122,11 @@ internal object UpstreamPlaybackExtractor {
             val next = old.filterKeys { it.split(":").getOrNull(1) != videoId }
             if (excluded.compareAndSet(old, next)) break
         }
+        while (true) {
+            val old = issued.load()
+            val next = old.filterValues { it.id != videoId }
+            if (issued.compareAndSet(old, next)) break
+        }
         PlaybackTokenBridge.invalidate()
         CleanVisionClient.forgetVisitor()
     }
@@ -127,15 +139,25 @@ internal object UpstreamPlaybackExtractor {
     }
     private suspend fun current(): Session {
         val generation = Innertube.sessionGeneration
+        val proxyGeneration = ProxyRouter.generation
         if (Innertube.cookie != null) Innertube.ensureSessionScope()
         Innertube.checkSession(generation)
         return lock.withLock {
-            session?.takeIf { it.generation == generation }?.let { return@withLock it }
+            session?.takeIf { it.generation == generation && it.proxyGeneration == proxyGeneration }?.let { return@withLock it }
             session?.let { it.innerTube.close(); it.cipher.dispose() }
             val snapshot = Innertube.requestSession()
-            val tube = InnerTube(Http.client, logger = logger)
+            // InnerTubeX takes one HttpClient for all its requests — YouTube
+            // metadata, cipher config, and googlevideo media. Those hosts are
+            // built-in sources that follow the global proxy setting, so the
+            // client the route table decides for a YouTube URL is the right
+            // one for every request this session makes. The session is rebuilt
+            // when the proxy generation changes, so a mid-session proxy edit
+            // takes effect on the next call rather than being ignored.
+            val httpClient = ProxyHttpClients.clientFor("https://www.youtube.com/")
+            val tube = InnerTube(httpClient, logger = logger)
             tube.replaceSession(snapshot.cookie, snapshot.visitor, snapshot.dataSyncId,
-                snapshot.authUser ?: "0", useLoginForBrowse = snapshot.cookie != null)
+                snapshot.authUser ?: "0", useLoginForBrowse = snapshot.cookie != null,
+                delegatedSessionId = snapshot.pageId)
             val repository = object : PlayerConfigRepository {
                 override val enabled = true
                 override val sourceUrl = "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json"
@@ -145,16 +167,16 @@ internal object UpstreamPlaybackExtractor {
                 override var cachedSourceUrl = ""
                 override var cachedEtag = ""
             }
-            val store = RemotePlayerConfigStore(Http.client, repository, logger)
-            val cipher = YouTubeCipherService(Http.client, store, logger)
+            val store = RemotePlayerConfigStore(httpClient, repository, logger)
+            val cipher = YouTubeCipherService(httpClient, store, logger)
             cipher.setPreprocessedPlayerCache(
                 read = { PreprocessedPlayerStore.read(it) },
                 write = { key, value -> PreprocessedPlayerStore.write(key, value) },
             )
             val extractor = InnerTubeExtractor(
-                configParser = com.metrolist.innertubex.extraction.YtConfigParserImpl(Http.client, tube, store, cipherService = cipher),
+                configParser = com.metrolist.innertubex.extraction.YtConfigParserImpl(httpClient, tube, store, cipherService = cipher),
                 cipherService = cipher, innerTube = tube, tokenProvider = PlaybackTokenBridge.tokenProvider(), logger = logger)
-            Session(generation, tube, extractor, cipher).also { session = it }
+            Session(generation, proxyGeneration, tube, extractor, cipher).also { session = it }
         }
     }
     suspend fun extract(
@@ -258,20 +280,95 @@ internal object UpstreamPlaybackExtractor {
     }
 
     /**
-     * The track's AVC/MP4 video side, from the same direct profile the audio
-     * path resolves through.
-     *
-     * The extraction stack's own video selection picks VP9/WebM for a music
-     * video (the vendored comparator ranks AVC and VP9 alike, then takes the
-     * higher bitrate), which `AVPlayer` cannot decode. This makes the video-only
-     * player request itself, keeps only `video/mp4` + `avc1` renditions at most
-     * 1080p tall, requires a ready (n-free, allowed-host) URL, and takes the
-     * highest bitrate among them. Everything unmoved stays exactly as it was:
-     * the audio path never asks for video and never sees this function.
+     * The track's AVC/MP4 video side. The direct profile remains the fast path;
+     * if its response is ciphered, refused, or offers no ready AVC rendition,
+     * the maintained extractor gets a bounded chance to recover one. WebM is
+     * excluded in both selection and SABR variants because AVPlayer cannot
+     * decode it, and the Apple-only AVC/MP4 check remains authoritative.
      */
     suspend fun videoSide(videoId: String): VideoSide? {
-        val session = current()
         val visitor = Innertube.ensureVisitorData()
+        val session = current()
+        directVideoSide(session, videoId, visitor)?.let { return it }
+        extractVideoSide(session, videoId, VIDEO_PROFILE)?.let { return it }
+        return extractVideoSide(session, videoId, null)
+    }
+
+    /** Capabilities for the Apple picture player, independent of audio WebM support. */
+    internal fun videoHints(clientOverride: String? = VIDEO_PROFILE): ContentHints =
+        ContentHints(
+            wantVideo = true,
+            maxVideoHeight = MAX_VIDEO_HEIGHT,
+            playbackClientOverrideId = clientOverride,
+        ).withStreamCapabilities(
+            allowHls = false,
+            allowSabr = false,
+            allowBoundedRange = true,
+            allowProgressive = false,
+            allowWebmVideo = false,
+        )
+
+    private suspend fun extractVideoSide(
+        session: Session,
+        videoId: String,
+        clientOverride: String?,
+    ): VideoSide? {
+        val stream = try {
+            session.extractor.extract(
+                videoId = videoId,
+                hints = videoHints(clientOverride),
+                excludedClients = excludedProfiles(session.generation, videoId) - CleanVisionClient.PROFILE,
+                audioQuality = AudioQuality.LOW,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            DebugLog.d("$videoId: video extraction via ${clientOverride ?: "automatic selection"} failed: ${e.message}")
+            return null
+        }
+        Innertube.checkSession(session.generation)
+        val side = stream?.toAvcVideoSide() ?: return null
+        DebugLog.d("$videoId: extracted video side itag=${side.itag} ${side.width}x${side.height} via ${side.profileId}")
+        return side
+    }
+
+    private fun ExtractedStream.toAvcVideoSide(): VideoSide? {
+        val url = videoUrl ?: return null
+        val width = videoWidth ?: return null
+        val height = videoHeight ?: return null
+        if (width <= 0 || height <= 0 || height > MAX_VIDEO_HEIGHT || !isReadyMediaUrl(url)) return null
+        if (sabrBootstrap != null || sabrVideoBootstrap != null) return null
+        val mimeType = videoMimeType.orEmpty() + (videoCodecs?.let { "; codecs=\"$it\"" } ?: "")
+        if (!isAvcVideo(mimeType, videoCodecs)) return null
+        return VideoSide(
+            url = url,
+            width = width,
+            height = height,
+            itag = videoItag,
+            mimeType = mimeType,
+            codecs = videoCodecs ?: CODECS_REGEX.find(mimeType)?.groupValues?.getOrNull(1),
+            bitrate = videoBitrate,
+            headers = headers,
+            availableVideoHeights = availableVideoHeights,
+            urlHasNParameter = N_PARAMETER_REGEX.containsMatchIn(url),
+            clientName = clientName,
+            profileId = profileId,
+            musicVideoType = mediaMetadata?.musicVideoType,
+        )
+    }
+
+    /** AVC in MP4 only; WebM, AV1 and muxed audio/video are not offered to AVPlayer. */
+    internal fun isAvcVideo(mimeType: String, codecs: String? = null): Boolean =
+        mimeType.startsWith("video/mp4", ignoreCase = true) &&
+            !mimeType.contains("mp4a", ignoreCase = true) &&
+            (mimeType + " " + codecs.orEmpty()).contains("avc1", ignoreCase = true)
+
+    private suspend fun directVideoSide(
+        session: Session,
+        videoId: String,
+        visitor: String?,
+    ): VideoSide? {
         val response = try {
             session.innerTube.player(VIDEO_CLIENT, videoId, requestVisitorData = visitor)
         } catch (e: CancellationException) {
@@ -302,17 +399,11 @@ internal object UpstreamPlaybackExtractor {
             if (!mimeType.startsWith("video/")) continue
             val height = format["height"]?.jsonPrimitive?.intOrNull
             if (height != null && height > 0) heights += height
-            // AVC in MP4 only: AVFoundation cannot decode WebM/VP9, and AV1 is
-            // hardware-only on recent chips, so neither is offered as a video side.
-            // A muxed rendition carries its own audio and is not this side either.
-            if (!mimeType.startsWith("video/mp4", ignoreCase = true)) continue
-            if (!mimeType.contains("avc1", ignoreCase = true)) continue
-            if (mimeType.contains("mp4a", ignoreCase = true)) continue
+            if (!isAvcVideo(mimeType)) continue
             val width = format["width"]?.jsonPrimitive?.intOrNull
             if (width == null || width <= 0 || height == null || height <= 0 || height > MAX_VIDEO_HEIGHT) continue
             val url = format["url"]?.jsonPrimitive?.contentOrNull ?: continue
-            if (!isAllowedVideoUrl(url)) continue
-            if (N_PARAMETER_REGEX.containsMatchIn(url)) continue
+            if (!isReadyMediaUrl(url)) continue
             val bitrate = format["bitrate"]?.jsonPrimitive?.intOrNull
             if (best == null || (bitrate ?: 0) > (best.bitrate ?: 0)) {
                 best = VideoSide(
@@ -334,7 +425,7 @@ internal object UpstreamPlaybackExtractor {
         }
         val chosen = best?.copy(availableVideoHeights = heights.sorted())
         if (chosen == null) {
-            DebugLog.d("$videoId: no AVC/MP4 video side")
+            DebugLog.d("$videoId: no direct AVC/MP4 video side; trying maintained extraction")
         } else {
             DebugLog.d("$videoId: video side itag=${chosen.itag} ${chosen.width}x${chosen.height} ${(chosen.bitrate ?: 0) / 1000}kbps")
         }

@@ -227,6 +227,7 @@ fn the_recording_duration_takes_precedence_over_its_mix_out_anchor() {
     };
     let voice = Voice::open(&request, false, 0.0, 44_100, 1.0, 0.0, false, false).unwrap();
     let state = MixerState {
+        sing: crate::sing::SingProcessor::new(44_100),
         current: Some(voice),
         incoming: None,
         pending_next: None,

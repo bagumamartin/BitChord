@@ -1,6 +1,6 @@
 package com.music.bitchord.data.sources.addon
 
-import com.music.bitchord.data.http.Http
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.prepareRequest
@@ -20,8 +20,15 @@ internal object AddonSessionTransport {
     val noRedirects = AttributeKey<Boolean>("AddonSessionNoRedirects")
     private const val MAX_BYTES = 16_384
 
-    suspend fun request(url: String, body: String? = null, client: HttpClient = Http.client): String =
-        client.prepareRequest(url) {
+    /**
+     * One renewal request, routed like every other addon call: with no explicit
+     * [client] the request takes whichever client [ProxyHttpClients] decides
+     * for [url], so a configured proxy is honoured on the renewal path too
+     * rather than that path leaking direct. Tests pass their own [client] to
+     * keep the transport under mock engines.
+     */
+    suspend fun request(url: String, body: String? = null, client: HttpClient? = null): String =
+        (client ?: ProxyHttpClients.clientFor(url)).prepareRequest(url) {
             attributes.put(noRedirects, true)
             method = if (body == null) HttpMethod.Get else HttpMethod.Post
             timeout {

@@ -78,6 +78,7 @@ fn diagnostic_stage_signature(state: &MixerState) -> u32 {
                 .as_ref()
                 .is_some_and(|voice| voice.smoothed_normalization != 1.0),
     );
+    set(16, state.sing.active());
     signature
 }
 
@@ -316,6 +317,13 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
         // across render blocks, after the float-headroom processing stages.
         let mut pushed = 0;
         if produced > 0 {
+            // Sing vocal reduction runs on the mixed stream, after the decks
+            // are summed and before EQ / clarity / protector. Skipped entirely
+            // in bit-perfect mode (render_bitperfect_available never reaches
+            // here) and at level 0 (active() is false, zero cost).
+            if state.sing.active() {
+                state.sing.process(&mut scratch[..produced]);
+            }
             if state.sound_mode == SoundMode::Enhanced {
                 state.eq.process(&mut scratch[..produced]);
             }
@@ -396,6 +404,9 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                         }
                         stages.push("True-peak protection".into());
                     }
+                    if state.sing.active() {
+                        stages.push("Sing vocal reduction".into());
+                    }
                     if state.sound_mode == SoundMode::Dynamic {
                         stages.push("Dynamic loudness (+3 dB boost)".into());
                         // Report the compressor's current gain reduction from
@@ -444,6 +455,7 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                             .map(|v| v.decoder.sanitized_samples())
                             .unwrap_or(0);
                     nerd.queued_target_ms = state.queue_target_ms;
+                    nerd.sing_level = state.sing.level();
                     nerd.build_revision = env!("BITCHORD_CORE_REVISION").into();
                 }
             }

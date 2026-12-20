@@ -13,7 +13,6 @@ import com.metrolist.innertubex.i
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.metrolist.innertubex.models.response.MAX_PRE_ROLL_WAIT_MS
 import com.metrolist.innertubex.models.response.PlayerResponse
-import com.metrolist.innertubex.models.response.PlayerResponse.StreamingData
 import com.metrolist.innertubex.models.response.PlayerResponse.StreamingData.Format
 import com.metrolist.innertubex.sabr.ExperimentalSabrApi
 import com.metrolist.innertubex.sabr.isSabrAudioCandidate
@@ -37,9 +36,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -117,13 +119,22 @@ class InnerTubeExtractor internal constructor(
         val cookieFingerprint: String?,
     )
 
+    @OptIn(ExperimentalAtomicApi::class)
+    private val cachedCookieFingerprint = AtomicReference<Pair<String, String>?>(null)
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private fun cookieFingerprint(cookie: String): String {
+        cachedCookieFingerprint.load()?.takeIf { it.first == cookie }?.let { return it.second }
+        val hash = sha256(cookie.encodeToByteArray()).toHexString()
+        cachedCookieFingerprint.store(cookie to hash)
+        return hash
+    }
+
     private fun configIdentity(useLoginCookies: Boolean): ConfigIdentity =
         innerTube.sessionSnapshot().let {
             ConfigIdentity(
                 it.locale,
-                it.cookie?.takeIf { useLoginCookies }?.let { cookie ->
-                    sha256(cookie.encodeToByteArray()).toHexString()
-                },
+                it.cookie?.takeIf { useLoginCookies }?.let(::cookieFingerprint),
             )
         }
 
@@ -345,7 +356,8 @@ class InnerTubeExtractor internal constructor(
             if (!credential.isUsableFor(baselineGeneration, TV_BEARER_MINIMUM_LIFETIME, now())) {
                 return baselineOrThrow(baseline, baselineFailure)
             }
-            if (candidate.isStrictlyHigherQualityThan(baseline)) return candidate
+            val liveBaseline = baseline?.takeUnless { isExpired(it.expiresAt) }
+            if (!isExpired(candidate.expiresAt) && candidate.isStrictlyHigherQualityThan(liveBaseline)) return candidate
         }
         return baselineOrThrow(baseline, baselineFailure)
     }
@@ -354,8 +366,11 @@ class InnerTubeExtractor internal constructor(
         baseline: ExtractedStream?,
         failure: Exception?,
     ): ExtractedStream? {
-        if (baseline != null) return baseline
+        if (baseline != null && !isExpired(baseline.expiresAt)) return baseline
         if (failure != null) throw failure
+        if (baseline != null) {
+            throw StreamResolveException(StreamResolveException.Reason.NO_PLAYABLE_STREAM, "The resolved stream has expired.")
+        }
         return null
     }
 
@@ -403,13 +418,20 @@ class InnerTubeExtractor internal constructor(
         try {
             coroutineScope {
                 val initialSession = innerTube.sessionSnapshot()
-                val fetchedVisitorData =
-                    if (tokenProvider.capabilities.providers.isNotEmpty()) {
-                        initialSession.visitorData ?: innerTube.fetchFreshVisitorData(initialSession)
-                    } else {
-                        null
+                val session = initialSession
+                val visitorFetch =
+                    async {
+                        try {
+                            if (tokenProvider.capabilities.providers.isNotEmpty()) {
+                                initialSession.visitorData ?: innerTube.fetchFreshVisitorData(initialSession)
+                            } else {
+                                null
+                            }
+                        } catch (_: TimeoutCancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            null
+                        }
                     }
-                val session = currentExtractionSession(initialSession)
 
                 fun warmToken(visitorData: String?) =
                     visitorData?.takeIf { it.isNotBlank() && tokenProvider.capabilities.providers.isNotEmpty() }?.let {
@@ -429,7 +451,7 @@ class InnerTubeExtractor internal constructor(
                             token
                         }
                     }
-                val earlyTokenWarmup = warmToken(fetchedVisitorData)
+                val earlyTokenWarmup = warmToken(initialSession.visitorData)
                 val cipherInitialization =
                     async {
                         try {
@@ -498,7 +520,8 @@ class InnerTubeExtractor internal constructor(
                     }
                 val configs = listOfNotNull(defaultConfigFetch.await(), authenticatedConfigFetch?.await())
                 currentExtractionSession(session)
-                val tokenWarmup = earlyTokenWarmup ?: warmToken(configs.firstNotNullOfOrNull(PlayerConfig::visitorData))
+                val tokenWarmup =
+                    earlyTokenWarmup ?: warmToken(visitorFetch.await() ?: configs.firstNotNullOfOrNull(PlayerConfig::visitorData))
                 tokenWarmup?.await()
                 playerWarmups.forEach { it.await() }
                 currentExtractionSession(session)
@@ -518,6 +541,69 @@ class InnerTubeExtractor internal constructor(
         excludedClients: Set<String>,
         audioQuality: AudioQuality,
         clientPlaybackNonce: String,
+    ): ExtractedStream? {
+        var diagnostics =
+            ExtractionDiagnostics(
+                maxPlayerRequests = if (hints.playbackClientOverrideId != null) 1 else MAX_PLAYER_REQUESTS_PER_EXTRACTION,
+                timeBudgetMs =
+                    extractionTimeBudgetMs +
+                        if (hints.playbackClientOverrideId == "TVHTML5_SAMSUNG") MAX_PRE_ROLL_WAIT_MS else 0L,
+            )
+        return try {
+            diagnostics.requestBudget
+                .withinTime {
+                    diagnostics.requestBudget.withTokenScope {
+                        try {
+                            extractVideo(videoId, hints, excludedClients, audioQuality, clientPlaybackNonce, diagnostics)
+                        } catch (e: StreamResolveException) {
+                            if (e.reason != StreamResolveException.Reason.UNAVAILABLE || hints.playbackClientOverrideId != null) throw e
+                            diagnostics.ensureSessionCurrent()
+                            val currentId =
+                                try {
+                                    innerTube.currentMusicVideoId(videoId)
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    null
+                                } ?: throw e
+                            diagnostics.ensureSessionCurrent()
+                            logger.i(TAG, "unavailable video replaced by its current YouTube Music ID")
+                            diagnostics.requestBudget.limitRemainingTo(1)
+                            diagnostics =
+                                ExtractionDiagnostics(
+                                    maxPlayerRequests = 1,
+                                    requestBudget = diagnostics.requestBudget,
+                                    initialSession = diagnostics.session,
+                                )
+                            extractVideo(currentId, hints, excludedClients, audioQuality, clientPlaybackNonce, diagnostics)
+                        }.also { diagnostics.ensureSessionCurrent() }
+                    }
+                }.also { stream ->
+                    if (isExpired(stream?.expiresAt)) {
+                        throw StreamResolveException(
+                            reason = StreamResolveException.Reason.NO_PLAYABLE_STREAM,
+                            message = "The resolved stream has expired.",
+                            diagnostics = diagnostics.snapshot(),
+                        )
+                    }
+                }
+        } catch (e: PlayerRequestBudgetExhaustedException) {
+            throw StreamResolveException(
+                reason = StreamResolveException.Reason.NO_PLAYABLE_STREAM,
+                message = "Extraction time budget exhausted.",
+                cause = e,
+                diagnostics = diagnostics.snapshot(),
+            )
+        }
+    }
+
+    private suspend fun extractVideo(
+        videoId: String,
+        hints: ContentHints,
+        excludedClients: Set<String>,
+        audioQuality: AudioQuality,
+        clientPlaybackNonce: String,
+        diagnostics: ExtractionDiagnostics,
     ): ExtractedStream? {
         val terminalKey =
             if (hints.playbackClientOverrideId == null) {
@@ -542,28 +628,16 @@ class InnerTubeExtractor internal constructor(
             }
         }
         val totalStart = Clock.System.now().toEpochMilliseconds()
-        val diagnostics =
-            ExtractionDiagnostics(
-                maxPlayerRequests = if (hints.playbackClientOverrideId != null) 1 else MAX_PLAYER_REQUESTS_PER_EXTRACTION,
-                // This client waits out a bounded pre-roll schedule inside extraction.
-                timeBudgetMs =
-                    extractionTimeBudgetMs +
-                        if (hints.playbackClientOverrideId == "TVHTML5_SAMSUNG") MAX_PRE_ROLL_WAIT_MS else 0L,
-            )
         return try {
-            diagnostics.requestBudget.withinTime {
-                diagnostics.requestBudget.withTokenScope {
-                    extractWithDiagnostics(
-                        videoId,
-                        hints,
-                        excludedClients,
-                        audioQuality,
-                        clientPlaybackNonce,
-                        totalStart,
-                        diagnostics,
-                    ).also { diagnostics.ensureSessionCurrent() }
-                }
-            }
+            extractWithDiagnostics(
+                videoId,
+                hints,
+                excludedClients,
+                audioQuality,
+                clientPlaybackNonce,
+                totalStart,
+                diagnostics,
+            ).also { diagnostics.ensureSessionCurrent() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: PlayerRequestBudgetExhaustedException) {
@@ -673,6 +747,7 @@ class InnerTubeExtractor internal constructor(
                 throw error
             } catch (error: Exception) {
                 diagnostics.configFailure = error
+                diagnostics.recordStageFailure(if (useLoginCookies) "WATCH_PAGE_AUTH" else "WATCH_PAGE", "config", error)
                 if (useLoginCookies) {
                     logger.w(
                         TAG,
@@ -812,6 +887,7 @@ class InnerTubeExtractor internal constructor(
                 throw error
             } catch (error: Exception) {
                 diagnostics.configFailure = error
+                diagnostics.recordStageFailure("EMBED_PAGE", "config", error)
                 logger.w(TAG, "embedded config unavailable", details = mapOf("exceptionType" to (error::class.simpleName ?: "unknown")))
                 return null
             }
@@ -1152,7 +1228,10 @@ class InnerTubeExtractor internal constructor(
             )
         val hlsWithinBudget = hints.maxAudioKbps == null || hints.maxAudioKbps == Int.MAX_VALUE
 
-        for (result in results) {
+        val pendingResults = ArrayDeque(results)
+        val preRollWaitedProfiles = mutableSetOf<String>()
+        while (pendingResults.isNotEmpty()) {
+            val result = pendingResults.removeFirst()
             val response = result.response
             val requireBoundedRange = requiresBoundedMediaRange(result.clientName)
             val streamingData = response.streamingData
@@ -1170,6 +1249,7 @@ class InnerTubeExtractor internal constructor(
                     streamingData.adaptiveFormats
             val availableVideoHeights =
                 allFormats
+                    .filter { hints.allowWebmVideo || !it.isWebm() }
                     .mapNotNull { format -> format.height?.takeIf { format.width != null && it > 0 } }
                     .distinct()
                     .sorted()
@@ -1194,7 +1274,7 @@ class InnerTubeExtractor internal constructor(
                     if (hints.wantVideo) {
                         selectBestVideoFormat(
                             formats =
-                                preferredVideoFormats(streamingData, requireUrl = false).filter {
+                                preferredVideoFormats(result, hints, requireUrl = false, validateUrls = false).filter {
                                     it.itag > 0 && (it.lastModified?.toLongOrNull() ?: 0L) > 0L
                                 },
                             requireUrl = false,
@@ -1220,6 +1300,7 @@ class InnerTubeExtractor internal constructor(
                                 requestUserAgent = result.userAgent,
                                 requestOrigin = sabrRequestOrigin(result.clientName),
                                 videoFormat = videoFormat,
+                                allowWebmVideo = hints.allowWebmVideo,
                             ).copy(tokenVisitorData = result.visitorData)
                     }
                 val untransformedBootstrap = bootstrapResult.getOrNull()
@@ -1252,6 +1333,7 @@ class InnerTubeExtractor internal constructor(
                                     ),
                                 ),
                             diagnostics = diagnostics,
+                            result = result,
                         ).firstOrNull()
                             ?.url
                     } else {
@@ -1269,7 +1351,8 @@ class InnerTubeExtractor internal constructor(
                         }.getOrNull()
                     } ?: continue
                 val bootstrap = untransformedBootstrap.copy(serverAbrStreamingUrl = trackedSabrUrl)
-                val expiresAt = streamExpiry(streamingData, trackedSabrUrl)
+                val expiresAt = streamExpiry(result, trackedSabrUrl)
+                if (isExpired(expiresAt)) continue
                 logger.i(TAG, "SABR stream selected", details = mapOf("client" to result.clientName, "profile" to result.profileId))
                 return ExtractedStream(
                     videoId = videoId,
@@ -1313,8 +1396,8 @@ class InnerTubeExtractor internal constructor(
             if (
                 !hlsManifestUrl.isNullOrBlank() &&
                 hints.allowHls &&
-                hlsWithinBudget &&
                 isAllowedHlsUrl(hlsManifestUrl) &&
+                !isExpired(streamExpiry(result, hlsManifestUrl)) &&
                 (
                     isLive || allFormats.isEmpty() || needsVideoButNoVideoFormats || result.clientName == "TVHTML5_SIMPLY" ||
                         (requireBoundedRange && !hints.allowBoundedRange)
@@ -1334,7 +1417,7 @@ class InnerTubeExtractor internal constructor(
                             hints.isUploaded == true && !result.bearerAuthenticated,
                         ),
                     loudnessDb = response.playerConfig?.audioConfig?.loudnessDb,
-                    expiresAt = streamExpiry(streamingData, hlsManifestUrl),
+                    expiresAt = streamExpiry(result, hlsManifestUrl),
                     contentLengthBytes = null,
                     itag = 96,
                     mimeType = "application/x-mpegURL",
@@ -1356,8 +1439,60 @@ class InnerTubeExtractor internal constructor(
                 continue
             }
 
+            if (PlaybackClientCatalog
+                    .manifestIdFromProfileId(result.profileId)
+                    ?.let(PlaybackClientCatalog::findManifest)
+                    ?.isProgressiveOnly() == true
+            ) {
+                val progressive =
+                    streamingData.formats
+                        .orEmpty()
+                        .filter { format ->
+                            format.carriesProgressiveAudio() &&
+                                format.hasUsableMediaUrl(result) && format.url?.hasNParameter() == false
+                        }.maxByOrNull { it.bitrate }
+                if (!hints.allowProgressive || hints.wantVideo || progressive == null) {
+                    logger.d(TAG, "progressive client skipped", details = mapOf("client" to result.clientName))
+                    continue
+                }
+                val progressiveUrl = appendClientPlaybackNonce(checkNotNull(progressive.url), clientPlaybackNonce)
+                val expiresAt = streamExpiry(result, progressiveUrl)
+                if (isExpired(expiresAt)) continue
+                logger.i(TAG, "progressive stream selected", details = mapOf("client" to result.clientName, "profile" to result.profileId))
+                return ExtractedStream(
+                    videoId = videoId,
+                    audioUrl = progressiveUrl,
+                    headers =
+                        buildHeaders(
+                            diagnostics,
+                            result.clientName,
+                            result.userAgent,
+                            progressiveUrl,
+                            hints.isUploaded == true && !result.bearerAuthenticated,
+                        ),
+                    loudnessDb = response.playerConfig?.audioConfig?.loudnessDb ?: progressive.loudnessDb,
+                    expiresAt = expiresAt,
+                    contentLengthBytes = progressive.contentLength,
+                    itag = progressive.itag,
+                    mimeType = progressive.mimeType.substringBefore(";").trim(),
+                    codecs = progressive.mimeType.extractCodecs(),
+                    bitrate = progressive.bitrate,
+                    sampleRate = progressive.audioSampleRate,
+                    clientName = result.clientName,
+                    profileId = result.profileId,
+                    requireBoundedRange = false,
+                    useRangeChunks = false,
+                    rangeChunkSizeBytes = mediaRangeChunkSize(result.clientName),
+                    playbackTracking = playbackTracking,
+                    streamDiagnostics = diagnostics.snapshot(),
+                    availableVideoHeights = availableVideoHeights,
+                ).withResponseMetadata(response).also { diagnostics.ensureSessionCurrent() }
+            }
+
+            val selectableFormats =
+                allFormats.filter { it.url.isNullOrBlank() || it.hasUsableMediaUrl(result) }
             val directAudioItags =
-                allFormats
+                selectableFormats
                     .asSequence()
                     .filter { it.width == null && !it.url.isNullOrBlank() }
                     .map { it.itag }
@@ -1366,7 +1501,7 @@ class InnerTubeExtractor internal constructor(
             logger.d(TAG, "format inventory", details = mapOf("client" to result.clientName, "formatCount" to allFormats.size.toString()))
 
             val directAudioFormats =
-                allFormats.filter {
+                selectableFormats.filter {
                     it.width == null &&
                         !it.url.isNullOrBlank() &&
                         (it.itag in directAudioItags)
@@ -1374,7 +1509,7 @@ class InnerTubeExtractor internal constructor(
             val directFastPathCandidate = selectAudio(directAudioFormats)
             val bestAvailableAudioFormat =
                 selectAudio(
-                    allFormats.filter { format ->
+                    selectableFormats.filter { format ->
                         format.isAudio &&
                             (
                                 !format.url.isNullOrBlank() ||
@@ -1387,7 +1522,7 @@ class InnerTubeExtractor internal constructor(
             val directAudioIsBest = directFastPathCandidate === bestAvailableAudioFormat
             val wantVideo = hints.wantVideo
             val directVideoFormats =
-                if (wantVideo) preferredVideoFormats(streamingData, requireUrl = true) else emptyList()
+                if (wantVideo) preferredVideoFormats(result, hints, requireUrl = true) else emptyList()
             val preferredDirectVideo =
                 selectBestVideoFormat(directVideoFormats, maxHeight = hints.maxVideoHeight ?: 2160)
             val directFastPathVideo =
@@ -1399,7 +1534,21 @@ class InnerTubeExtractor internal constructor(
                         maxHeight = hints.maxVideoHeight ?: 2160,
                     )
                     ?: preferredDirectVideo
-            if (directFastPathCandidate != null && directAudioIsBest && (!wantVideo || directFastPathVideo != null)) {
+            val preferredAvailableVideo =
+                if (wantVideo) {
+                    selectBestVideoFormat(
+                        preferredVideoFormats(result, hints, requireUrl = false),
+                        requireUrl = false,
+                        maxHeight = hints.maxVideoHeight ?: 2160,
+                    )
+                } else {
+                    null
+                }
+            val directVideoIsBest = directFastPathVideo?.height == preferredAvailableVideo?.height
+            if (
+                directFastPathCandidate != null && directAudioIsBest &&
+                (!wantVideo || (directFastPathVideo != null && directVideoIsBest))
+            ) {
                 val directUrl =
                     appendClientPlaybackNonce(
                         directFastPathCandidate.url.orEmpty().withPoToken(result.streamingDataPoToken),
@@ -1414,7 +1563,8 @@ class InnerTubeExtractor internal constructor(
                 if (wantVideo && (directVideoUrl.isNullOrBlank() || !isAllowedMediaUrl(directVideoUrl))) continue
                 // Fast path: if the selected URLs are already playback-ready, skip cipher/ejs work.
                 if (!directUrl.hasNParameter() && directVideoUrl?.hasNParameter() != true) {
-                    val expiresAt = streamExpiry(streamingData, directUrl, directVideoUrl)
+                    val expiresAt = streamExpiry(result, directUrl, directVideoUrl)
+                    if (isExpired(expiresAt)) continue
                     val directHeaders =
                         buildHeaders(
                             diagnostics,
@@ -1423,30 +1573,20 @@ class InnerTubeExtractor internal constructor(
                             directUrl,
                             hints.isUploaded == true && !result.bearerAuthenticated,
                         )
-                    val contentLength =
-                        resolveBoundedContentLength(
-                            directFastPathCandidate.contentLength,
-                            directUrl,
-                            directHeaders,
-                            requireBoundedRange,
-                            diagnostics.requestBudget,
+                    val (contentLength, videoContentLength) =
+                        resolveAudioAndVideoContentLengths(
+                            audioContentLength = directFastPathCandidate.contentLength,
+                            audioUrl = directUrl,
+                            videoContentLength = if (wantVideo) directFastPathVideo?.contentLength else null,
+                            videoUrl = if (wantVideo) checkNotNull(directVideoUrl) else null,
+                            headers = directHeaders,
+                            requireBoundedRange = requireBoundedRange,
+                            requestBudget = diagnostics.requestBudget,
                         )
                     if (requireBoundedRange && contentLength == null) {
                         logger.d(TAG, "bounded media skipped", details = mapOf("client" to result.clientName))
                         continue
                     }
-                    val videoContentLength =
-                        if (wantVideo) {
-                            resolveBoundedContentLength(
-                                directFastPathVideo?.contentLength,
-                                checkNotNull(directVideoUrl),
-                                directHeaders,
-                                requireBoundedRange,
-                                diagnostics.requestBudget,
-                            )
-                        } else {
-                            null
-                        }
                     if (requireBoundedRange && wantVideo && videoContentLength == null) {
                         logger.d(TAG, "bounded video skipped", details = mapOf("client" to result.clientName))
                         continue
@@ -1464,7 +1604,13 @@ class InnerTubeExtractor internal constructor(
                             ),
                     )
 
-                    if (result.profileId.substringBefore("__") == "TVHTML5_SAMSUNG") delay(response.preRollWaitMs())
+                    if (result.profileId.substringBefore("__") == "TVHTML5_SAMSUNG" && preRollWaitedProfiles.add(result.profileId)) {
+                        delay(response.preRollWaitMs())
+                    }
+                    if (isExpired(expiresAt)) {
+                        pendingResults.addFirst(result)
+                        continue
+                    }
 
                     return ExtractedStream(
                         videoId = videoId,
@@ -1504,10 +1650,10 @@ class InnerTubeExtractor internal constructor(
             }
 
             val cipherStart = Clock.System.now().toEpochMilliseconds()
-            val rawAudioFormats = allFormats.filter { it.width == null }
+            val rawAudioFormats = selectableFormats.filter { it.width == null }
             val preferredRawAudioFormat = selectAudio(rawAudioFormats, requireUrl = false)
             val audioFormatsForCipher = preferredRawAudioFormat?.let { listOf(it) } ?: rawAudioFormats
-            val rawVideoFormats = if (hints.wantVideo) preferredVideoFormats(streamingData, requireUrl = false) else emptyList()
+            val rawVideoFormats = if (hints.wantVideo) preferredVideoFormats(result, hints, requireUrl = false) else emptyList()
             val preferredRawVideoFormat =
                 selectBestVideoFormat(
                     rawVideoFormats,
@@ -1534,14 +1680,23 @@ class InnerTubeExtractor internal constructor(
                     playerUrl = playerConfig.playerUrl,
                     formats = formatsForCipher,
                     diagnostics = diagnostics,
+                    result = result,
                 )
-            val processedVideoFormat =
+            var processedVideoFormats = processedFormats.filter { it.width != null }
+            var processedVideoFormat =
                 rawVideoCandidates.firstNotNullOfOrNull { candidate ->
-                    processedFormats.firstOrNull {
+                    processedVideoFormats.firstOrNull {
                         // processFormats keeps the solved n and nulls unresolved ones, so any URL left is ready.
-                        it.itag == candidate.itag && it.width != null && it.url?.let(::isAllowedMediaUrl) == true
+                        it.itag == candidate.itag && it.hasUsableMediaUrl(result)
                     }
                 }
+            if (hints.wantVideo && processedVideoFormat == null && rawVideoCandidates.size != rawVideoFormats.size) {
+                processedVideoFormats =
+                    processFormats(playerConfig.playerUrl, rawVideoFormats, diagnostics, result)
+                        .filter { it.width != null && it.hasUsableMediaUrl(result) }
+                processedVideoFormat =
+                    selectBestVideoFormat(processedVideoFormats, maxHeight = hints.maxVideoHeight ?: 2160)
+            }
             logger.d(
                 TAG,
                 "cipher processing completed",
@@ -1555,10 +1710,9 @@ class InnerTubeExtractor internal constructor(
             )
 
             var audioFormats = processedFormats.filter(PlayerResponse.StreamingData.Format::isAudio)
-            var usableAudioFormats = audioFormats.filter { !it.url.isNullOrBlank() }
+            var usableAudioFormats = audioFormats.filter { it.hasUsableMediaUrl(result) }
             var directUrlAudioFormats = usableAudioFormats.filter { it.itag in directAudioItags }
-            var selectionPool =
-                directUrlAudioFormats.ifEmpty { usableAudioFormats }
+            var selectionPool = directUrlAudioFormats.ifEmpty { usableAudioFormats }
             var audioFormat = selectAudio(selectionPool)
 
             if (audioFormat == null && audioFormatsForCipher.size != rawAudioFormats.size) {
@@ -1568,6 +1722,7 @@ class InnerTubeExtractor internal constructor(
                         playerUrl = playerConfig.playerUrl,
                         formats = rawAudioFormats,
                         diagnostics = diagnostics,
+                        result = result,
                     )
                 logger.d(
                     TAG,
@@ -1580,17 +1735,24 @@ class InnerTubeExtractor internal constructor(
                         ),
                 )
                 audioFormats = processedFormats
-                usableAudioFormats = audioFormats.filter { !it.url.isNullOrBlank() }
+                usableAudioFormats = audioFormats.filter { it.hasUsableMediaUrl(result) }
                 directUrlAudioFormats = usableAudioFormats.filter { it.itag in directAudioItags }
-                selectionPool =
-                    directUrlAudioFormats.ifEmpty { usableAudioFormats }
+                selectionPool = directUrlAudioFormats.ifEmpty { usableAudioFormats }
                 audioFormat = selectAudio(selectionPool)
+            }
+
+            if (processedVideoFormat?.hasUsableMediaUrl(result) == false) {
+                processedVideoFormat =
+                    selectBestVideoFormat(
+                        processedVideoFormats.filter { it.hasUsableMediaUrl(result) },
+                        maxHeight = hints.maxVideoHeight ?: 2160,
+                    )
             }
 
             if (audioFormat == null) {
                 val totalAudio = audioFormats.size
                 val audioWithUrl = usableAudioFormats.size
-                val directAudioWithUrl = directUrlAudioFormats.size
+                val directAudioWithUrl = usableAudioFormats.count { it.itag in directAudioItags }
                 logger.d(
                     TAG,
                     "audio candidate unavailable",
@@ -1623,7 +1785,8 @@ class InnerTubeExtractor internal constructor(
                 logger.d(TAG, "video candidate unavailable", details = mapOf("client" to result.clientName))
                 continue
             }
-            val expiresAt = streamExpiry(streamingData, url, videoUrl)
+            val expiresAt = streamExpiry(result, url, videoUrl)
+            if (isExpired(expiresAt)) continue
             val directHeaders =
                 buildHeaders(
                     diagnostics,
@@ -1632,30 +1795,20 @@ class InnerTubeExtractor internal constructor(
                     url,
                     hints.isUploaded == true && !result.bearerAuthenticated,
                 )
-            val contentLength =
-                resolveBoundedContentLength(
-                    audioFormat.contentLength,
-                    url,
-                    directHeaders,
-                    requireBoundedRange,
-                    diagnostics.requestBudget,
+            val (contentLength, videoContentLength) =
+                resolveAudioAndVideoContentLengths(
+                    audioContentLength = audioFormat.contentLength,
+                    audioUrl = url,
+                    videoContentLength = if (hints.wantVideo) processedVideoFormat?.contentLength else null,
+                    videoUrl = if (hints.wantVideo) checkNotNull(videoUrl) else null,
+                    headers = directHeaders,
+                    requireBoundedRange = requireBoundedRange,
+                    requestBudget = diagnostics.requestBudget,
                 )
             if (requireBoundedRange && contentLength == null) {
                 logger.d(TAG, "bounded media skipped", details = mapOf("client" to result.clientName))
                 continue
             }
-            val videoContentLength =
-                if (hints.wantVideo) {
-                    resolveBoundedContentLength(
-                        processedVideoFormat?.contentLength,
-                        checkNotNull(videoUrl),
-                        directHeaders,
-                        requireBoundedRange,
-                        diagnostics.requestBudget,
-                    )
-                } else {
-                    null
-                }
             if (requireBoundedRange && hints.wantVideo && videoContentLength == null) {
                 logger.d(TAG, "bounded video skipped", details = mapOf("client" to result.clientName))
                 continue
@@ -1675,7 +1828,13 @@ class InnerTubeExtractor internal constructor(
                     ),
             )
 
-            if (result.profileId.substringBefore("__") == "TVHTML5_SAMSUNG") delay(response.preRollWaitMs())
+            if (result.profileId.substringBefore("__") == "TVHTML5_SAMSUNG" && preRollWaitedProfiles.add(result.profileId)) {
+                delay(response.preRollWaitMs())
+            }
+            if (isExpired(expiresAt)) {
+                pendingResults.addFirst(result)
+                continue
+            }
 
             return ExtractedStream(
                 videoId = videoId,
@@ -1709,14 +1868,15 @@ class InnerTubeExtractor internal constructor(
         }
 
         // Fallback to HLS if no playable direct URLs were found across all clients
-        val fallbackResult = results.firstOrNull { it.response.streamingData?.hlsManifestUrl != null }
-        if (hints.allowHls && hlsWithinBudget && fallbackResult != null) {
+        for (fallbackResult in results.filter { hints.allowHls && hlsWithinBudget && it.response.streamingData?.hlsManifestUrl != null }) {
             val hlsManifestUrl =
                 fallbackResult.response.streamingData
                     ?.hlsManifestUrl
                     ?.withPoToken(fallbackResult.streamingDataPoToken)
                     ?.let { appendHlsClientPlaybackNonce(it, clientPlaybackNonce) }
             if (!hlsManifestUrl.isNullOrBlank() && isAllowedHlsUrl(hlsManifestUrl)) {
+                val expiresAt = streamExpiry(fallbackResult, hlsManifestUrl)
+                if (isExpired(expiresAt)) continue
                 logger.i(
                     TAG,
                     "HLS fallback selected",
@@ -1732,7 +1892,7 @@ class InnerTubeExtractor internal constructor(
                     videoUrl = hlsManifestUrl,
                     headers = buildHeaders(diagnostics, fallbackResult.clientName, fallbackResult.userAgent),
                     loudnessDb = null,
-                    expiresAt = streamExpiry(checkNotNull(fallbackResult.response.streamingData), hlsManifestUrl),
+                    expiresAt = expiresAt,
                     contentLengthBytes = null,
                     itag = 96,
                     mimeType = "application/x-mpegURL",
@@ -1779,15 +1939,16 @@ class InnerTubeExtractor internal constructor(
     private inner class ExtractionDiagnostics(
         maxPlayerRequests: Int,
         timeBudgetMs: Long = extractionTimeBudgetMs,
+        val requestBudget: PlayerRequestBudget = PlayerRequestBudget(maxPlayerRequests, timeBudgetMs.milliseconds),
+        initialSession: InnerTube.SessionSnapshot = innerTube.sessionSnapshot(),
     ) {
-        var session = innerTube.sessionSnapshot()
+        var session = initialSession
             private set
 
         fun ensureSessionCurrent() {
             session = currentExtractionSession(session)
         }
 
-        val requestBudget = PlayerRequestBudget(maxPlayerRequests, timeBudgetMs.milliseconds)
         val failures = mutableListOf<PlayabilityFailure>()
         val requestFailures = mutableListOf<Throwable>()
         var configFailure: Throwable? = null
@@ -1797,6 +1958,18 @@ class InnerTubeExtractor internal constructor(
         var sawPlayableResponse = false
         var usedAuthenticatedWatchPage = false
         var triedPublicConfigBeforeLogin = false
+
+        // Page and player-script failures happen outside any client request, so the batch never reports them.
+        fun recordStageFailure(
+            clientName: String,
+            stage: String,
+            error: Throwable,
+            profileId: String? = null,
+            userAgent: String = "",
+        ) {
+            val type = error::class.simpleName ?: "Exception"
+            attempts += StreamAttemptDiagnostic(clientName, profileId, userAgent, "$stage:$type")
+        }
 
         fun snapshot() =
             StreamDiagnostics(
@@ -1809,6 +1982,7 @@ class InnerTubeExtractor internal constructor(
         playerUrl: String,
         formats: List<Format>,
         diagnostics: ExtractionDiagnostics,
+        result: ClientResult,
     ): List<Format> =
         try {
             cipherService.processFormats(playerUrl, formats)
@@ -1816,11 +1990,12 @@ class InnerTubeExtractor internal constructor(
             throw error
         } catch (error: Exception) {
             diagnostics.requestFailures += error
-            emptyList()
+            diagnostics.recordStageFailure(result.clientName, "cipher", error, result.profileId, result.userAgent)
+            formats.filter { format -> format.url?.let { isAllowedMediaUrl(it) && !it.hasNParameter() } == true }
         }.also { diagnostics.ensureSessionCurrent() }
 
     private fun streamExpiry(
-        streamingData: StreamingData,
+        result: ClientResult,
         vararg urls: String?,
     ): Instant? {
         val urlDeadlines =
@@ -1836,11 +2011,64 @@ class InnerTubeExtractor internal constructor(
                     .mapNotNull { value -> value.toLongOrNull()?.takeIf { it > 0 } }
                     .mapNotNull { epochSeconds -> runCatching { Instant.fromEpochSeconds(epochSeconds) }.getOrNull() }
             }
-        val lifetime = streamingData.expiresInSeconds?.takeIf { it > 0 }?.let { now() + it.seconds }
+        val lifetime =
+            result.response.streamingData
+                ?.expiresInSeconds
+                ?.takeIf { it > 0 }
+                ?.let { lifetimeSeconds ->
+                    val receivedAt = result.responseReceivedAtEpochSeconds?.let { Instant.fromEpochSeconds(it) } ?: now()
+                    receivedAt + lifetimeSeconds.seconds
+                }
         return (urlDeadlines + listOfNotNull(lifetime)).minOrNull()
     }
 
+    private fun isExpired(expiresAt: Instant?): Boolean = expiresAt != null && expiresAt <= now()
+
+    private fun Format.hasUsableMediaUrl(result: ClientResult): Boolean =
+        url?.let { isAllowedMediaUrl(it) && !isExpired(streamExpiry(result, it)) } == true
+
     private fun String.hasNParameter(): Boolean = N_PARAMETER_REGEX.containsMatchIn(this)
+
+    private suspend fun resolveAudioAndVideoContentLengths(
+        audioContentLength: Long?,
+        audioUrl: String,
+        videoContentLength: Long?,
+        videoUrl: String?,
+        headers: Map<String, String>,
+        requireBoundedRange: Boolean,
+        requestBudget: PlayerRequestBudget,
+    ): Pair<Long?, Long?> {
+        val knownAudio = audioContentLength?.takeIf { it > 0L }
+        val knownVideo = videoContentLength?.takeIf { it > 0L }
+        if (!requireBoundedRange) return knownAudio to knownVideo
+        val needAudioProbe = knownAudio == null
+        val needVideoProbe = videoUrl != null && knownVideo == null
+        if (needAudioProbe && needVideoProbe) {
+            return coroutineScope {
+                val audioDeferred = async { resolveBoundedContentLength(null, audioUrl, headers, true, requestBudget) }
+                val videoDeferred = async { resolveBoundedContentLength(null, checkNotNull(videoUrl), headers, true, requestBudget) }
+                try {
+                    select {
+                        audioDeferred.onAwait { audio ->
+                            if (audio == null) null to null else audio to videoDeferred.await()
+                        }
+                        videoDeferred.onAwait { video ->
+                            if (video == null) null to null else audioDeferred.await() to video
+                        }
+                    }
+                } finally {
+                    audioDeferred.cancel()
+                    videoDeferred.cancel()
+                }
+            }
+        }
+        val resolvedAudio =
+            if (needAudioProbe) resolveBoundedContentLength(null, audioUrl, headers, true, requestBudget) else knownAudio
+        if (resolvedAudio == null) return null to knownVideo
+        val resolvedVideo =
+            if (needVideoProbe) resolveBoundedContentLength(null, checkNotNull(videoUrl), headers, true, requestBudget) else knownVideo
+        return resolvedAudio to resolvedVideo
+    }
 
     private suspend fun resolveBoundedContentLength(
         contentLength: Long?,
@@ -1950,16 +2178,27 @@ class InnerTubeExtractor internal constructor(
         }
 
     private fun preferredVideoFormats(
-        streamingData: StreamingData,
+        result: ClientResult,
+        hints: ContentHints,
         requireUrl: Boolean,
+        validateUrls: Boolean = true,
     ): List<Format> {
-        val adaptive = streamingData.adaptiveFormats.filter { it.width != null && (!requireUrl || !it.url.isNullOrBlank()) }
+        val streamingData = result.response.streamingData ?: return emptyList()
+
+        fun Format.isCandidate(): Boolean =
+            width != null &&
+                (hints.allowWebmVideo || !isWebm()) &&
+                (!validateUrls || url.isNullOrBlank() || hasUsableMediaUrl(result)) &&
+                (!requireUrl || !url.isNullOrBlank())
+        val adaptive = streamingData.adaptiveFormats.filter { it.isCandidate() }
         val adaptiveHeights = adaptive.filter { it.hasReadyVideoUrl() }.mapTo(mutableSetOf()) { it.height }
         return adaptive +
             streamingData.formats.orEmpty().filter {
-                it.width != null && it.height !in adaptiveHeights && (!requireUrl || !it.url.isNullOrBlank())
+                it.isCandidate() && it.height !in adaptiveHeights
             }
     }
+
+    private fun Format.isWebm(): Boolean = mimeType.contains("webm", ignoreCase = true)
 
     private fun String.extractCodecs(): String? = CODECS_REGEX.find(this)?.groupValues?.getOrNull(1)
 
@@ -1976,6 +2215,9 @@ class InnerTubeExtractor internal constructor(
                 it.encodedPath == "/videoplayback" && it.user == null && it.password == null
         } == true
 }
+
+/** True for muxed progressive formats, whose audio track arrives alongside video. */
+internal fun Format.carriesProgressiveAudio(): Boolean = width != null && audioSampleRate != null
 
 internal fun requiresBoundedMediaRange(clientName: String): Boolean =
     clientName == "ANDROID_VR" || clientName == "IOS" || clientName == "TVHTML5_SIMPLY"

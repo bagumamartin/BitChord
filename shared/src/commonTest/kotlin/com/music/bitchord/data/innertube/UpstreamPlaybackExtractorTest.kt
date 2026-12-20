@@ -117,4 +117,24 @@ class UpstreamPlaybackExtractorTest {
         assertFalse(UpstreamPlaybackExtractor.withinBudget(0, 128))
         assertTrue(UpstreamPlaybackExtractor.withinBudget(null, Int.MAX_VALUE))
     }
+
+    @Test fun appleVideoHintsExcludeWebmVideoAndKeepDirectTransport() {
+        val hints = UpstreamPlaybackExtractor.videoHints("VISIONOS_0_1")
+        assertTrue(hints.wantVideo)
+        assertEquals(1080, hints.maxVideoHeight)
+        assertEquals("VISIONOS_0_1", hints.playbackClientOverrideId)
+        assertFalse(hints.allowWebmVideo)
+        assertFalse(hints.allowHls)
+        assertFalse(hints.allowSabr)
+        assertFalse(hints.allowProgressive)
+        assertTrue(hints.allowBoundedRange)
+    }
+
+    @Test fun appleVideoPolicyKeepsOnlyReadyAvcMp4Renditions() {
+        assertTrue(UpstreamPlaybackExtractor.isAvcVideo("video/mp4; codecs=\"avc1.640028\""))
+        assertTrue(UpstreamPlaybackExtractor.isAvcVideo("video/mp4", "avc1.640028"))
+        assertFalse(UpstreamPlaybackExtractor.isAvcVideo("video/webm; codecs=\"vp9\""))
+        assertFalse(UpstreamPlaybackExtractor.isAvcVideo("video/mp4; codecs=\"av01.0.08M.08\""))
+        assertFalse(UpstreamPlaybackExtractor.isAvcVideo("video/mp4; codecs=\"avc1.42001E, mp4a.40.2\""))
+    }
 }

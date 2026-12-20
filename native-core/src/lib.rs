@@ -16,6 +16,7 @@ pub mod metadata;
 pub mod mixer;
 pub mod playback_regions;
 pub mod pitch_shift;
+pub mod sing;
 pub mod sound;
 pub mod spatial;
 pub mod time_stretch;
@@ -37,7 +38,8 @@ pub use api::{
     align_versions, configure_analyzer, constrain_automix_plan, constrain_automix_plan_for_sources,
     core_version, detect_playback_regions, last_automix_analysis_sources, next_energy_dip,
     rank_automix_candidates, read_track_metadata, read_track_metadata_summary,
-    seed_automix_analysis, set_beat_accelerator, write_track_tags,
+    seed_automix_analysis, set_beat_accelerator, set_http_proxy, write_track_tags,
+    write_track_tags_with_lyrics,
 };
 pub use analyzer::{BeatAccelerator, BeatLogits};
 pub use callback::EngineCallback;
