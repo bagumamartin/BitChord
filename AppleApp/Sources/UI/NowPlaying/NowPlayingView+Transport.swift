@@ -45,6 +45,13 @@ extension NowPlayingView {
                 Text(Self.timestamp(controller.position))
                     .frame(minWidth: 48, alignment: .leading)
                 Spacer(minLength: 0)
+                // While a mix is actively blending, a small accent badge sits
+                // beside the status caption so the listener sees it without
+                // looking at the scrubber.
+                if controller.smartMixInProgress {
+                    MixingBadge()
+                    Spacer(minLength: 0)
+                }
                 if showsStatus, showsPlaybackStatusLine, let status = songStatusLine {
                     Button { showPipeline = true } label: { Text(status) }
                         .buttonStyle(.plain)
@@ -61,6 +68,17 @@ extension NowPlayingView {
             .font(.caption.monospacedDigit().weight(.medium))
             .foregroundStyle(.white.opacity(0.7))
             .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+
+            // The polished quality pill: crisp format readout when settled, an
+            // animated "Upgrading…" pulse while a better copy is being raced.
+            // Tapping either state opens the audio pipeline sheet.
+            if controller.nerd != nil || controller.racingLossless {
+                HStack {
+                    Spacer(minLength: 0)
+                    QualityBadge { showPipeline = true }
+                    Spacer(minLength: 0)
+                }
+            }
         }
     }
 
@@ -218,18 +236,9 @@ extension NowPlayingView {
     }
 
     var moreMenu: some View {
-        Menu {
-            if let current = controller.current {
-                SongActionButtons(entry: current, showSleepTimer: true, showDebugLog: true)
-            }
-            Divider()
-            Button("Speed & Pitch…") { showSpeedPitch = true }
-            // The output route and live pipeline have their own player control;
-            // this menu follows the upstream track-action list.
-            if !controller.displayedLyrics.isEmpty {
-                Divider()
-                Button("Lyrics Offset…") { showLyricsOffset = true }
-            }
+        Button {
+            Haptics.play(.tap)
+            showMoreSheet = true
         } label: {
             Image(systemName: "ellipsis")
                 .scaledFont(size: 15, weight: .semibold)
@@ -240,6 +249,15 @@ extension NowPlayingView {
         }
         .buttonStyle(.plain)
         .help("More")
+        .sheet(isPresented: $showMoreSheet) {
+            if let current = controller.current {
+                TrackMoreSheet(entry: current)
+                    .environment(controller)
+                    .environment(appModel)
+                    .environment(auth)
+                    .environment(toast)
+            }
+        }
     }
 
     static func timestamp(_ seconds: Double) -> String {

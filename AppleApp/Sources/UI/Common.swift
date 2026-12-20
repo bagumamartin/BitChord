@@ -1173,11 +1173,15 @@ struct ThinSlider: View {
             let height: CGFloat = dragging ? 12 : 7
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.26))
+                // The planned transition zone: a subtle accent-tinted band on the
+                // track so the listener can see where the mix will happen before
+                // it starts. Accent at low opacity reads as "something is coming"
+                // without competing with the played portion.
                 if !dragging, let window = transitionWindow, window.upperBound > window.lowerBound {
                     let from = geo.size.width * window.lowerBound
                     let to = geo.size.width * window.upperBound
                     Capsule()
-                        .fill(Color.white.opacity(0.5))
+                        .fill(Color.accentColor.opacity(mixing ? 0.38 : 0.22))
                         .frame(width: max(0, to - from))
                         .offset(x: from)
                 }
@@ -1192,10 +1196,22 @@ struct ThinSlider: View {
                     Capsule()
                         .fill(Color.white.opacity(0.92))
                         .overlay {
-                            if mixing && !dragging { MixSheenBar().opacity(0.35) }
+                            if mixing && !dragging { MixSheenBar().opacity(0.5) }
                         }
                         .clipShape(Capsule())
                         .frame(width: max(height, geo.size.width * fraction))
+                }
+                // While a mix is actively running, a shimmer wave flows across
+                // the transition zone itself — not just the played portion — so
+                // the eye is drawn to where the blend is happening.
+                if mixing && !dragging, let window = transitionWindow, window.upperBound > window.lowerBound {
+                    let from = geo.size.width * window.lowerBound
+                    let to = geo.size.width * window.upperBound
+                    TransitionZoneShimmer()
+                        .frame(width: max(0, to - from), height: height)
+                        .offset(x: from)
+                        .clipShape(Capsule())
+                        .allowsHitTesting(false)
                 }
             }
             .frame(height: height)
@@ -1237,6 +1253,9 @@ struct ThinSlider: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 }
 
+/// The sheen that crosses the played portion of the scrubber while a mix runs.
+/// Accent-tinted with a rose-white core so it reads as the app's own signal
+/// rather than a generic white gleam.
 private struct MixSheenBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1246,18 +1265,20 @@ private struct MixSheenBar: View {
         // single most active thing on screen, so it is replaced by a static tint
         // that still reads as "something is happening here".
         if reduceMotion {
-            Capsule().fill(Color.white.opacity(0.22))
+            Capsule().fill(Color.accentColor.opacity(0.3))
         } else {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 Canvas { context, size in
-                    let period = 0.5
+                    let period = 0.6
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     let phase = t.truncatingRemainder(dividingBy: period) / period
-                    let band = size.width * 0.7
+                    let band = size.width * 0.6
                     let centre = -band + (size.width + band * 2) * phase
                     let gradient = Gradient(stops: [
                         .init(color: .clear, location: 0),
+                        .init(color: Color.accentColor.opacity(0.7), location: 0.35),
                         .init(color: .white.opacity(0.95), location: 0.5),
+                        .init(color: Color.accentColor.opacity(0.7), location: 0.65),
                         .init(color: .clear, location: 1),
                     ])
                     context.fill(
@@ -1272,6 +1293,193 @@ private struct MixSheenBar: View {
             }
             .allowsHitTesting(false)
         }
+    }
+}
+
+/// A shimmer wave that flows across the planned transition zone while a mix is
+/// actively in progress. Distinct from `MixSheenBar`, which crosses the played
+/// portion: this one lives inside the window marker itself, so the listener sees
+/// exactly where the blend is happening. Static accent fill under Reduce Motion.
+private struct TransitionZoneShimmer: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if reduceMotion {
+            Capsule().fill(Color.accentColor.opacity(0.45))
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                Canvas { context, size in
+                    guard size.width > 0, size.height > 0 else { return }
+                    let period = 0.8
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let phase = t.truncatingRemainder(dividingBy: period) / period
+                    let band = max(size.width * 0.5, 24)
+                    let centre = -band + (size.width + band * 2) * phase
+                    let gradient = Gradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: Color.accentColor.opacity(0.55), location: 0.3),
+                        .init(color: .white.opacity(0.85), location: 0.5),
+                        .init(color: Color.accentColor.opacity(0.55), location: 0.7),
+                        .init(color: .clear, location: 1),
+                    ])
+                    context.fill(
+                        Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2),
+                        with: .linearGradient(
+                            gradient,
+                            startPoint: CGPoint(x: centre - band / 2, y: 0),
+                            endPoint: CGPoint(x: centre + band / 2, y: 0)
+                        )
+                    )
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// A small "Mixing…" micro-badge shown near the transport time row while an
+/// Automix transition is actively blending. Two overlapping circles glyph plus
+/// a concise label; the glyph pulses gently unless Reduce Motion is on.
+struct MixingBadge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.9))
+                    .frame(width: 8, height: 8)
+                    .offset(x: -2)
+                Circle()
+                    .fill(Color.white.opacity(0.9))
+                    .frame(width: 8, height: 8)
+                    .offset(x: 2)
+            }
+            .frame(width: 14, height: 10)
+            .opacity(reduceMotion ? 1 : (pulse ? 0.55 : 1))
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: 0.7).repeatForever(autoreverses: true),
+                value: pulse
+            )
+            .onAppear { pulse = true }
+            Text("Mixing…")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.accentColor.opacity(0.14), in: Capsule())
+        .accessibilityElement()
+        .accessibilityLabel("Mixing transition in progress")
+    }
+}
+
+/// A polished audio-quality pill shown beside the scrubber. Reads the live
+/// `NerdStatsRec` and `racingLossless` flag off the controller and renders:
+///
+/// - While `racingLossless`: an animated pulse with "Upgrading…" copy.
+/// - Settled lossless: a crisp capsule with bit depth / sample rate.
+/// - Settled lossy: codec name with bitrate.
+///
+/// Tapping opens the audio pipeline sheet. The badge is a button only when
+/// there is something to say; otherwise it renders nothing.
+struct QualityBadge: View {
+    @Environment(PlaybackController.self) private var controller
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var onTap: () -> Void
+
+    @State private var pulse = false
+
+    private var nerd: NerdStatsRec? { controller.nerd }
+    private var upgrading: Bool { controller.racingLossless }
+
+    /// The concise format label for the settled state.
+    private var formatLabel: String? {
+        guard let nerd else { return nil }
+        let codec = nerd.codec.trimmingCharacters(in: .whitespaces)
+        guard !codec.isEmpty else { return nil }
+        let lossless = QualityUpgrade.Format.isLosslessCodec(codec)
+        if lossless {
+            var parts: [String] = []
+            if nerd.bitDepth > 0 { parts.append("\(nerd.bitDepth)-bit") }
+            if nerd.sampleRate > 0 {
+                let khz = Double(nerd.sampleRate) / 1000.0
+                parts.append(khz.truncatingRemainder(dividingBy: 1) == 0
+                    ? "\(Int(khz)) kHz"
+                    : String(format: "%.1f kHz", khz))
+            }
+            if parts.isEmpty { return "Lossless" }
+            return parts.joined(separator: "/")
+        }
+        if nerd.kbps > 0 { return "\(codec) · \(nerd.kbps) kbps" }
+        return codec
+    }
+
+    /// The SF Symbol that best matches the current format.
+    private var formatIcon: String {
+        guard let nerd else { return "waveform" }
+        let codec = nerd.codec.lowercased()
+        if codec.contains("atmos") || codec.contains("spatial") { return "sparkles" }
+        if QualityUpgrade.Format.isLosslessCodec(nerd.codec) { return "waveform.circle.fill" }
+        return "waveform"
+    }
+
+    var body: some View {
+        Group {
+            if upgrading {
+                upgradingBadge
+            } else if let label = formatLabel {
+                settledBadge(label)
+            }
+        }
+        .onAppear { pulse = true }
+    }
+
+    private var upgradingBadge: some View {
+        Button(action: onTap) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(reduceMotion ? 1 : (pulse ? 0.4 : 1))
+                    .animation(
+                        reduceMotion ? nil : .easeInOut(duration: 0.8).repeatForever(autoreverses: true),
+                        value: pulse
+                    )
+                Text("Upgrading…")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.accentColor.opacity(0.14), in: Capsule())
+            .overlay(Capsule().stroke(Color.accentColor.opacity(0.3), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Upgrading audio quality")
+        .accessibilityHint("Opens the audio pipeline")
+    }
+
+    private func settledBadge(_ label: String) -> some View {
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                Image(systemName: formatIcon)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                Text(label)
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.white.opacity(0.1), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Audio quality: \(label)")
+        .accessibilityHint("Opens the audio pipeline")
     }
 }
 
