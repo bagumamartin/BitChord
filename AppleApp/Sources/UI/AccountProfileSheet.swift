@@ -34,12 +34,14 @@ struct AccountProfileSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                // MARK: - Active Account Card / Sign In
-                Section {
-                    if auth.signedIn {
-                        activeAccountCard
-                    } else {
+                // MARK: - Sign In (or fallback card when signed in with no channels loaded yet)
+                if !auth.signedIn {
+                    Section {
                         signedOutCard
+                    }
+                } else if !accounts.contains(where: { !$0.profiles.isEmpty }) {
+                    Section {
+                        activeAccountCard
                     }
                 }
 
@@ -69,36 +71,9 @@ struct AccountProfileSheet: View {
                     }
                 }
 
-                // MARK: - Manage Accounts / Refresh
+                // MARK: - Refresh Channels
                 if auth.signedIn {
                     Section {
-                        NavigationLink {
-                            ManageAccountsView(addAccount: addAccount)
-                                .environment(auth)
-                                .environment(controller)
-                                .environment(appModel)
-                        } label: {
-                            HStack(spacing: 14) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.gray.opacity(0.18))
-                                        .frame(width: 32, height: 32)
-                                    Image(systemName: "person.2.fill")
-                                        .scaledFont(size: 16, weight: .medium)
-                                        .foregroundStyle(.primary)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Manage Accounts")
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text("\(accounts.count) saved · remove or refresh")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-
                         Button {
                             Task { await refreshChannels() }
                         } label: {
@@ -113,7 +88,7 @@ struct AccountProfileSheet: View {
                                     } else {
                                         Image(systemName: "arrow.clockwise")
                                             .scaledFont(size: 16, weight: .medium)
-                                            .foregroundStyle(.primary)
+                                            .foregroundStyle(Color.accentColor)
                                     }
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
@@ -127,6 +102,7 @@ struct AccountProfileSheet: View {
                             }
                             .padding(.vertical, 2)
                         }
+                        .buttonStyle(.plain)
                         .disabled(isRefreshing || auth.isRefreshingChannels)
                     }
                 }
@@ -148,7 +124,7 @@ struct AccountProfileSheet: View {
                                     .frame(width: 32, height: 32)
                                 Image(systemName: "gearshape.fill")
                                     .scaledFont(size: 16, weight: .medium)
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(Color.accentColor)
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Settings")
@@ -161,6 +137,7 @@ struct AccountProfileSheet: View {
                         }
                         .padding(.vertical, 2)
                     }
+                    .buttonStyle(.plain)
                 }
 
                 // MARK: - Account Actions
