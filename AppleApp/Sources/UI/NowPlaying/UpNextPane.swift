@@ -167,7 +167,6 @@ struct UpNextPane: View {
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredManualUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredManualUpcoming) }
-                                .disabled(selectionActive)
                             }
                         }
                         if controller.autoplayEnabled || !autoplayUpcoming.isEmpty {
@@ -193,7 +192,6 @@ struct UpNextPane: View {
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredAutoplayUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredAutoplayUpcoming) }
-                                .disabled(selectionActive)
                             }
                         }
                     }
@@ -596,6 +594,8 @@ struct UpNextPane: View {
         .onDrop(of: [.text], delegate: QueueReorderDelegate(section: section, rows: rows, destIndex: index) { from, dest in
             move(IndexSet(integer: from), dest, rows: rows)
         })
+        .deleteDisabled(selectionActive)
+        .moveDisabled(selectionActive)
         .disabled(selectionActive && controller.queueSelection.busy)
     }
 
