@@ -145,6 +145,7 @@ struct MadeForYouView: View {
         var seen = Set<String>()
         var result: [ShelfCard] = []
         for card in shelves.lazy.flatMap(\.items) {
+            if let bid = card.browseId, bid == "LM" || bid == "VLLM" { continue }
             let key = card.browseId ?? card.videoId ?? card.id
             if seen.insert(key).inserted { result.append(card) }
         }

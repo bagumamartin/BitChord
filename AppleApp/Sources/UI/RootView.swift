@@ -848,8 +848,9 @@ struct RootView: View {
             if tab == .sidebarPlaylist { return .libraryPlaylists }
             return tab
         }
-        // The phone has one Library page; a section chosen on the iPad (or by a
-        // deep link) lands there.
+        // The phone has its own top-level Radio tab (.libraryMadeForYou);
+        // other library sections chosen on iPad land on the unified Library tab.
+        if tab == .libraryMadeForYou { return .libraryMadeForYou }
         return Self.isLibrarySection(tab) ? .library : tab
         #endif
     }
