@@ -27,6 +27,13 @@ struct CreatePartySheet: View {
     @State private var nickname = ""
     @State private var maxMembers = 5
 
+    /// Whether the form can be sent. Extracted because the same gate guards the
+    /// toolbar button and the prominent action at the foot of the form, and two
+    /// copies of a gate are a gate that will drift.
+    private var canCreate: Bool {
+        !party.busy && party.hasServer && auth.signedIn
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -35,12 +42,17 @@ struct CreatePartySheet: View {
                         PartyAvatar(url: party.avatarUrl, name: nickname, size: 40)
                         TextField(PartyCopy.createNicknamePlaceholder, text: $nickname)
                             .textFieldStyle(.plain)
+                            .accessibilityLabel("Nickname")
                             .onChange(of: nickname) { _, value in
                                 // Bounded on the way in, not on the way out: the name
                                 // is sent to every other device and rendered in a row
                                 // on each of them.
                                 let trimmed = String(value.prefix(48))
                                 if trimmed != value { nickname = trimmed }
+                            }
+                            .onSubmit {
+                                guard canCreate else { return }
+                                Task { await create() }
                             }
                     }
                     .padding(.vertical, 2)
@@ -66,14 +78,40 @@ struct CreatePartySheet: View {
                         StepperStep(symbol: "minus", enabled: maxMembers > 2) {
                             maxMembers -= 1
                         }
+                        .accessibilityLabel("Decrease party size")
                         Text("\(maxMembers)")
                             .font(.title3.monospacedDigit())
                             .frame(minWidth: 32)
                             .multilineTextAlignment(.center)
+                            .accessibilityLabel("\(maxMembers) listeners")
                         StepperStep(symbol: "plus", enabled: maxMembers < 10) {
                             maxMembers += 1
                         }
+                        .accessibilityLabel("Increase party size")
                     }
+                }
+
+                // The action lives at the foot of the form as well as in the toolbar:
+                // on a sheet this tall the toolbar is a reach, and the thumb is
+                // already at the bottom. Same gate, same call — one place to change.
+                Section {
+                    Button {
+                        Task { await create() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if party.busy {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(party.busy ? "Creating…" : "Create party")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .clipShape(Capsule())
+                    .disabled(!canCreate)
+                    .accessibilityHint("Starts a new party with this nickname and size")
                 }
             }
             .formStyle(.grouped)
@@ -94,7 +132,7 @@ struct CreatePartySheet: View {
                     // Upstream's sheet gate: hosting rides the host's account,
                     // so a signed-out create is refused at the button
                     // (ListenTogetherScreen.kt:369).
-                    .disabled(party.busy || !party.hasServer || !auth.signedIn)
+                    .disabled(!canCreate)
                 }
             }
             .onAppear {
@@ -138,14 +176,20 @@ struct JoinPartySheet: View {
         _code = State(initialValue: initialCode)
     }
 
+    /// Whether the code is complete enough to look up. Six cells, six characters.
+    private var canLookUp: Bool {
+        !party.busy && code.count >= 6 && auth.signedIn && party.hasServer
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     PartyCodeField(code: $code) {
+                        guard canLookUp else { return }
                         Task { await lookUp() }
                     }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
                 } header: {
                     // The hint lives here rather than only in the title bar, so it is
                     // on screen on every release. `PartySheetSubtitle` moves it up to
@@ -155,20 +199,36 @@ struct JoinPartySheet: View {
 
                 if let message = party.failure {
                     Section {
-                        Text(message)
-                            .font(.callout)
-                            .foregroundStyle(.red)
+                        Label {
+                            Text(message)
+                                .font(.callout)
+                        } icon: {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        .foregroundStyle(.red)
+                        .accessibilityLabel("Error: \(message)")
                     }
                 }
 
                 Section {
-                    Button(party.busy ? "Looking up…" : "Join") {
+                    Button {
                         Task { await lookUp() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if party.busy {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(party.busy ? "Looking up…" : "Find party")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 30)
                     }
-                    // Same gate as the create sheet: an invite link can open
-                    // this signed out, and the lookup has nowhere to go.
-                    .disabled(party.busy || code.count < 6 || !auth.signedIn || !party.hasServer)
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .clipShape(Capsule())
+                    .disabled(!canLookUp)
+                    .accessibilityHint("Looks up the party with this code without joining it")
                 }
             }
             .formStyle(.grouped)
@@ -211,19 +271,18 @@ struct JoinConfirmSheet: View {
 
     @State private var nickname = ""
 
+    /// Whether the join can proceed. The same gate guards both the toolbar and the
+    /// prominent action, so they cannot drift apart.
+    private var canJoin: Bool {
+        !party.busy && preview?.isFull != true && party.hasServer && auth.signedIn
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    HStack(spacing: 12) {
-                        PartyAvatar(url: party.avatarUrl, name: nickname, size: 40)
-                        TextField(PartyCopy.createNicknamePlaceholder, text: $nickname)
-                            .textFieldStyle(.plain)
-                    }
-                } footer: {
-                    Text(PartyCopy.joinPreviewFooter)
-                }
-
+                // Who is already in the party, before the field that adds to it:
+                // the faces answer "who would I be joining" before the keyboard
+                // asks "what should we call you".
                 if let preview {
                     Section {
                         HStack(spacing: 12) {
@@ -237,14 +296,19 @@ struct JoinConfirmSheet: View {
                                 Text(title(for: preview))
                                     .font(.headline)
                                 if preview.memberCount > 0 {
-                                    Text("Listening · \(preview.memberCount) of \(preview.maxMembers)")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                    Text(PartyCopy.listeningHeader(
+                                        members: Int(preview.memberCount),
+                                        maxMembers: Int(preview.maxMembers)
+                                    ))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
                                 }
                             }
                             Spacer(minLength: 0)
                         }
                         .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(title(for: preview)), \(preview.memberCount) of \(preview.maxMembers) listening")
                     }
                     if preview.isFull {
                         Section {
@@ -263,23 +327,57 @@ struct JoinConfirmSheet: View {
                     }
                 }
 
+                Section {
+                    HStack(spacing: 12) {
+                        PartyAvatar(url: party.avatarUrl, name: nickname, size: 40)
+                        TextField(PartyCopy.createNicknamePlaceholder, text: $nickname)
+                            .textFieldStyle(.plain)
+                            .accessibilityLabel("Nickname")
+                            .onSubmit {
+                                guard canJoin else { return }
+                                Task { await join() }
+                            }
+                    }
+                } footer: {
+                    Text(PartyCopy.joinPreviewFooter)
+                }
+
                 if let message = party.failure {
                     Section {
-                        Text(message)
-                            .font(.callout)
-                            .foregroundStyle(.red)
+                        Label {
+                            Text(message)
+                                .font(.callout)
+                        } icon: {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        .foregroundStyle(.red)
+                        .accessibilityLabel("Error: \(message)")
                     }
                 }
 
                 Section {
-                    Button(party.busy ? "Joining…" : "Join") {
+                    Button {
                         Task { await join() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if party.busy {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(party.busy ? "Joining…" : "Join party")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 30)
                     }
-                    .disabled(party.busy || preview?.isFull == true || !party.hasServer || !auth.signedIn)
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .clipShape(Capsule())
+                    .disabled(!canJoin)
+                    .accessibilityHint("Takes a slot in this party")
 
                     Button("Not now", role: .cancel) { dismiss() }
                         .frame(maxWidth: .infinity)
+                        .accessibilityHint("Closes this sheet without joining")
                 }
             }
             .formStyle(.grouped)
@@ -331,19 +429,32 @@ struct InviteSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 16) {
                         if let link = party.inviteLink {
                             PartyQRCode.view(for: link)
-                                .frame(width: 160, height: 160)
+                                .frame(width: 180, height: 180)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(.background)
+                                        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                                )
+                                .padding(8)
                                 .accessibilityLabel("QR code for the party invite")
                         }
-                        Text(party.code)
-                            .font(.title2.monospaced().weight(.semibold))
-                            .tracking(3)
-                            .textSelection(.enabled)
+                        VStack(spacing: 4) {
+                            Text(party.code)
+                                .font(.title2.monospaced().weight(.semibold))
+                                .tracking(3)
+                                .textSelection(.enabled)
+                                .accessibilityLabel("Party code")
+                                .accessibilityValue(party.code)
+                            Text("Read it out, or let them scan")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
                 }
 
                 Section {
@@ -353,14 +464,24 @@ struct InviteSheet: View {
                             subject: Text("Listen together"),
                             message: Text("Listen with me on BitChord — party code \(party.code)")
                         ) {
-                            Label("Share invite", systemImage: "link")
+                            Label("Share invite", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .font(.headline)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .clipShape(Capsule())
                     }
                     Button {
                         copyCode()
                     } label: {
                         Label("Copy code", systemImage: "doc.on.doc")
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .font(.headline)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .clipShape(Capsule())
                 } footer: {
                     // The link opens the app directly. It also carries the party
                     // server, so the people it reaches do not have to have configured
@@ -400,6 +521,14 @@ struct InviteSheet: View {
 /// continuously: what the button beside it applies to, why it greys out, what becomes
 /// of a half-typed address when the page is scrolled away from. Behind a row there is
 /// nothing half-typed to explain.
+///
+/// Presentation differs by platform, and the difference is the point. iOS raises
+/// this as a sheet over the party screen, wrapped in a navigation stack at the sheet
+/// site. The Mac pushes it onto the stack the party screen already sits in: a second
+/// sheet over the Listen Together sheet is what hung AppKit's layout pass on
+/// macOS 27.3 (#28), so there the editor is a page inside the one sheet, and Cancel,
+/// Save and the back button all pop it. This view therefore carries no navigation
+/// stack of its own.
 struct PartyServerEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ToastCenter.self) private var toast
@@ -409,116 +538,228 @@ struct PartyServerEditor: View {
     @State private var testing = false
     @State private var result: String?
     @State private var reached = false
+    /// The address as it stood when the last test ran. A result for an address that
+    /// has since been edited describes a server that is no longer on screen, so it
+    /// is cleared rather than left sitting there.
+    @State private var testedAddress: String?
+    @State private var confirmingRemove = false
+
+    /// The address as it will be sent: trimmed, because a trailing space is the most
+    /// common way a correct address becomes a wrong one.
+    private var trimmedAddress: String {
+        address.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether the address on screen has changed since the last test ran.
+    private var testIsStale: Bool {
+        guard let testedAddress else { return false }
+        return testedAddress != trimmedAddress
+    }
+
+    /// Whether the field can be tested: something to test, and nothing wrong with it.
+    private var canTest: Bool {
+        !testing && !trimmedAddress.isEmpty && party.serverProblem(address) == nil
+    }
+
+    /// Whether a stored custom server can be removed. Not while in a party: the
+    /// address is locked then, and removing it under a live membership would leave
+    /// this device holding a token for a server it no longer talks to.
+    private var canRemove: Bool {
+        !party.configuredServer.isEmpty && !party.inParty && !party.busy
+    }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    // No autocapitalisation and no correction, on both platforms: an
-                    // address is not English, and a keyboard that helpfully "fixes" it
-                    // turns a server that works into one that does not.
-                    TextField("https://your-server.com", text: $address)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        #endif
-                } header: {
-                    Text("Party server")
-                } footer: {
-                    if let problem = party.serverProblem(address) {
-                        Text(problem).foregroundStyle(.red)
-                    } else if address.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Text("Leave this empty to use the default server.")
-                    } else {
-                        Text("Everyone in a party has to be pointed at the same server, and it has to be one somebody is running.")
-                    }
-                }
-
-                Section {
-                    Button {
+        // No navigation stack of its own: iOS wraps this in one at the sheet site,
+        // and the Mac pushes it onto the stack the party screen already sits in.
+        Form {
+            Section {
+                // No autocapitalisation and no correction, on both platforms: an
+                // address is not English, and a keyboard that helpfully "fixes" it
+                // turns a server that works into one that does not.
+                TextField("https://your-server.com", text: $address)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    #endif
+                    .accessibilityLabel("Party server address")
+                    .onSubmit {
+                        guard canTest else { return }
                         Task { await test() }
-                    } label: {
-                        if testing {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Text("Testing…")
-                            }
-                        } else {
-                            Text("Test connection")
+                    }
+                    .onChange(of: address) { _, _ in
+                        // Stale-test cancellation: the moment the address stops
+                        // matching what was tested, the result is withdrawn. A green
+                        // "Answered in 42 ms" under a half-typed replacement would be
+                        // a claim about a server that is not the one on screen.
+                        if testIsStale {
+                            result = nil
+                            reached = false
+                            testedAddress = nil
                         }
                     }
-                    .disabled(testing || party.serverProblem(address) != nil)
-                } footer: {
-                    if let result {
-                        // Under the address rather than in a toast, because the
-                        // interesting case is the one nobody is watching for: a server
-                        // that answered when it was saved and has since gone quiet.
-                        Text(result).foregroundStyle(reached ? Color.accentColor : Color.red)
-                    } else {
-                        Text("A party server is a deployment somebody has to run. This app does not ship one.")
+            } header: {
+                Text("Party server")
+            } footer: {
+                if let problem = party.serverProblem(address) {
+                    Text(problem).foregroundStyle(.red)
+                } else if trimmedAddress.isEmpty {
+                    Text("Leave this empty to use the default server.")
+                } else {
+                    Text("Everyone in a party has to be pointed at the same server, and it has to be one somebody is running.")
+                }
+            }
+
+            Section {
+                Button {
+                    Task { await test() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if testing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.subheadline)
+                        }
+                        Text(testing ? "Testing…" : "Test connection")
+                            .font(.headline)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 30)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .clipShape(Capsule())
+                .disabled(!canTest)
+                .accessibilityHint("Checks whether this address answers, without saving it")
+            } footer: {
+                if let result {
+                    // Under the address rather than in a toast, because the
+                    // interesting case is the one nobody is watching for: a server
+                    // that answered when it was saved and has since gone quiet.
+                    Label {
+                        Text(result)
+                    } icon: {
+                        Image(systemName: reached ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    }
+                    .foregroundStyle(reached ? Color.accentColor : Color.red)
+                    .accessibilityLabel(result)
+                } else {
+                    Text("A party server is a deployment somebody has to run. This app does not ship one.")
                 }
             }
-            .formStyle(.grouped)
-            .navigationTitle("Party server")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(party.serverProblem(address) != nil)
+
+            // Remove is a separate, confirmed act and only offered when there is
+            // something stored to remove and no live party depending on it. A
+            // destructive action that appears beside the field it undoes is a
+            // destructive action somebody hits by reaching for Save.
+            if canRemove {
+                Section {
+                    Button(role: .destructive) {
+                        confirmingRemove = true
+                    } label: {
+                        Label("Remove custom server", systemImage: "trash")
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .font(.headline)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .clipShape(Capsule())
+                } footer: {
+                    Text("Currently using \(party.configuredServer)")
+                        .lineLimit(2)
+                        .truncationMode(.middle)
                 }
             }
-            .onAppear { address = party.configuredServer }
         }
+        .formStyle(.grouped)
+        .navigationTitle("Party server")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { save() }
+                    .disabled(party.serverProblem(address) != nil)
+            }
+        }
+        .confirmationDialog(
+            "Remove custom server?",
+            isPresented: $confirmingRemove,
+            titleVisibility: .visible
+        ) {
+            Button("Remove server", role: .destructive) { remove() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the saved address from this device. You can add it again later.")
+        }
+        .onAppear { address = party.configuredServer }
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 500)
         #endif
     }
 
+    /// Probe the draft without persisting it or changing an active party.
     private func test() async {
+        let target = trimmedAddress
+        guard canTest,
+              let valid = ServerUrl.shared.parseAndNormalize(raw: target) as? ServerUrlValidationResultValid,
+              let base = URL(string: valid.normalizedUrl) else { return }
         testing = true
+        testedAddress = target
         result = nil
-        party.setConfiguredServer(address)
-        await party.resolveServer()
-        testing = false
-        // `ServerConnection` is a Kotlin sealed interface and therefore a Swift
-        // protocol, so the cases are read by casting rather than by switching. And
-        // nothing resolved yet is reported as such rather than as a failure — a test
-        // that has not run is not a server that did not answer.
-        guard let connection = party.server?.connection else {
-            testing = false
-            reached = false
-            result = "Enter an address to test."
-            return
-        }
-        if let online = connection as? ServerConnectionCustomOnline {
+        reached = false
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 6
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel(); testing = false }
+        let start = ProcessInfo.processInfo.systemUptime
+        do {
+            let (bytes, response) = try await session.bytes(from: base.appendingPathComponent("healthz"))
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+            var body = Data()
+            for try await byte in bytes {
+                guard body.count < 65536 else { throw URLError(.dataLengthExceedsMaximum) }
+                body.append(byte)
+            }
+            struct Health: Decodable { let ok: Bool }
+            guard try JSONDecoder().decode(Health.self, from: body).ok else { throw URLError(.badServerResponse) }
+            guard testedAddress == target, trimmedAddress == target else { return }
             reached = true
-            result = "Answered in \(online.latencyMs) ms."
-        } else if connection is ServerConnectionCustomFallback {
-            reached = false
-            result = "That address did not answer. The default server is being used instead."
-        } else if let builtIn = connection as? ServerConnectionDefaultOnline {
-            reached = true
-            result = "Answered in \(builtIn.latencyMs) ms."
-        } else if connection is ServerConnectionOffline {
-            reached = false
-            result = "Couldn’t reach that address."
-        } else if connection is ServerConnectionChecking {
-            result = "Still checking."
-        } else {
-            result = "Enter an address to test."
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            result = "Answered in \(elapsed) ms."
+        } catch {
+            guard testedAddress == target, trimmedAddress == target else { return }
+            result = "Couldn’t verify this party server. Check the address and try again."
         }
     }
 
     private func save() {
-        party.setConfiguredServer(address)
+        // Validated here as well as at the button: a gate that only exists on the
+        // button is a gate that a keyboard shortcut walks straight past.
+        guard !party.inParty, !party.busy, party.serverProblem(trimmedAddress) == nil else { return }
+        party.setConfiguredServer(trimmedAddress)
         dismiss()
         Task {
             await party.resolveServer()
             toast.show("Party server saved")
+        }
+    }
+
+    private func remove() {
+        guard canRemove else { return }
+        party.setConfiguredServer("")
+        address = ""
+        result = nil
+        reached = false
+        testedAddress = nil
+        dismiss()
+        Task {
+            await party.resolveServer()
+            toast.show("Custom server removed", kind: .info)
         }
     }
 }
@@ -540,123 +781,6 @@ private struct PartySheetSubtitle: ViewModifier {
             content.navigationSubtitle(text)
         } else {
             content
-        }
-    }
-}
-
-/// What the screen is when there is no party yet.
-///
-/// Two doors rather than one, and they are not equals: creating is the common case
-/// and gets the filled button; joining is what somebody does who already has a code,
-/// and a plain button is enough for a person who arrived looking for it.
-struct PartyLanding: View {
-    let avatarUrl: String?
-    let enabled: Bool
-    let serverMissing: Bool
-    let busy: Bool
-    let onCreate: () -> Void
-    let onJoin: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer().frame(height: 28)
-            GlowingPartyAvatar(url: avatarUrl, size: 104)
-            Spacer().frame(height: 20)
-            Text(PartyCopy.landingTitle)
-                .scaledFont(size: 30, weight: .bold)
-                .multilineTextAlignment(.center)
-            Spacer().frame(height: 8)
-            Text(PartyCopy.landingSubtitle)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer().frame(height: 28)
-            Button(action: onCreate) {
-                Text(busy ? "Working…" : "Create a party")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 30)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .clipShape(Capsule())
-            .disabled(!enabled)
-            Spacer().frame(height: 6)
-            Button(action: onJoin) {
-                Text("Join existing")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 26)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .disabled(!enabled)
-            if serverMissing {
-                Spacer().frame(height: 10)
-                Text(PartyCopy.landingNoServer)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .padding(.horizontal, 28)
-        .frame(maxWidth: .infinity)
-    }
-}
-
-/// This device's own face, lit from behind.
-///
-/// The glow is the whole of the decoration here, and it is one blurred circle rather
-/// than a pattern: the listener's picture is the subject, and a field of shapes around
-/// it — the obvious thing to reach for — competes with the one element that is
-/// actually about them.
-private struct GlowingPartyAvatar: View {
-    let url: String?
-    var size: CGFloat = 104
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var breathing = false
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color.accentColor.opacity(breathing ? 0.6 : 0.35),
-                            Color.accentColor.opacity(breathing ? 0.21 : 0.12),
-                            .clear,
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: size * 0.875
-                    )
-                )
-                // Blurred as well as faded to transparent: a radial gradient alone
-                // bands visibly on a dark background at this size.
-                .blur(radius: 28)
-                .frame(width: size * 1.75, height: size * 1.75)
-                .scaleEffect(breathing ? 1.14 : 0.92)
-                // A slow, offset pair of animations rather than one, so the rise and
-                // the fade do not turn over together — which is what a single looping
-                // scale reads as: a pulse, rather than something lit.
-                .animation(
-                    reduceMotion ? nil : .easeInOut(duration: 2.6).repeatForever(autoreverses: true),
-                    value: breathing
-                )
-            PartyAvatar(url: url, name: "", size: size)
-                .overlay { Circle().strokeBorder(.white.opacity(0.12), lineWidth: 2) }
-        }
-        .frame(width: size * 2.1, height: size * 2.1)
-        .onAppear {
-            guard !reduceMotion else { return }
-            // Deliberately not the same period as the scale above: equal periods make
-            // the brightest frame always the widest one, which reads as one object
-            // throbbing instead of light moving.
-            breathing = true
-            Task {
-                try? await Task.sleep(for: .milliseconds(700))
-                self.breathing = false
-            }
         }
     }
 }

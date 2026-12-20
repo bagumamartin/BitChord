@@ -50,19 +50,16 @@ struct ListenTogetherView: View {
     @State private var joiningServer: String?
     /// Set by a link, so the code cell is pre-filled rather than the sheet opening blank.
     @State private var codeFromLink: String?
+    #if os(iOS)
+    /// iOS raises the server editor as a sheet over this screen. The Mac must not
+    /// — see `serverSection` — so the flag only exists on iOS.
     @State private var serverEditorPresented = false
+    #endif
     /// Sign-in, presented here rather than through the root's sheet: this
     /// screen is usually already a sheet, and SwiftUI will not raise a second
     /// sheet on the same presenter — the root's "Sign in" button would sit
     /// there doing nothing.
     @State private var signInPresented = false
-
-    /// How long the newly made party sits on screen before the invite rises over it.
-    ///
-    /// Long enough to be a page that was arrived at rather than a frame that flashed
-    /// past, short enough that nobody has started reading the member list yet. From
-    /// upstream.
-    private static let inviteDelay: Duration = .seconds(1)
 
     var body: some View {
         Form {
@@ -102,6 +99,17 @@ struct ListenTogetherView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Listen together")
+        #if os(macOS)
+        // A Mac sheet does not swipe away, so the one sheet this screen raises on
+        // the Mac needs a visible way out: while a second sheet was stuck over
+        // this one (#28) there was nothing left to click. Done dismisses the
+        // sheet, or pops the page when this screen is pushed from Settings.
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+        #endif
         .sheet(isPresented: $signInPresented) {
             // The same presentation RootView mounts, moved to the screen that
             // asks for it, so it works inside this sheet, in iOS Settings and
@@ -141,7 +149,11 @@ struct ListenTogetherView: View {
         .sheet(item: $sheet) { item in
             switch item {
             case .create:
-                CreatePartySheet { created() }
+                // Nothing rises on its own once a party is made. The page
+                // underneath has just become a different page — a code, a member
+                // list — and an invite that arrives unasked is a popup, not a
+                // welcome. The invite is one tap away in the code section instead.
+                CreatePartySheet { }
             case .joinCode:
                 JoinPartySheet(initialCode: joining?.code ?? "")
             case .confirm:
@@ -150,7 +162,13 @@ struct ListenTogetherView: View {
                 InviteSheet()
             }
         }
-        .sheet(isPresented: $serverEditorPresented) { PartyServerEditor() }
+        #if os(iOS)
+        // A second sheet over this one, which iOS stacks without trouble. The Mac
+        // gets no sheet modifier here at all — see `serverSection` for why (#28).
+        .sheet(isPresented: $serverEditorPresented) {
+            NavigationStack { PartyServerEditor() }
+        }
+        #endif
         .onChange(of: party.pendingPreview?.code) { _, code in
             // The code sheet has looked a party up and handed it back. Both doors in —
             // a typed code and a tapped link — come through the same lookup, so what
@@ -160,26 +178,6 @@ struct ListenTogetherView: View {
             joiningServer = nil
             sheet = .confirm
             _ = code
-        }
-    }
-
-    /// A party was just made, so the invite rises over the page.
-    ///
-    /// Three separate things, and the order is the whole point. The create sheet is
-    /// dismissed *and removed* rather than swapped for the invite's contents under a
-    /// drawer that never moved, because a swap is the one thing that does not read as
-    /// a new sheet arriving. Then a beat with nothing over the page at all: what is
-    /// underneath has just become a different page — a code, a member list — and an
-    /// invite that rises immediately means nobody ever sees that it did. Only then the
-    /// invite, from a fresh presentation, so it slides.
-    private func created() {
-        Task {
-            try? await Task.sleep(for: Self.inviteDelay)
-            // A second is long enough to have gone and opened something else in, and
-            // being interrupted by a sheet nobody asked for is worse than not being
-            // offered the link at all.
-            guard sheet == nil else { return }
-            sheet = .invite
         }
     }
 
@@ -212,8 +210,9 @@ struct ListenTogetherView: View {
 
     private var landingSection: some View {
         Section {
-            PartyLanding(
+            ListenTogetherLanding(
                 avatarUrl: party.avatarUrl,
+                accountName: party.accountName,
                 enabled: auth.signedIn && party.hasServer && !party.busy,
                 serverMissing: !party.hasServer,
                 busy: party.busy,
@@ -251,6 +250,14 @@ struct ListenTogetherView: View {
                 message: Text("Listen with me on BitChord — party code \(party.code)")
             ) {
                 Label("Share", systemImage: "square.and.arrow.up")
+            }
+
+            // The invite — QR code and link together — raised only when asked
+            // for, never automatically once a party is made.
+            Button {
+                sheet = .invite
+            } label: {
+                Label("Invite", systemImage: "person.badge.plus")
             }
         } header: {
             Text("Party code")
@@ -523,40 +530,96 @@ struct ListenTogetherView: View {
 
     // MARK: - The server
 
+    /// The server, tucked last and dressed as what it is: an optional advanced
+    /// row rather than a second decision everybody has to make. One line of
+    /// status — where this device dials, and whether that address is answering —
+    /// instead of the address, the state and a spinner stacked as three rows.
+    ///
+    /// Nothing here opens on its own: the row waits to be tapped. The Mac still
+    /// drills into the editor rather than raising a second sheet (#28), and the
+    /// row still locks while in a party, with the footer saying why.
     private var serverSection: some View {
         Section {
+            #if os(macOS)
+            // A drilldown rather than a second sheet. This screen is itself usually
+            // a sheet on the Mac, and a sheet raised over a sheet is what hung
+            // AppKit's layout pass on macOS 27.3 (#28): two sheet windows laid out
+            // together raised an exception mid-pass and the app trapped, with no
+            // control left clickable. One sheet, with the editor pushed as a page
+            // inside it, cannot do that — and Cancel, Save and the back button all
+            // pop the push, so every way out stays responsive.
+            NavigationLink { PartyServerEditor() } label: { serverRowLabel }
+                .disabled(party.inParty || party.busy)
+            #else
             Button {
                 serverEditorPresented = true
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("Use your own server")
-                        if party.busy {
-                            ProgressView().controlSize(.mini)
-                        }
-                    }
-                    Text(party.configuredServer.nonEmpty ?? PartyCopy.serverUsingDefault)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !party.configuredServer.isEmpty, let server = party.server {
-                        ServerConnectionLine(
-                            connection: server.connection,
-                            isChecking: party.busy
-                        )
-                    }
-                }
+                serverRowLabel
             }
             .disabled(party.inParty || party.busy)
+            #endif
         } header: {
-            Text("Party server")
+            Text("Advanced")
         } footer: {
             // Locked while in a party, and the footer says so rather than the row
             // simply being dead: a control that is greyed for a reason nobody can see
             // is a control people report as broken.
             Text(party.inParty ? PartyCopy.serverLockedFooter : PartyCopy.serverFooter)
+                .font(.caption)
         }
+    }
+
+    /// The server row's label, shared by the Mac's drilldown link and the iOS button.
+    private var serverRowLabel: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "server.rack")
+                .foregroundStyle(.secondary)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Party server")
+                    if party.busy {
+                        ProgressView().controlSize(.mini)
+                    }
+                }
+                Text(serverStatus)
+                    .font(.subheadline)
+                    .foregroundStyle(serverStatusTint)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    /// One line, read left to right: the address this device dials, and whether
+    /// it is answering. Truncated in the middle rather than wrapped — a status
+    /// that grows to three lines has stopped being a status.
+    ///
+    /// `ServerConnection` is a Kotlin sealed interface, so in Swift it is a
+    /// protocol and each case is a class: the cases are read by casting rather
+    /// than by switching. A new case added upstream is silently unnamed here
+    /// until a line for it is added, so the casts in `serverStatus` and
+    /// `serverStatusTint` are kept together deliberately.
+    private var serverStatus: String {
+        if party.busy { return "Checking…" }
+        guard let address = party.configuredServer.nonEmpty else { return PartyCopy.serverUsingDefault }
+        guard let connection = party.server?.connection else { return address }
+        if connection is ServerConnectionCustomOnline { return "\(address) · Connected" }
+        if connection is ServerConnectionCustomFallback { return "\(address) · Unreachable — using the default server" }
+        if connection is ServerConnectionOffline { return "\(address) · Unreachable" }
+        if connection is ServerConnectionChecking { return "\(address) · Checking…" }
+        return address
+    }
+
+    /// The status line's colour carries the state as well, so "unreachable" still
+    /// reads red even when the line is truncated down to just the address.
+    private var serverStatusTint: Color {
+        guard let connection = party.server?.connection else { return .secondary }
+        if connection is ServerConnectionCustomFallback { return .red }
+        if connection is ServerConnectionOffline { return .red }
+        if connection is ServerConnectionCustomOnline { return .accentColor }
+        return .secondary
     }
 
     // MARK: - The join path
@@ -585,6 +648,166 @@ struct ListenTogetherView: View {
             // The message is already in `party.failure`; the sheet shows it where it
             // can be read.
         }
+    }
+}
+
+// MARK: - The landing
+
+/// What the screen is when there is no party yet: this device's own face, lit
+/// from behind in rose, and two doors that are not equals.
+///
+/// The avatar is the listener's own — their picture when the account has one,
+/// their initial when it does not — because a page that offers to start
+/// something social should show who is starting it, and the line under it says
+/// the name the party will see. The halo behind the face is one blurred circle
+/// of rose light rather than a field of shapes: the picture is the subject, and
+/// decoration around it would compete with the one element that is actually
+/// about them.
+///
+/// Create is the common case and gets the filled button; Join is for somebody
+/// who arrived holding a code, and a bordered button is enough for them. Both
+/// stay native buttons, so keyboard focus, VoiceOver and Dynamic Type behave
+/// exactly as they do everywhere else in the app.
+///
+/// The metrics follow the size class: a phone gets a smaller face and tighter
+/// margins, and a regular-width window — iPad, or the Mac sheet — gets a larger
+/// one inside a column that stops growing at a readable width rather than
+/// stretching edge to edge.
+private struct ListenTogetherLanding: View {
+    let avatarUrl: String?
+    let accountName: String
+    let enabled: Bool
+    let serverMissing: Bool
+    let busy: Bool
+    let onCreate: () -> Void
+    let onJoin: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var compact: Bool { horizontalSizeClass == .compact }
+    private var avatarSize: CGFloat { compact ? 92 : 116 }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer().frame(height: compact ? 20 : 30)
+            RoseHaloAvatar(url: avatarUrl, name: accountName, size: avatarSize)
+            if let name = accountName.nonEmpty {
+                Spacer().frame(height: 10)
+                Text("You’ll show up as \(name)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            Spacer().frame(height: compact ? 18 : 24)
+            VStack(spacing: 8) {
+                Text(PartyCopy.landingTitle)
+                    .scaledFont(size: compact ? 26 : 30, weight: .bold)
+                    .multilineTextAlignment(.center)
+                Text(PartyCopy.landingSubtitle)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer().frame(height: compact ? 22 : 28)
+            Button(action: onCreate) {
+                Text(busy ? "Working…" : "Create a party")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .clipShape(Capsule())
+            .disabled(!enabled)
+            Spacer().frame(height: 10)
+            Button(action: onJoin) {
+                Text("Join existing")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 26)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .clipShape(Capsule())
+            .disabled(!enabled)
+            if serverMissing {
+                Spacer().frame(height: 10)
+                Text(PartyCopy.landingNoServer)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, compact ? 20 : 32)
+        .frame(maxWidth: compact ? CGFloat.infinity : 420)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// This device's own face, inside a soft rose halo.
+///
+/// One blurred circle of rose light behind the picture, breathing slowly, and a
+/// short rise into place when the page appears — the welcome. Under Reduce
+/// Motion nothing moves at all: the face is simply there and the halo holds
+/// still at its resting brightness, because the light is the welcome and the
+/// movement is only garnish.
+private struct RoseHaloAvatar: View {
+    let url: String?
+    let name: String
+    let size: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
+    @State private var breathing = false
+
+    /// A warm rose rather than the app's accent: the halo is meant to read as
+    /// light in a room, not as a button.
+    private static let rose = Color(red: 0.96, green: 0.52, blue: 0.60)
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Self.rose.opacity(0.55),
+                            Self.rose.opacity(0.22),
+                            .clear,
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.9
+                    )
+                )
+                // Blurred as well as faded out: a radial gradient alone bands
+                // visibly on a dark background at this size.
+                .blur(radius: size * 0.24)
+                .frame(width: size * 1.8, height: size * 1.8)
+                .scaleEffect(breathing ? 1.1 : 0.95)
+                .opacity(breathing ? 1 : 0.8)
+                .animation(
+                    reduceMotion ? nil : .easeInOut(duration: 3.2).repeatForever(autoreverses: true),
+                    value: breathing
+                )
+            PartyAvatar(url: url, name: name, size: size)
+                .overlay { Circle().strokeBorder(.white.opacity(0.35), lineWidth: 2) }
+                .shadow(color: Self.rose.opacity(0.4), radius: 14, y: 5)
+        }
+        .frame(width: size * 2, height: size * 2)
+        .scaleEffect(arrived || reduceMotion ? 1 : 0.75)
+        .opacity(arrived || reduceMotion ? 1 : 0)
+        .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85), value: arrived)
+        .onAppear { arrived = true }
+        .task {
+            // The halo starts breathing only once the face has landed, so the
+            // two movements never read as one object throbbing. `.task` rather
+            // than a detached Task, so leaving the page stops the wait.
+            guard !reduceMotion else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            breathing = true
+        }
+        // Decorative: the caption under it carries the name in text.
+        .accessibilityHidden(true)
     }
 }
 
@@ -776,71 +999,6 @@ struct MemberRow: View {
         if isHost { parts.append("host") }
         if !connected { parts.append("away, their slot is held") }
         return parts.joined(separator: ", ")
-    }
-}
-
-/// Whether the address that was typed is actually answering.
-///
-/// Under the address rather than in a toast, because the interesting case is the one
-/// nobody is watching for: a server that answered when it was saved and has since
-/// gone quiet. A toast for that would have to fire at a moment nobody asked anything,
-/// so it does not fire at all — this line simply reads differently the next time the
-/// page is opened.
-struct ServerConnectionLine: View {
-    let connection: ServerConnection
-    let isChecking: Bool
-
-    var body: some View {
-        // Nothing to say for the built-in server: the row above already reads
-        // "Using default server", and a second line saying the same thing is noise.
-        if let label {
-            HStack(spacing: 6) {
-                if isChecking {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: symbol)
-                        .font(.caption)
-                }
-                Text(label)
-                    .font(.caption)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(tint)
-        }
-    }
-
-    /// `ServerConnection` is a Kotlin sealed interface, so in Swift it is a protocol
-    /// and each case is a class. The cases are therefore read by casting rather than
-    /// by switching over cases — which is also why a new case is a compile error here
-    /// only if it is also missing below, so the two are kept together deliberately.
-    private var label: String? {
-        if connection is ServerConnectionDefaultOnline { return nil }
-        if connection is ServerConnectionUnconfigured { return nil }
-        if let online = connection as? ServerConnectionCustomOnline {
-            return "Connected to your server · \(online.latencyMs) ms"
-        }
-        if let fallback = connection as? ServerConnectionCustomFallback {
-            return "Your server is unreachable · Using the default server (\(fallback.latencyMs) ms)"
-        }
-        if connection is ServerConnectionOffline {
-            return "The party server could not be reached"
-        }
-        if connection is ServerConnectionChecking { return "Checking…" }
-        return nil
-    }
-
-    private var symbol: String {
-        if connection is ServerConnectionCustomOnline { return "checkmark.icloud.fill" }
-        if connection is ServerConnectionCustomFallback { return "icloud.slash.fill" }
-        if connection is ServerConnectionOffline { return "icloud.slash.fill" }
-        return "icloud"
-    }
-
-    private var tint: Color {
-        if connection is ServerConnectionCustomOnline { return .accentColor }
-        if connection is ServerConnectionCustomFallback { return .red }
-        if connection is ServerConnectionOffline { return .red }
-        return .secondary
     }
 }
 

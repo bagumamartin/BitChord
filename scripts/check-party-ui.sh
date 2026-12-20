@@ -50,6 +50,7 @@ SOURCES=(
   "$APP/Sources/UI/Toast.swift"
   "$APP/Sources/App/AuthController.swift"
   "$APP/Sources/App/AuthStore.swift"
+  "$APP/Sources/App/SharedSessionCredential.swift"
   "$APP/Sources/App/Keychain.swift"
   "$APP/Sources/PlaybackSession/LyricsTranslator.swift"
   "$ROOT/scripts/CheckPartyUI.swift"
@@ -181,6 +182,8 @@ struct ConfirmationDialog<ConfirmLabel: View>: View {
 /// next to the library actions. The party screens only need the symbols to
 /// exist; `generation()` still reads the real bridge, because sign-in state is
 /// what it measures.
+enum QualityUpgrade { static func forgetLastSession() {} }
+extension Notification.Name { static let sessionExpired = Notification.Name("sessionExpired") }
 enum PageSession {
     static func reset() {}
     static func generation() -> Int64 { AuthBridge.shared.sessionGeneration() }
