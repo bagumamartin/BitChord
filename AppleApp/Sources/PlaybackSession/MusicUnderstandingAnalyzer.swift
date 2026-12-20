@@ -87,6 +87,13 @@ enum MusicUnderstandingAnalyzer {
     /// streamed tracks are cached as WebM/Opus, which `AVURLAsset` rejects
     /// (`invalidAsset`), so those are decoded natively and handed over as a
     /// temporary PCM file.
+    ///
+    /// Cache reuse: `filePath` is always the local cached file — either
+    /// `loadedSourcePath` (the file the engine opened) or the resolved path
+    /// from `StreamFileCache.path(for:)`. The analyzer never re-downloads;
+    /// the direct path is the zero-copy path. See `AnalysisHeadReader` for
+    /// the bounded head-read policy used for preliminary analysis of growing
+    /// files.
     @discardableResult
     static func analyzeAndSeed(
         filePath: String,

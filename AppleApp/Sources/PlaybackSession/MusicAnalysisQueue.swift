@@ -3,6 +3,11 @@ import Foundation
 /// One accelerator analysis at a time, shared by overlapping requests for the
 /// same file. Obsolete consumers release their interest instead of multiplying
 /// expensive sessions. The last cancelled consumer cancels the work as well.
+///
+/// Concurrency and task priority come from `AnalysisResourceGovernor`, which
+/// adapts the budget to thermal state, Low Power Mode, battery, and playback
+/// pressure. Running jobs are never killed; new speculative jobs wait when
+/// the governor pauses speculative lookahead.
 actor MusicAnalysisQueue {
     static let shared = MusicAnalysisQueue()
     private struct Flight {
@@ -14,21 +19,31 @@ actor MusicAnalysisQueue {
     private var tail: Task<Void, Never>?
     var pendingCount: Int { flights.values.reduce(0) { $0 + $1.waiters.count } }
 
-    func perform(key: String, operation: @escaping @Sendable () async -> Bool) async -> Bool {
+    /// - Parameter isSpeculative: true for look-ahead analysis of queue items
+    ///   beyond the next transition. Speculative jobs are refused when the
+    ///   governor pauses speculative work (serious/critical thermal, Low Power
+    ///   Mode); urgent and currently-playing analysis always proceeds.
+    func perform(key: String, isSpeculative: Bool = false, operation: @escaping @Sendable () async -> Bool) async -> Bool {
         guard !Task.isCancelled else { return false }
+        let budget = AnalysisResourceGovernor.shared.budget
+        if isSpeculative && budget.allowSpeculativeLookahead == 0 { return false }
         let waiter = UUID()
         let flight: Flight
         if var existing = flights[key] {
             existing.waiters.insert(waiter); flights[key] = existing
             flight = existing
         } else {
-            // Two tracks per pair, with room for one replacement pair. Let
-            // excess speculative work use cached/fallback analysis.
-            guard flights.count < 4 else { return false }
+            // The governor's concurrency cap replaces the old hardcoded four:
+            // two tracks per pair, with room for one replacement pair, scaled
+            // down under thermal or power pressure.
+            guard flights.count < budget.maxConcurrentJobs else { return false }
             let previous = tail
-            let task = Task(priority: .utility) {
+            let priority = budget.taskPriority.taskPriority
+            let task = Task(priority: priority) {
                 await previous?.value
                 guard !Task.isCancelled else { return false }
+                PerformanceSignposts.begin("AnalysisJob", key: key)
+                defer { PerformanceSignposts.end("AnalysisJob", key: key) }
                 return await operation()
             }
             flight = Flight(id: UUID(), task: task, waiters: [waiter])
