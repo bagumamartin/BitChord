@@ -259,6 +259,9 @@ extension NowPlayingView {
         // upward from the lower half of the screen; the default .priority
         // flips the entire menu upside-down in that case.
         .menuOrder(.fixed)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .help("More")
     }
 
