@@ -185,8 +185,11 @@ struct SavedPlaylistsView: View {
                             .padding(.horizontal, inset)
                         #endif
                         if auth.signedIn {
+                            let hasLiked = items.contains { $0.browseId == "LM" || $0.browseId == "VLLM" }
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
-                                LikedMusicTile()
+                                if !hasLiked {
+                                    LikedMusicTile()
+                                }
                                 ForEach(items) { card in
                                     MadeForYouGridCard(card: card)
                                 }
