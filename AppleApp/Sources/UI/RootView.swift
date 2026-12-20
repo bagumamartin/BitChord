@@ -375,9 +375,8 @@ struct RootView: View {
             case .libraryAlbums: LibraryView(lockedSection: .albums)
             case .libraryArtists: LibraryView(lockedSection: .artists)
             case .librarySubscriptions: LibraryView(lockedSection: .subscriptions)
-            case .libraryPodcasts: LibraryView(lockedSection: .podcasts)
-            case .libraryOnDevice, .libraryDownloads: LibraryView(lockedSection: .ondevice)
-            case .libraryHistory: LibraryView(lockedSection: .history)
+            case .libraryMadeForYou: LibraryView(lockedSection: .madeForYou)
+            case .libraryDownloads: LibraryView(lockedSection: .downloads)
             case .libraryWebDav: LibraryView(lockedSection: .webdav)
             default: LibraryView(lockedSection: .youtube)
             }
@@ -388,15 +387,14 @@ struct RootView: View {
 
     /// The sidebar's Library rows: the sections of the phone's one Library page.
     private static let librarySections: [(tab: AppModel.Tab, title: LocalizedStringKey, symbol: String)] = [
-        (.libraryYouTube, "Recent", "clock.arrow.circlepath"),
-        (.librarySongs, "Songs", "music.note"),
-        (.libraryAlbums, "Albums", "square.stack"),
+        (.libraryYouTube, "Recently Played", "clock"),
         (.libraryArtists, "Artists", "music.mic"),
+        (.libraryAlbums, "Albums", "square.stack"),
+        (.librarySongs, "Songs", "music.note"),
+        (.libraryMadeForYou, "Made for You", "person.crop.square"),
         (.libraryPlaylists, "Playlists", "music.note.list"),
         (.librarySubscriptions, "Subscriptions", "bell"),
-        (.libraryPodcasts, "Podcasts", "radio"),
-        (.libraryOnDevice, "On Device", "externaldrive"),
-        (.libraryHistory, "History", "clock"),
+        (.libraryDownloads, "Downloads", "arrow.down.circle"),
     ]
     #endif
 
@@ -524,15 +522,14 @@ struct RootView: View {
                 sideRow(.search, "Search", "magnifyingglass")
             }
             Section("Library") {
-                sideRow(.recent, "Recent", "clock.arrow.circlepath")
-                sideRow(.songs, "Songs", "music.note")
-                sideRow(.albums, "Albums", "square.stack")
+                sideRow(.recent, "Recently Played", "clock")
                 sideRow(.artists, "Artists", "music.mic")
+                sideRow(.albums, "Albums", "square.stack")
+                sideRow(.songs, "Songs", "music.note")
+                sideRow(.madeForYou, "Made for You", "person.crop.square")
                 sideRow(.playlists, "Playlists", "music.note.list")
                 sideRow(.subscriptions, "Subscriptions", "bell")
-                sideRow(.podcasts, "Podcasts", "radio")
-                sideRow(.onDevice, "On Device", "externaldrive")
-                sideRow(.history, "History", "clock")
+                sideRow(.downloads, "Downloads", "arrow.down.circle")
                 if WebDavStore.shared.isConfigured {
                     sideRow(.webdav, "WebDAV", "cloud")
                 }
@@ -541,6 +538,27 @@ struct RootView: View {
             // the adaptable TabView could not draw it.
             if !macPlaylists.isEmpty {
                 Section("Playlists") {
+                    // Liked Music heads the list, as it heads the Playlists
+                    // page and the iPad sidebar: YouTube's own playlist of
+                    // what was liked, which the account's list leaves out.
+                    if auth.signedIn {
+                        Label {
+                            Text("Liked Music")
+                        } icon: {
+                            Image(systemName: "hand.thumbsup.fill")
+                                .foregroundStyle(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.62, green: 0.42, blue: 0.96),
+                                            Color(red: 0.96, green: 0.38, blue: 0.70),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        }
+                        .tag(MacSide.playlist(id: "LM", title: "Liked Music"))
+                    }
                     ForEach(macPlaylists) { playlist in
                         // Each playlist by its own artwork, as the iPad's
                         // sidebar shows them, rather than one shared glyph.
@@ -564,13 +582,30 @@ struct RootView: View {
         Label {
             Text(title)
         } icon: {
-            // The glyph takes the text's colour, as Music's sidebar draws it;
-            // the system's sidebar tint is the accent blue.
             Image(systemName: icon)
-                .foregroundStyle(macSide == side ? Color.white : Color.primary)
+                .foregroundStyle(macSide == side ? Color.accentColor : Color.primary)
         }
         .tag(side)
+        #if os(macOS)
+        .listRowBackground(sideRowBackground(for: side))
+        #endif
     }
+
+    #if os(macOS)
+    /// The subtle selection pill behind a sidebar row: a translucent neutral
+    /// rounded rect when selected, clear otherwise. Only the leading icon takes
+    /// the accent tint (see `sideRow`); the row itself stays understated.
+    @ViewBuilder
+    private func sideRowBackground(for side: MacSide) -> some View {
+        if macSide == side {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.10))
+                .padding(.horizontal, 4)
+        } else {
+            Color.clear
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var macDetail: some View {
@@ -591,12 +626,10 @@ struct RootView: View {
             LibraryView(lockedSection: .playlists, hostsWindowControls: navigator.path.isEmpty)
         case .subscriptions:
             LibraryView(lockedSection: .subscriptions)
-        case .podcasts:
-            LibraryView(lockedSection: .podcasts)
-        case .onDevice:
-            LibraryView(lockedSection: .ondevice)
-        case .history:
-            LibraryView(lockedSection: .history)
+        case .madeForYou:
+            LibraryView(lockedSection: .madeForYou)
+        case .downloads:
+            LibraryView(lockedSection: .downloads)
         case .webdav:
             LibraryView(lockedSection: .webdav)
         case .search:
@@ -628,8 +661,10 @@ struct RootView: View {
             return
         }
         // One row per playlist id: the list can repeat one (ForEach then draws
-        // it more than once), while two playlists may share a title.
-        var seen = Set<String>()
+        // it more than once), while two playlists may share a title. Liked
+        // Music ("LM") is added manually at the top of the sidebar section, as
+        // the iPad does, so it is filtered out here.
+        var seen = Set<String>(["LM"])
         macPlaylists = await LibraryActions.userPlaylists().filter { seen.insert($0.playlistId).inserted }
     }
     #endif
@@ -819,7 +854,7 @@ struct RootView: View {
 /// playlists.
 enum MacSide: Hashable {
     case home, explore, recent, songs, albums, artists, playlists
-    case subscriptions, podcasts, onDevice, history, webdav, search
+    case subscriptions, madeForYou, downloads, webdav, search
     case playlist(id: String, title: String)
 
     /// A deep link or a menu item names one of the canonical tabs; the sidebar
@@ -834,11 +869,8 @@ enum MacSide: Hashable {
         case .libraryArtists: self = .artists
         case .libraryPlaylists, .sidebarPlaylist: self = .playlists
         case .librarySubscriptions: self = .subscriptions
-        case .libraryPodcasts: self = .podcasts
-        // Downloads are listed inside On Device, which is where a download
-        // lands, so that tab is the row they belong to.
-        case .libraryOnDevice, .libraryDownloads: self = .onDevice
-        case .libraryHistory: self = .history
+        case .libraryMadeForYou: self = .madeForYou
+        case .libraryDownloads: self = .downloads
         case .libraryWebDav: self = .webdav
         case .search: self = .search
         }
@@ -856,9 +888,8 @@ enum MacSide: Hashable {
         case .artists: .libraryArtists
         case .playlists, .playlist: .libraryPlaylists
         case .subscriptions: .librarySubscriptions
-        case .podcasts: .libraryPodcasts
-        case .onDevice: .libraryOnDevice
-        case .history: .libraryHistory
+        case .madeForYou: .libraryMadeForYou
+        case .downloads: .libraryDownloads
         case .webdav: .libraryWebDav
         case .search: .search
         }

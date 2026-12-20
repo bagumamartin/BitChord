@@ -7,11 +7,13 @@ import UIKit
 import BitChordShared
 import UniformTypeIdentifiers
 
-/// Dedicated Downloads destination with Songs, Albums, and Artists tabs,
-/// matching upstream's unified LocalMusicScreen (isDownloads = true).
+/// Dedicated Downloads destination with Songs, Albums, Artists, and Local
+/// Music tabs. Downloads is the primary experience; Local Music (scanned
+/// folders) is kept accessible as a segment when folders are configured.
 struct DownloadsView: View {
     @Environment(PlaybackController.self) private var controller
     @State private var store = DownloadStore.shared
+    @State private var local = LocalLibrary.shared
     @State private var selectedTab: Tab = .songs
     @State private var searchQuery: String = ""
     @State private var sort: SortOption = .titleAsc
@@ -25,11 +27,13 @@ struct DownloadsView: View {
     @State private var showUploadSummary = false
     @State private var uploadSummary = ""
     @State private var showDownloadManager = false
+    @State private var pickingFolder = false
 
     enum Tab: String, CaseIterable, Identifiable {
         case songs = "Songs"
         case albums = "Albums"
         case artists = "Artists"
+        case local = "Local"
         var id: String { rawValue }
     }
 
@@ -97,7 +101,7 @@ struct DownloadsView: View {
 
     var body: some View {
         Group {
-            if store.items.isEmpty {
+            if store.items.isEmpty, !local.scanned {
                 if !store.jobs.isEmpty {
                     ScrollView { LazyVStack(spacing: 16) {
                         ForEach(store.jobs) { job in
@@ -115,7 +119,7 @@ struct DownloadsView: View {
                 } else { EmptyStateView(
                     icon: Image(.bchLibrary),
                     title: "No downloads yet",
-                    subtitle: "Save a track from Now Playing — BitChord tags it and keeps it here.",
+                    subtitle: "Save a track from Now Playing. BitChord tags it and keeps it here.",
                     buttonTitle: nil, action: nil
                 ) }
             } else {
@@ -132,16 +136,26 @@ struct DownloadsView: View {
             }
         }
         #endif
-        .onAppear { store.refresh() }
+        .onAppear {
+            store.refresh()
+            local.restoreViewPreferences()
+        }
         .sheet(isPresented: $showDownloadManager) { DownloadManagerView() }
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Manage downloads", systemImage: "arrow.down.circle") { showDownloadManager = true } } }
+        .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result {
+                local.scanPicked(url)
+            }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         VStack(spacing: 0) {
             tabPicker
-            toolbar
+            if selectedTab != .local {
+                toolbar
+            }
             switch selectedTab {
             case .songs:
                 songsContent
@@ -149,20 +163,53 @@ struct DownloadsView: View {
                 albumsContent
             case .artists:
                 artistsContent
+            case .local:
+                localContent
             }
         }
     }
 
+    /// The tabs shown in the picker: Local only appears when a folder is scanned.
+    private var visibleTabs: [Tab] {
+        local.scanned ? Tab.allCases : Tab.allCases.filter { $0 != .local }
+    }
+
     private var tabPicker: some View {
         Picker("Category", selection: $selectedTab) {
-            ForEach(Tab.allCases) { tab in
+            ForEach(visibleTabs) { tab in
                 Text(tab.rawValue).tag(tab)
             }
         }
         .pickerStyle(.segmented)
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
-        .frame(maxWidth: 380)
+        .frame(maxWidth: 480)
+        .onChange(of: local.scanned) { _, scanned in
+            if !scanned, selectedTab == .local { selectedTab = .songs }
+        }
+    }
+
+    private var localContent: some View {
+        Group {
+            if local.scanned {
+                LocalMusicView(title: "Local Music", onPickFolder: { pickFolder() })
+            } else {
+                EmptyStateView(
+                    icon: Image(.bchLibrary),
+                    title: "No local music",
+                    subtitle: "Scan a folder to see your own files here.",
+                    buttonTitle: "Scan a Folder"
+                ) { pickFolder() }
+            }
+        }
+    }
+
+    private func pickFolder() {
+        #if os(macOS)
+        local.chooseFolder()
+        #else
+        pickingFolder = true
+        #endif
     }
 
     private var toolbar: some View {

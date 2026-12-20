@@ -7,16 +7,19 @@ import UIKit
 import BitChordShared
 import UniformTypeIdentifiers
 
-/// Signed-in YouTube Music library: playlists, albums, artists.
+/// Recently Played — the unified listening history and library recents view.
 ///
-/// Upstream's `library()` feed — the same shelves `LibraryLandingView` shows
-/// signed-in users on iPhone. The sidebar's Recent row is this feed as a
-/// destination (it owns its title and toolbar like every other locked
-/// section, since the hosting `LibraryView` adds no outer chrome).
+/// Merges the signed-in YouTube Music library shelves (`library()` feed) with
+/// the listening history (`history()` feed) in one clean destination, replacing
+/// the separate Recent and History tabs. The sidebar's Recently Played row is
+/// this feed as a destination (it owns its title and toolbar like every other
+/// locked section, since the hosting `LibraryView` adds no outer chrome).
 struct YoutubeLibraryView: View {
+    @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
     @State private var shelves: [FeedShelf] = []
+    @State private var historySongs: [YouTubeSong] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
@@ -32,24 +35,54 @@ struct YoutubeLibraryView: View {
                 ) { auth.loginPresented = true }
             } else if loading {
                 ScrollView { FeedSkeleton() }
-            } else if let error, shelves.isEmpty {
+            } else if let error, shelves.isEmpty, historySongs.isEmpty {
                 EmptyStateView(
                     icon: Image(.bchLibrary),
-                    title: "Library couldn't load",
+                    title: "Recently Played couldn't load",
                     subtitle: error,
                     buttonTitle: "Retry"
                 ) { Task { await load() } }
-            } else if shelves.isEmpty {
+            } else if shelves.isEmpty, historySongs.isEmpty {
                 EmptyStateView(
-                    icon: Image(.bchLibrary),
-                    title: "Nothing saved yet",
-                    subtitle: "Playlists, albums and artists you save show up here.",
+                    icon: Image(.bchClock),
+                    title: "Nothing played yet",
+                    subtitle: "Tracks you play and save will show up here.",
                     buttonTitle: nil, action: nil
                 )
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
                         ReplayHeroSection { page in appModel.openReplay(at: page) }
+
+                        // Listening history — newest first, from FEmusic_history.
+                        if !historySongs.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("History")
+                                    .font(.title3.weight(.bold))
+                                ForEach(Array(historySongs.prefix(20).enumerated()), id: \.element.id) { index, song in
+                                    SongRow(
+                                        entry: QueueEntry(
+                                            id: song.videoId, title: song.title, artist: song.artist,
+                                            source: "yt:\(song.videoId)", thumbnailUrl: song.thumbnailUrl,
+                                            durationText: song.durationText, albumName: song.albumName,
+                                            artworkData: nil, isLocal: false, isExplicit: song.isExplicit
+                                        ),
+                                        play: {
+                                            controller.play(historySongs.prefix(20).map {
+                                                QueueEntry(
+                                                    id: $0.videoId, title: $0.title, artist: $0.artist,
+                                                    source: "yt:\($0.videoId)", thumbnailUrl: $0.thumbnailUrl,
+                                                    durationText: $0.durationText, albumName: $0.albumName,
+                                                    artworkData: nil, isLocal: false, isExplicit: $0.isExplicit
+                                                )
+                                            }, at: index)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Library shelves — playlists, albums, artists.
                         ForEach(pinnedShelves(shelves)) { shelf in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -84,7 +117,7 @@ struct YoutubeLibraryView: View {
                 .refreshable { await load(force: true) }
             }
         }
-        .navigationTitle("Recent")
+        .navigationTitle("Recently Played")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -128,16 +161,20 @@ struct YoutubeLibraryView: View {
         guard auth.signedIn else {
             loading = false
             shelves = []
+            historySongs = []
             return
         }
         let generation = PageSession.generation()
-        if dataGeneration != generation { shelves = []; dataGeneration = generation }
-        loading = shelves.isEmpty
+        if dataGeneration != generation { shelves = []; historySongs = []; dataGeneration = generation }
+        loading = shelves.isEmpty && historySongs.isEmpty
         error = nil
+        async let shelvesResult = Result { try await InnertubeFeed.shared.library(force: force) }
+        async let historyResult = Result { try await InnertubeFeed.shared.history(force: force) }
         do {
-            let result = try await InnertubeFeed.shared.library(force: force)
+            let (shelvesVal, historyVal) = try await (shelvesResult.get(), historyResult.get())
             guard generation == PageSession.generation(), !Task.isCancelled else { return }
-            shelves = result
+            shelves = shelvesVal
+            historySongs = historyVal
         } catch {
             guard generation == PageSession.generation(), !Task.isCancelled else { return }
             AuthController.reportIfSessionExpired(error)

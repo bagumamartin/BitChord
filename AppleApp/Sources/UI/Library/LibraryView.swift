@@ -22,13 +22,13 @@ struct LibraryView: View {
     var hostsWindowControls: Bool = false
 
     enum Section: String, CaseIterable, Identifiable {
-        case youtube, songs, albums, artists, playlists, subscriptions, podcasts, ondevice, downloads, history, webdav
+        case youtube, songs, albums, artists, playlists, subscriptions, madeForYou, downloads, webdav
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .youtube: "Recent"
+            case .youtube: "Recently Played"
             case .webdav: "WebDAV"
-            case .ondevice: "On Device"
+            case .madeForYou: "Made for You"
             default: rawValue.capitalized
             }
         }
@@ -58,7 +58,7 @@ struct LibraryView: View {
                         // like on every other tab.)
                         HStack(spacing: 2) {
                             PushLink {
-                                HistoryView()
+                                YoutubeLibraryView()
                             } label: {
                                 Image(systemName: "clock")
                                     .scaledFont(size: 15, weight: .medium)
@@ -67,7 +67,7 @@ struct LibraryView: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(ProfileCircleButtonStyle())
-                            .accessibilityLabel("Listening History")
+                            .accessibilityLabel("Recently Played")
 
                             Divider()
                                 .frame(height: 20)
@@ -142,11 +142,9 @@ struct LibraryView: View {
         case .artists: UnifiedArtistsView(title: locked.label, onPickFolder: { pickFolder() }, hostsWindowControls: hostsWindowControls)
         case .playlists: SavedPlaylistsView(hostsWindowControls: hostsWindowControls)
         case .subscriptions: SavedShelfView(shelfName: "Subscriptions", title: "Subscriptions", emptySubtitle: "Channels you subscribe to show up here.")
-        case .podcasts: SavedShelfView(shelfName: "Podcasts", title: "Podcasts", emptySubtitle: "Podcasts you follow show up here.")
-        case .ondevice: OnDeviceView()
+        case .madeForYou: MadeForYouView()
         case .downloads: DownloadsView()
         case .webdav: WebDavLibraryView()
-        case .history: HistoryView()
         }
     }
 

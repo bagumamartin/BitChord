@@ -586,13 +586,13 @@ final class AppModel {
     /// Canonical tabs (UI spec §2). macOS Library sub-destinations live as
     /// extra cases so they can group under a `TabSection` in the sidebar.
     enum Tab: Int, Hashable {
-        case home, explore, library, search
-        case libraryYouTube, librarySongs, libraryAlbums
-        case libraryArtists, libraryDownloads, libraryHistory, libraryWebDav
-        case libraryPlaylists, librarySubscriptions, libraryPodcasts, libraryOnDevice
+        case home = 0, explore = 1, library = 2, search = 3
+        case libraryYouTube = 4, librarySongs = 5, libraryAlbums = 6
+        case libraryArtists = 7, libraryDownloads = 8, libraryWebDav = 10
+        case libraryPlaylists = 11, librarySubscriptions = 12, libraryMadeForYou = 15
         /// One of the listener's own playlists, opened from the iPad sidebar.
         /// Which one is the sidebar's state; the tab only gives it a page.
-        case sidebarPlaylist
+        case sidebarPlaylist = 16
     }
 }
 

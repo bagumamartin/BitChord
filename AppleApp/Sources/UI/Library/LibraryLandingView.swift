@@ -140,15 +140,6 @@ struct LibraryLandingView: View {
                         side: cardSide,
                         destination: WebDavLibraryView()
                     )
-
-                    OnDeviceCard(
-                        title: "History",
-                        subtitle: "Listening history",
-                        systemImage: "clock.fill",
-                        gradient: .orangeGradient,
-                        side: cardSide,
-                        destination: HistoryView()
-                    )
                 }
                 .padding(.vertical, 2)
             }

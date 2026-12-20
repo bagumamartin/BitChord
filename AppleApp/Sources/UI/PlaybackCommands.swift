@@ -22,7 +22,7 @@ import BitChordShared
 ///  - ⌘L — show lyrics
 ///  - ⌘U — show the queue
 ///  - ⇧⌘P — show the player
-///  - ⌘1 … ⌘6 — Home, Explore, Library, Playlists, Downloads, History
+///  - ⌘1 … ⌘5 — Home, Explore, Library, Playlists, Downloads
 ///  - ⌘← ⌘→ — Home / Library, as they were before the Go menu existed
 ///
 /// Left and right arrow are *track* navigation rather than seek, deliberately:
@@ -194,19 +194,17 @@ struct PlaybackCommands: Commands {
                 .keyboardShortcut("4", modifiers: .command)
             Button("Downloads") { appModel.requestedTab = .libraryDownloads }
                 .keyboardShortcut("5", modifiers: .command)
-            Button("History") { appModel.requestedTab = .libraryHistory }
-                .keyboardShortcut("6", modifiers: .command)
 
             Divider()
 
             // The library's other shelves, which the sidebar reaches with the
             // mouse and the keyboard now reaches the same way.
+            Button("Recently Played") { appModel.requestedTab = .libraryYouTube }
             Button("Songs") { appModel.requestedTab = .librarySongs }
             Button("Albums") { appModel.requestedTab = .libraryAlbums }
             Button("Artists") { appModel.requestedTab = .libraryArtists }
+            Button("Made for You") { appModel.requestedTab = .libraryMadeForYou }
             Button("Subscriptions") { appModel.requestedTab = .librarySubscriptions }
-            Button("Podcasts") { appModel.requestedTab = .libraryPodcasts }
-            Button("On Device") { appModel.requestedTab = .libraryOnDevice }
             Button("WebDAV") { appModel.requestedTab = .libraryWebDav }
 
             Divider()
