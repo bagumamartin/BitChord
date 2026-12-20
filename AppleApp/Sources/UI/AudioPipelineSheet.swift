@@ -93,6 +93,7 @@ struct AudioPipelineSheet: View {
                         row("Next Transition", controller.analysisTier ?? "—")
                         row("Why", controller.transitionReason ?? "—")
                         row("Analysis", controller.analysisSources ?? "—")
+                        row("Analysis Budget", controller.analysisBudgetSummary)
                     }
                     rule
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -649,7 +650,7 @@ private struct AirPlayOutputRow: View {
 private struct SystemRoutePickerView: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
-        view.activeTintColor = .systemBlue
+        view.activeTintColor = Theme.accentPlatformColor
         return view
     }
 

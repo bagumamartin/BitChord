@@ -151,6 +151,9 @@ struct YoutubeLibraryView: View {
 /// creates a playlist, sized to sit in line with the covers beside it.
 struct NewPlaylistTile: View {
     var onCreate: () -> Void
+    /// Tile side; callers on wide windows pass a larger value so the dashed
+    /// tile matches its neighbours.
+    var side: CGFloat = 160
 
     var body: some View {
         Button(action: onCreate) {
@@ -159,7 +162,7 @@ struct NewPlaylistTile: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                         .foregroundStyle(.secondary)
-                        .frame(width: 160, height: 160)
+                        .frame(width: side, height: side)
                     Image(systemName: "plus")
                         .font(.title2)
                         .foregroundStyle(.tint)
@@ -172,7 +175,7 @@ struct NewPlaylistTile: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .frame(width: 160, alignment: .leading)
+            .frame(width: side, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

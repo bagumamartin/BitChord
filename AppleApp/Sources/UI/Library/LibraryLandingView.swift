@@ -17,6 +17,7 @@ struct LibraryLandingView: View {
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
     @Environment(PlaybackController.self) private var controller
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var downloadStore = DownloadStore.shared
     @State private var local = LocalLibrary.shared
     @State private var shelves: [FeedShelf] = []
@@ -24,11 +25,29 @@ struct LibraryLandingView: View {
     @State private var loading = true
     @State private var error: String?
 
+    /// 16pt on a phone, 24pt on iPad/Mac — the page inset headings and the
+    /// first tile of every row share, so the left edges line up.
+    private var inset: CGFloat { shelfWidth >= 700 || sizeClass == .regular ? 24 : 16 }
+
+    /// Gap between tiles in a horizontal row.
+    private var tileGap: CGFloat { 12 }
+
+    /// The shelf's own width, measured for adaptive tile sizing.
+    @State private var shelfWidth: CGFloat = 430
+
+    /// Adaptive shelf-card side: 160 on a phone, growing on iPad/Mac so the
+    /// row shows a partial next tile at the trailing edge.
+    private var cardSide: CGFloat {
+        guard shelfWidth >= 700 else { return min(160, max(132, (shelfWidth * 0.35).rounded())) }
+        let quarter = (shelfWidth - inset * 2 - tileGap * 3) / 4
+        return min(200, max(160, quarter.rounded(.down)))
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 // 1. Replay hero: cards when there is listening data, banner before.
-                ReplayHeroSection { page in appModel.openReplay(at: page) }
+                ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
 
                 // 2. On Device Shelf
                 onDeviceShelf
@@ -36,6 +55,7 @@ struct LibraryLandingView: View {
                 // 3. Signed-out prompt or Signed-in shelves
                 if !auth.signedIn {
                     signedInPrompt
+                        .padding(.horizontal, inset)
                     // Upstream keeps the Playlists row visible signed out, so the
                     // page still says where playlists will live and how to start
                     // one — its New Playlist tile asks for a sign-in instead of
@@ -43,6 +63,7 @@ struct LibraryLandingView: View {
                     shelfSection(FeedShelf(title: "Playlists", items: []))
                 } else if loading {
                     FeedSkeleton(padded: false)
+                        .padding(.horizontal, inset)
                 } else if let error, shelves.isEmpty {
                     EmptyStateView(
                         icon: Image(.bchLibrary),
@@ -50,13 +71,14 @@ struct LibraryLandingView: View {
                         subtitle: error,
                         buttonTitle: "Retry"
                     ) { Task { await loadShelves() } }
+                    .padding(.horizontal, inset)
                 } else {
                     signedInShelves
                 }
             }
-            .padding(.horizontal, 24)
             .padding(.vertical, 16)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shelfWidth = $0 }
         .refreshable {
             downloadStore.refresh()
             await loadShelves(force: true)
@@ -69,11 +91,12 @@ struct LibraryLandingView: View {
 
     private var onDeviceShelf: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("On device")
-                .font(.title3.weight(.bold))
+            Text("On Device")
+                .font(.title2.weight(.bold))
+                .padding(.horizontal, inset)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                HStack(spacing: tileGap) {
                     // Upstream's On-Device shelf leads with the playlists and
                     // albums downloaded whole, as artwork cards, before the
                     // folder destinations — they are the things a listener is
@@ -84,7 +107,8 @@ struct LibraryLandingView: View {
                                 title: collection.title,
                                 subtitle: "\(collection.requests.count) saved",
                                 systemImage: "square.and.arrow.down.fill",
-                                tintColor: .green,
+                                gradient: .greenGradient,
+                                side: cardSide,
                                 destination: DetailView(browseId: browseId, initialTitle: collection.title)
                             )
                         }
@@ -94,15 +118,17 @@ struct LibraryLandingView: View {
                         title: "Downloads",
                         subtitle: "\(downloadStore.items.count) downloaded song\(downloadStore.items.count == 1 ? "" : "s")",
                         systemImage: "arrow.down.circle.fill",
-                        tintColor: .accentColor,
+                        gradient: .blueGradient,
+                        side: cardSide,
                         destination: DownloadsView()
                     )
 
                     OnDeviceCard(
                         title: "Local Music",
                         subtitle: local.scanned ? "\(local.tracks.count) song\(local.tracks.count == 1 ? "" : "s")" : "Choose folder",
-                        systemImage: "folder.fill",
-                        tintColor: .indigo,
+                        systemImage: "music.note.house.fill",
+                        gradient: .greenGradient,
+                        side: cardSide,
                         destination: LocalMusicView(onPickFolder: onPickFolder)
                     )
 
@@ -110,7 +136,8 @@ struct LibraryLandingView: View {
                         title: "WebDAV",
                         subtitle: WebDavStore.shared.isConfigured ? "Connected" : "Not configured",
                         systemImage: "cloud.fill",
-                        tintColor: .teal,
+                        gradient: .tealGradient,
+                        side: cardSide,
                         destination: WebDavLibraryView()
                     )
 
@@ -118,12 +145,14 @@ struct LibraryLandingView: View {
                         title: "History",
                         subtitle: "Listening history",
                         systemImage: "clock.fill",
-                        tintColor: .orange,
+                        gradient: .orangeGradient,
+                        side: cardSide,
                         destination: HistoryView()
                     )
                 }
                 .padding(.vertical, 2)
             }
+            .contentMargins(.horizontal, inset, for: .scrollContent)
         }
     }
 
@@ -179,10 +208,11 @@ struct LibraryLandingView: View {
 
     private func shelfSection(_ shelf: FeedShelf) -> some View {
         let isPlaylists = isPlaylistsShelf(shelf)
-        let totalCount = shelf.items.count + (isPlaylists ? 1 : 0)
+        let totalCount = shelf.items.count + (isPlaylists ? 2 : 0)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(shelf.title).font(.title3.weight(.bold))
+                Text(shelf.title)
+                    .font(.title2.weight(.bold))
                 Spacer()
                 if totalCount > 5 {
                     PushLink {
@@ -193,31 +223,27 @@ struct LibraryLandingView: View {
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                         }
-                        .font(.callout)
-                        .foregroundStyle(.tint)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(Theme.accent)
                     }
                 }
             }
+            .padding(.horizontal, inset)
+
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    if isPlaylists {
-                        NewPlaylistTile {
-                            // Signed out there is nothing to save into: ask for the
-                            // sign-in the page is already about, rather than opening
-                            // a picker whose create button cannot work.
-                            if auth.signedIn {
-                                appModel.playlistPicker = PlaylistPickerRequest(videoId: "", title: "")
-                            } else {
-                                auth.loginPresented = true
-                            }
-                        }
+                LazyHStack(alignment: .top, spacing: tileGap) {
+                    if isPlaylists && auth.signedIn {
+                        LikedMusicTile(side: cardSide)
+                    } else if isPlaylists {
+                        NewPlaylistTile(side: cardSide) { auth.loginPresented = true }
                     }
                     ForEach(displayItems(shelf)) { card in
-                        ShelfCardView(card: card)
+                        ShelfCardView(card: card, artworkSide: cardSide)
                     }
                 }
                 .padding(.vertical, 2)
             }
+            .contentMargins(.horizontal, inset, for: .scrollContent)
         }
     }
 
@@ -237,7 +263,7 @@ struct LibraryLandingView: View {
 
     private func displayItems(_ shelf: FeedShelf) -> [ShelfCard] {
         let cap = isPlaylistsShelf(shelf) ? 4 : 5
-        return Array(shelf.items.prefix(cap))
+        return Array(shelf.items.filter { !isPlaylistsShelf(shelf) || !["LM", "VLLM"].contains($0.browseId ?? "") }.prefix(cap))
     }
 
     private func isPlaylistsShelf(_ shelf: FeedShelf) -> Bool {
@@ -267,12 +293,49 @@ struct LibraryLandingView: View {
     }
 }
 
-/// Upstream's card representation on the "On device" shelf.
+// MARK: - Tile gradients
+
+/// Saturated gradient pairs for the On Device tiles, in the spirit of the
+/// desired design: rich colour fields with a centered white glyph.
+enum TileGradient {
+    case blueGradient
+    case greenGradient
+    case tealGradient
+    case orangeGradient
+    case purpleGradient
+    case pinkGradient
+    case grayGradient
+
+    var colors: [Color] {
+        switch self {
+        case .blueGradient:
+            [Color(red: 0.16, green: 0.22, blue: 0.55), Color(red: 0.42, green: 0.30, blue: 0.78)]
+        case .greenGradient:
+            [Color(red: 0.10, green: 0.38, blue: 0.30), Color(red: 0.30, green: 0.68, blue: 0.50)]
+        case .tealGradient:
+            [Color(red: 0.08, green: 0.35, blue: 0.40), Color(red: 0.20, green: 0.60, blue: 0.62)]
+        case .orangeGradient:
+            [Color(red: 0.55, green: 0.28, blue: 0.08), Color(red: 0.88, green: 0.52, blue: 0.20)]
+        case .purpleGradient:
+            [Color(red: 0.38, green: 0.20, blue: 0.62), Color(red: 0.62, green: 0.36, blue: 0.86)]
+        case .pinkGradient:
+            [Color(red: 0.62, green: 0.22, blue: 0.50), Color(red: 0.90, green: 0.38, blue: 0.64)]
+        case .grayGradient:
+            [Color(red: 0.18, green: 0.18, blue: 0.20), Color(red: 0.35, green: 0.35, blue: 0.38)]
+        }
+    }
+}
+
+// MARK: - On Device card
+
+/// Upstream's card representation on the "On device" shelf: a saturated
+/// gradient tile with a centered white glyph, title and subtitle below.
 struct OnDeviceCard<Destination: View>: View {
     let title: String
     let subtitle: String
     let systemImage: String
-    let tintColor: Color
+    let gradient: TileGradient
+    var side: CGFloat = 160
     let destination: Destination
 
     var body: some View {
@@ -280,16 +343,21 @@ struct OnDeviceCard<Destination: View>: View {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(tintColor.opacity(0.12))
-                        .frame(width: 160, height: 160)
+                        .fill(
+                            LinearGradient(
+                                colors: gradient.colors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: side, height: side)
                     Image(systemName: systemImage)
-                        .scaledFont(size: 46, weight: .medium)
-                        .foregroundStyle(tintColor)
+                        .scaledFont(size: side * 0.32, weight: .medium)
+                        .foregroundStyle(.white)
                 }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(.separator.opacity(0.4), lineWidth: 0.5)
-                )
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
 
                 Text(title)
                     .font(.callout.weight(.semibold))
@@ -301,10 +369,62 @@ struct OnDeviceCard<Destination: View>: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .frame(width: 160, alignment: .leading)
+            .frame(width: side, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .modifier(MacCardHoverLift())
+    }
+}
+
+// MARK: - Liked Music tile
+
+/// The Liked Music tile that heads the Playlists row: YouTube's purple-to-pink
+/// gradient with a white thumbs-up, opening the LM browse page.
+struct LikedMusicTile: View {
+    var side: CGFloat = 160
+
+    var body: some View {
+        PushLink {
+            DetailView(browseId: "LM", initialTitle: "Liked Music")
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.62, green: 0.42, blue: 0.96),
+                                    Color(red: 0.96, green: 0.38, blue: 0.70),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: side, height: side)
+                    Image(systemName: "hand.thumbsup.fill")
+                        .scaledFont(size: side * 0.42, weight: .semibold)
+                        .foregroundStyle(.white)
+                }
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+
+                Text("Liked Music")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text("Songs you liked")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: side, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .modifier(MacCardHoverLift())
+        .accessibilityLabel("Liked Music")
     }
 }

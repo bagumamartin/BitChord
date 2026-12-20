@@ -64,6 +64,13 @@ struct RootView: View {
     #endif
     @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
     @State private var onboardingPresented = false
+    @State private var loginAfterOnboarding = false
+
+    private func onboardingDismissed() {
+        guard loginAfterOnboarding else { return }
+        loginAfterOnboarding = false
+        auth.loginPresented = true
+    }
     /// The one selected row in the window, shared by every list.
     @State private var rowSelection = RowSelection()
 
@@ -84,9 +91,13 @@ struct RootView: View {
             }
         }
         #if os(iOS)
-        .fullScreenCover(isPresented: $onboardingPresented) { OnboardingView() }
+        .fullScreenCover(isPresented: $onboardingPresented, onDismiss: onboardingDismissed) {
+            OnboardingView { loginAfterOnboarding = true }
+        }
         #else
-        .sheet(isPresented: $onboardingPresented) { OnboardingView() }
+        .sheet(isPresented: $onboardingPresented, onDismiss: onboardingDismissed) {
+            OnboardingView { loginAfterOnboarding = true }
+        }
         #endif
         .onChange(of: appModel.requestedTab) { _, requested in
             guard let requested else { return }

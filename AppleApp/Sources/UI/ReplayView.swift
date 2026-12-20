@@ -28,7 +28,7 @@ struct ReplayModel {
             ReplayHeroCard(
                 label: "Minutes listened",
                 value: Self.grouped(summary.minutes),
-                detail: "\(summary.totalPlays) plays · \(summary.label)",
+                detail: "\(Self.plays(summary.totalPlays)) · \(summary.label)",
                 artwork: summary.songs.first?.art,
                 page: .minutes
             )
@@ -37,7 +37,7 @@ struct ReplayModel {
             list.append(ReplayHeroCard(
                 label: "Top artist",
                 value: artist.name,
-                detail: "\(Self.formatListening(artist.ms)) · \(artist.plays) plays",
+                detail: "\(Self.formatListening(artist.ms)) · \(Self.plays(artist.plays))",
                 artwork: summary.songs.first { $0.artist == artist.name }?.art,
                 page: .artists
             ))
@@ -46,7 +46,7 @@ struct ReplayModel {
             list.append(ReplayHeroCard(
                 label: "Top song",
                 value: song.title,
-                detail: "\(song.artist) · \(song.plays) plays",
+                detail: "\(song.artist) · \(Self.plays(song.plays))",
                 artwork: song.art,
                 page: .songs
             ))
@@ -55,7 +55,7 @@ struct ReplayModel {
             list.append(ReplayHeroCard(
                 label: "Top album",
                 value: album.name,
-                detail: "\(Self.formatListening(album.ms)) · \(album.plays) plays",
+                detail: "\(Self.formatListening(album.ms)) · \(Self.plays(album.plays))",
                 artwork: summary.songs.first { $0.album == album.name }?.art,
                 page: .albums
             ))
@@ -92,6 +92,11 @@ struct ReplayModel {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    /// "1 play" against "7 plays" — the card footer misreads with a bare plural.
+    static func plays(_ count: Int) -> String {
+        count == 1 ? "1 play" : "\(count) plays"
     }
 
     /// The hour of the day with the most listening, or nil when the period has
@@ -506,59 +511,93 @@ struct ReplayCreditCardView: View {
 
     /// The card's figure, tracking Dynamic Type.
     ///
-    /// Fixed at 26pt it sat next to a `.caption2` label that grows, so past a
-    /// certain text size the number became the *smaller* of the two — backwards on
-    /// a card whose whole job is to show a figure. Clamped at both ends, because a
-    /// shareable card is a fixed-geometry artefact and a figure that grows without
-    /// limit stops fitting the one it is printed on.
-    @ScaledMetric(relativeTo: .title3) private var valueSize: CGFloat = 26
+    /// Clamped at both ends, because the card is a fixed-geometry artefact:
+    /// the figure grows with the reader's text size, but a figure that grows
+    /// without limit stops fitting the card it is printed on.
+    @ScaledMetric(relativeTo: .title2) private var valueSize: CGFloat = 30
 
     var body: some View {
         Button(action: onClick) {
             ZStack(alignment: .topLeading) {
-                MeshBackdrop(seed: card.value.hashValue)
+                // Warm burgundy rose: dusty rose at the top deepening to wine
+                // at the bottom, with a soft glow behind the medallion.
                 LinearGradient(
-                    colors: [.black.opacity(0.15), .black.opacity(0.55)],
+                    stops: [
+                        .init(color: Color(red: 0.62, green: 0.34, blue: 0.43), location: 0),
+                        .init(color: Color(red: 0.45, green: 0.18, blue: 0.27), location: 0.55),
+                        .init(color: Color(red: 0.26, green: 0.08, blue: 0.15), location: 1)
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("BITCHORD")
+                RadialGradient(
+                    colors: [.white.opacity(0.14), .clear],
+                    center: .topTrailing,
+                    startRadius: 0,
+                    endRadius: 260
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("Your listening experience")
+                            .textCase(.uppercase)
                             .font(.caption2.weight(.bold))
-                            .tracking(1.4)
+                            .tracking(1.5)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                         Spacer()
-                        Text(card.label.uppercased())
-                            .font(.caption2.weight(.semibold))
-                            .tracking(0.6)
+                        waveformMedallion
                     }
-                    .foregroundStyle(.white.opacity(0.75))
                     Spacer()
-                    Text(card.value)
-                        // Scales, because it sits next to scaled text: fixed at 26pt
-                        // it became the *smallest* thing on the card once the
-                        // reader's text grew past it. Clamped, because a figure
-                        // that grows without limit stops being a figure and starts
-                        // being the card.
-                        .font(.system(size: min(64, max(26, valueSize)), weight: .bold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                    if let detail = card.detail {
-                        Text(detail)
-                            .font(.caption)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(card.value)
+                            // Scales with Dynamic Type like the labels beside it,
+                            // clamped so the figure never outgrows the card.
+                            .font(.system(size: min(44, max(24, valueSize)), weight: .heavy).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.5)
+                        Text(card.label.uppercased())
+                            .font(.caption2.weight(.bold))
+                            .tracking(1.5)
                             .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
-                    HStack {
-                        Text(holder.uppercased())
+                    Spacer()
+                    HStack(alignment: .bottom, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(holder.uppercased())
+                                .font(.footnote.weight(.bold))
+                                .tracking(1.2)
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            if let detail = card.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                            }
+                        }
                         Spacer()
                         if let memberSince {
-                            Text(memberSince)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Member since")
+                                    .textCase(.uppercase)
+                                    .font(.caption2.weight(.semibold))
+                                    .tracking(1.2)
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Text(memberSince)
+                                    .font(.footnote.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
                         }
                     }
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.white.opacity(0.7))
                 }
                 .padding(16)
             }
@@ -567,6 +606,26 @@ struct ReplayCreditCardView: View {
             .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityHint("Opens your Replay")
+    }
+
+    /// Decorative — the card's accessibility label already carries the meaning.
+    private var waveformMedallion: some View {
+        Image(systemName: "waveform")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(Color(red: 0.36, green: 0.12, blue: 0.20))
+            .frame(width: 24, height: 24)
+            .background(Circle().fill(Color.white))
+            .accessibilityHidden(true)
+    }
+
+    private var accessibilityLabelText: String {
+        var parts = ["\(card.label): \(card.value)"]
+        if let detail = card.detail, !detail.isEmpty { parts.append(detail) }
+        parts.append(holder)
+        if let memberSince { parts.append("Member since \(memberSince)") }
+        return parts.joined(separator: ". ")
     }
 }
 
@@ -577,6 +636,8 @@ struct ReplayCreditCardView: View {
 /// the account, like the cardholder line upstream.
 struct ReplayHeroSection: View {
     var onOpen: (ReplayStoryPage) -> Void
+    /// Inset only the content so scrolling reaches both edges.
+    var inset: CGFloat = 24
     @Environment(AuthController.self) private var auth
     @State private var model = ReplayModel.load(period: .thisYear, holder: "You")
 
@@ -584,6 +645,7 @@ struct ReplayHeroSection: View {
         Group {
             if model.summary.isEmpty {
                 ReplayBanner { onOpen(.intro) }
+                    .padding(.horizontal, inset)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 12) {
@@ -598,9 +660,9 @@ struct ReplayHeroSection: View {
                             .frame(width: 300)
                         }
                     }
-                    .padding(.horizontal, 24)
                     .padding(.vertical, 2)
                 }
+                .contentMargins(.horizontal, inset, for: .scrollContent)
             }
         }
         .onAppear { reload() }

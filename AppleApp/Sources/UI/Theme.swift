@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// Design tokens and system-setting-aware behaviour, ported from upstream
 /// `ui/theme/Theme.kt` (UI spec §7).
@@ -25,6 +30,12 @@ enum Theme {
     /// The app's tint. Matches the artwork-derived accent the player uses, so
     /// chrome and content agree rather than fighting.
     static let accent = Color.accentColor
+
+    #if os(iOS)
+    static let accentPlatformColor = UIColor(named: "AccentColor") ?? .systemPink
+    #else
+    static let accentPlatformColor = NSColor(named: "AccentColor") ?? .systemPink
+    #endif
 
     // MARK: - Metrics
 

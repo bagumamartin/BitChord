@@ -24,7 +24,7 @@ struct HomeView: View {
     var body: some View {
         PageStack {
             content
-                .navigationTitle("Listen Now")
+                .navigationTitle(greetingTitle)
                 .toolbar {
                     #if os(iOS)
                     // Upstream FrostedTopBar's root-page leading BitChord logo.
@@ -62,6 +62,22 @@ struct HomeView: View {
     private func loadFeed(force: Bool) async {
         await feed.load(force: force, epoch: auth.sessionEpoch)
         feed.noteLoaded(duringTrackId: controller.current?.id)
+    }
+
+    /// The page title greets the listener by the preferred name they chose in
+    /// onboarding, kept on this device only; with no name it stays "Listen
+    /// Now". Reads at appear time, so it follows the clock across launches
+    /// rather than ticking mid-session.
+    private var greetingTitle: String {
+        let name = PlatformSettings.shared
+            .getString(key: OnboardingView.preferredNameKey, default: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "Listen Now" }
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: return "Good morning, \(name)"
+        case 12..<17: return "Good afternoon, \(name)"
+        default: return "Good evening, \(name)"
+        }
     }
 
     @ViewBuilder
