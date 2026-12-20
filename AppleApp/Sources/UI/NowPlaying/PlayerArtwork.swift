@@ -55,6 +55,28 @@ struct SleeveArt: View {
     }
 }
 
+/// Constants shared by the now-playing readability scrims. A bright cover —
+/// pure white included — leaves the white credits, explicit badge and lyric
+/// strip almost unreadable where the artwork dissolves into the lower
+/// controls, so the hero's foot, the stage's foot and the deck's head each
+/// carry one piece of a single dark scrim. `handoff` is the opacity each
+/// piece hands to the next at their seam, so the pieces read as one smooth
+/// scrim rather than stacked bands, and the ramp stays invisible on dark
+/// artwork.
+enum ReadabilityScrim {
+    static let handoff = 0.50
+
+    /// The hero's own foot: a smooth ramp from nothing to the handoff over
+    /// the bottom ~38% of the artwork, drawn after the dissolve mask so it
+    /// also darkens what shows through the faded bottom.
+    static let heroFoot: [Gradient.Stop] = [
+        .init(color: .black.opacity(0), location: 0),
+        .init(color: .black.opacity(0.14), location: 0.45),
+        .init(color: .black.opacity(0.32), location: 0.78),
+        .init(color: .black.opacity(handoff), location: 1),
+    ]
+}
+
 /// Upstream's full-bleed banner (`NowPlayingScreen` heroMode): the cover is
 /// cropped to fill, and the bottom 42% dissolves into the mesh. That dissolve
 /// is the artwork "effect" — not a warp of the pixels. A motion clip, when
@@ -65,6 +87,10 @@ struct HeroArtwork: View {
     var fallbackURL: URL? = nil
     var isPlaying: Bool
     var canvasActive = true
+    /// Draws the readability scrim over the foot of the hero. On only when
+    /// the player sits over the raw mesh rather than the pre-darkened blurred
+    /// backdrop — see `NowPlayingView.needsReadabilityScrim`.
+    var readabilityScrim = false
 
     private let fadeFraction: CGFloat = 0.42
 
@@ -103,6 +129,20 @@ struct HeroArtwork: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
+            }
+            // After the mask, so the scrim also darkens what shows through
+            // the dissolved bottom; under the Best Part pill, which the
+            // caller overlays later.
+            .overlay(alignment: .bottom) {
+                if readabilityScrim {
+                    LinearGradient(
+                        stops: ReadabilityScrim.heroFoot,
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: geo.size.height * 0.38)
+                    .allowsHitTesting(false)
+                }
             }
         }
         .aspectRatio(1, contentMode: .fit)

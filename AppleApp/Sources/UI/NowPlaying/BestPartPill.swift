@@ -23,22 +23,7 @@ struct BestPartPill: View {
                 Button {
                     controller.skipToBestPart()
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "flame.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Best Part")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .stroke(.white.opacity(0.25), lineWidth: 1)
-                    }
-                    .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+                    pillLabel
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Skip to the best part")
@@ -47,5 +32,33 @@ struct BestPartPill: View {
             }
         }
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.8), value: controller.showsBestPartPill)
+    }
+
+    /// Text only — no symbol — on a light frosted pill: the system's own glass
+    /// from iOS/macOS 26 (the same styling as the rest of the player's chrome),
+    /// an ultra-thin material with a hairline stroke before it.
+    @ViewBuilder
+    private var pillLabel: some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            pillText
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 1)
+        } else {
+            pillText
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(.white.opacity(0.28), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 1)
+        }
+    }
+
+    private var pillText: some View {
+        Text("Best Part")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
     }
 }

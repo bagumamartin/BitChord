@@ -13,8 +13,8 @@ import BitChordShared
 //   break counts itself out with three dots that light in turn.
 // - Unsynced or absent: a plain status line — looking, none, or off.
 //
-// The strip draws only the content. The tap target, chevron and
-// accessibility live in the caller, so the whole row stays one button.
+// The strip draws only the content. The tap target and accessibility live in
+// the caller, so the whole row stays one button.
 
 /// Visual constants for the compact strip, scaled down from `LyricStyle`
 /// (which is tuned for the 34 pt full-pane rows).
@@ -165,7 +165,7 @@ struct LyricStripView: View {
                     }
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : LyricStripStyle.settle, value: focus)
     }
 
@@ -204,11 +204,11 @@ struct LyricStripView: View {
                 .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
                 .foregroundStyle(.white.opacity(0.38))
                 .lineLimit(2)
-                .multilineTextAlignment(row.rightToLeft ? .trailing : .leading)
+                .multilineTextAlignment(.leading)
                 .lineSpacing(LyricStripStyle.lineSpacing)
                 .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
-                .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
-                .frame(maxWidth: .infinity)
+                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .transition(.opacity.animation(.easeInOut(duration: 0.25)))
                 .id("lead-\(currentFocus.lead)")
         } else {
@@ -259,13 +259,13 @@ struct LyricStripView: View {
                 .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
                 .foregroundStyle(.white)
                 .lineLimit(2)
-                .multilineTextAlignment(row.rightToLeft ? .trailing : .leading)
+                .multilineTextAlignment(.leading)
                 .lineSpacing(LyricStripStyle.lineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
                 .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
                 .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -274,12 +274,12 @@ struct LyricStripView: View {
             .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
             .foregroundStyle(.white.opacity(0.92))
             .lineLimit(2)
-            .multilineTextAlignment(row.rightToLeft ? .trailing : .leading)
+            .multilineTextAlignment(.leading)
             .lineSpacing(LyricStripStyle.lineSpacing)
             .fixedSize(horizontal: false, vertical: true)
             .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
             .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// An instrumental break, counted out by three dots that light in turn.
@@ -298,7 +298,7 @@ struct LyricStripView: View {
                         .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: LyricStripStyle.fontSize + 4)
+            .frame(maxWidth: .infinity, minHeight: LyricStripStyle.fontSize + 4, alignment: .leading)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Instrumental break")
@@ -319,7 +319,8 @@ struct LyricStripView: View {
         }
         .scaledFont(size: LyricStripStyle.statusFontSize, weight: .medium, design: .rounded)
         .lineLimit(1)
-        .frame(maxWidth: .infinity)
-        .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
     }
 }

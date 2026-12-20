@@ -98,29 +98,17 @@ extension NowPlayingView {
             Haptics.play(.expand)
             pane = pane == .lyrics ? .main : .lyrics
         } label: {
-            HStack(spacing: 6) {
-                LyricStripView(
-                    lines: controller.displayedLyrics,
-                    clock: lyricsClock,
-                    offsetMs: lyricsOffsetMs,
-                    loading: controller.lyricsLoading,
-                    unavailable: controller.lyricsUnavailable,
-                    hasTrack: controller.current != nil
-                )
-                .layoutPriority(1)
-
-                // The chevron says "this opens something" — shown only when
-                // there is a lyric line to open, not on status messages.
-                if currentLyric != nil {
-                    Image(.bchChevronRight)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 9, height: 9)
-                        .foregroundStyle(.white.opacity(0.55))
-                        .scaleEffect(x: currentLyricIsRightToLeft ? -1 : 1)
-                        .accessibilityHidden(true)
-                }
-            }
+            LyricStripView(
+                lines: controller.displayedLyrics,
+                clock: lyricsClock,
+                offsetMs: lyricsOffsetMs,
+                loading: controller.lyricsLoading,
+                unavailable: controller.lyricsUnavailable,
+                hasTrack: controller.current != nil
+            )
+            // Full width, hugging the leading edge like the title and artist
+            // above it. .leading follows the layout direction, so a
+            // right-to-left lyric right-aligns itself.
             .environment(
                 \.layoutDirection,
                 currentLyricIsRightToLeft ? .rightToLeft : .leftToRight

@@ -45,6 +45,56 @@ extension NowPlayingView {
         LyricsClock(playing: controller.isPlaying) { [controller] in controller.livePosition(at: $0) }
     }
 
+    /// Whether the stage and deck sit over the raw artwork mesh — and, in
+    /// full bleed, the cover's own continued bottom edge — rather than the
+    /// pre-darkened blurred backdrop. A bright, even pure-white, cover then
+    /// leaves the white credits, badge and lyric strip with nothing to
+    /// contrast against, so these layouts carry the strengthened readability
+    /// scrim; the blurred backdrop brings its own dark wash and keeps the
+    /// original lighter scrim.
+    ///
+    /// The height is forced just over the width: stage and deck only ever lay
+    /// out in the portrait player, and their own heights are far shorter than
+    /// the window's, which the landscape-shape test would misread.
+    func needsReadabilityScrim(width: CGFloat) -> Bool {
+        !usesBlurredArtworkBackdrop(width: width, height: width + 1)
+    }
+
+    /// The scrim across the foot of the stage: the stretch between the
+    /// artwork and the deck, where the raw mesh would otherwise show through
+    /// un-scrimmed between the hero's own foot scrim and the deck's head. It
+    /// meets both at `ReadabilityScrim.handoff`, so hero foot, stage foot and
+    /// deck head read as one continuous scrim. Draws nothing when the blurred
+    /// backdrop is up or the artwork fills the stage.
+    @ViewBuilder
+    private func stageFootScrim(width: CGFloat, height: CGFloat, hero: Bool, artworkSide: CGFloat) -> some View {
+        if needsReadabilityScrim(width: width) {
+            // The artwork block's foot in stage coordinates: the hero is
+            // top-aligned and side tall; the contained sleeve carries 12pt
+            // above and 20pt below it.
+            let artworkFoot = hero ? artworkSide : artworkSide + 32
+            let gap = height - artworkFoot
+            if gap > 0 {
+                LinearGradient(
+                    stops: hero
+                        ? [
+                            .init(color: .black.opacity(ReadabilityScrim.handoff), location: 0),
+                            .init(color: .black.opacity(ReadabilityScrim.handoff), location: 1),
+                        ]
+                        : [
+                            .init(color: .black.opacity(0), location: 0),
+                            .init(color: .black.opacity(ReadabilityScrim.handoff * 0.55), location: 0.55),
+                            .init(color: .black.opacity(ReadabilityScrim.handoff), location: 1),
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: gap)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
     /// Everything above the deck: the artwork, or whichever panel is open.
     ///
     /// Takes all the height the deck has left, so the artwork is as large as the
@@ -103,6 +153,14 @@ extension NowPlayingView {
                 }
             }
             .animation(.snappy(duration: 0.28), value: pane)
+            .overlay(alignment: .bottom) {
+                stageFootScrim(
+                    width: geo.size.width,
+                    height: geo.size.height,
+                    hero: hero,
+                    artworkSide: hero ? geo.size.width : full
+                )
+            }
             // Additive sleeve swipe, upstream's vertical drag: up past 60pt
             // opens Up Next, down while a panel is up returns to the player.
             // The pane buttons stay the primary control; this never replaces
@@ -166,7 +224,8 @@ extension NowPlayingView {
                 canvasURL: controller.canvasURL,
                 fallbackURL: controller.canvasFallbackURL,
                 isPlaying: controller.isPlaying,
-                canvasActive: !VideoPlayback.shared.showsVideo
+                canvasActive: !VideoPlayback.shared.showsVideo,
+                readabilityScrim: needsReadabilityScrim(width: side)
             )
             .id(controller.current?.id)
             // Hero size is the actual viewport width, independent of the
@@ -318,17 +377,51 @@ extension NowPlayingView {
         }
         .padding(.top, 8)
         .padding(.bottom, 10)
-        .background(
+        .background {
             // A scrim rather than a blur: the backdrop is already a mesh, and a
             // material over it muddies the colours the artwork set up. Short
             // enough to read as the foot of the screen rather than a sheet.
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.30), .black.opacity(0.55)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            //
+            // Over the raw mesh a bright cover leaves the white credits and
+            // lyric strip nothing to contrast against, so those layouts get a
+            // stronger multi-stop scrim whose head meets the stage foot scrim
+            // at `ReadabilityScrim.handoff` — one continuous scrim from the
+            // hero's dissolve to the transport. Layouts over the pre-darkened
+            // blurred backdrop keep the original lighter scrim.
+            GeometryReader { geo in
+                LinearGradient(
+                    stops: needsReadabilityScrim(width: geo.size.width)
+                        ? DeckScrim.strong
+                        : DeckScrim.mild,
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
-        )
+        }
     }
+}
+
+/// Stop sets for the deck's background scrim.
+private enum DeckScrim {
+    /// The original scrim, kept for layouts over the pre-darkened blurred
+    /// backdrop.
+    static let mild: [Gradient.Stop] = [
+        .init(color: .clear, location: 0),
+        .init(color: .black.opacity(0.30), location: 0.5),
+        .init(color: .black.opacity(0.55), location: 1),
+    ]
+
+    /// The strengthened scrim for layouts over the raw mesh: heads at the
+    /// handoff opacity the stage's foot scrim ends at, then deepens enough
+    /// that the white credits, explicit badge and lyric strip stay crisp even
+    /// over a pure-white cover.
+    static let strong: [Gradient.Stop] = [
+        .init(color: .black.opacity(ReadabilityScrim.handoff), location: 0),
+        .init(color: .black.opacity(0.55), location: 0.12),
+        .init(color: .black.opacity(0.60), location: 0.35),
+        .init(color: .black.opacity(0.66), location: 0.7),
+        .init(color: .black.opacity(0.72), location: 1),
+    ]
 }
