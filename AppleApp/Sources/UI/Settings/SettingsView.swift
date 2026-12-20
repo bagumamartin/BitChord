@@ -7,11 +7,16 @@ import UIKit
 import AppKit
 #endif
 
-/// Apple Settings-style grouped form. Structure and copy follow upstream;
-/// settings appear directly in one grouped form, with drill-downs for dedicated screens.
+/// Apple Settings-style grouped form. On iPhone (compact) every section's rows
+/// appear inline in one scrollable form with the search field pinned to the top
+/// navigation bar. On iPad and Mac (regular) a two-column `NavigationSplitView`
+/// puts the category list in a sidebar and the selected section's form in the
+/// detail column. Structure and copy follow upstream; drill-downs are reserved
+/// for dedicated screens (Sources, Account, Audio pages).
 struct SettingsView: View {
     var embedded: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(PlaybackController.self) var controller
     @Environment(AuthController.self) var auth
     @Environment(AppModel.self) var appModel
@@ -110,10 +115,11 @@ struct SettingsView: View {
     /// it must bring the whole screen back.
     @State private var search = ""
     @State private var searchResultAnnouncement = ""
-    @State private var deepLinkedSettingsSection: SettingsSection?
+    /// The section selected in the regular-width split view's sidebar. Shared
+    /// across iPad and macOS; the compact form does not use it.
+    @State private var selectedSection: SettingsSection? = .sources
     #if os(macOS)
     @State private var settingsHistory = PathNavigator()
-    @State private var selectedMacSettingsSection: SettingsSection? = .sources
     #endif
 
     var metered: Bool { NetworkQuality.shared.metered }
@@ -121,15 +127,10 @@ struct SettingsView: View {
     var body: some View {
         Group {
             if embedded {
-                settingsForm
-                    .navigationTitle("Settings")
-                    .searchable(text: $search, prompt: "Search settings")
+                settingsContent
             } else {
                 #if os(macOS)
-                macSettingsSplitView
-                    .navigationTitle("Settings")
-                    // The titlebar's own search pill at the trailing edge.
-                    .searchable(text: $search, placement: .toolbar, prompt: "Search")
+                regularSplitView
                     .environment(\.inBrowseStack, true)
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
@@ -139,9 +140,8 @@ struct SettingsView: View {
                 .background(UnifiedTitlebar())
                 #else
                 NavigationStack {
-                    settingsForm
+                    settingsContent
                         .navigationTitle("Settings")
-                        .searchable(text: $search, prompt: "Search settings")
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("Done") { dismiss() }
@@ -293,6 +293,17 @@ struct SettingsView: View {
         }
     }
 
+    /// The layout for the current width class: one scrollable form on compact
+    /// (iPhone), a two-column split view on regular (iPad, Mac, split-screen).
+    @ViewBuilder
+    private var settingsContent: some View {
+        if sizeClass == .compact {
+            compactForm
+        } else {
+            regularSplitView
+        }
+    }
+
     /// The sections of this screen, in order.
     ///
     /// Only the order and the titles live here now. What a section *contains* is a
@@ -329,6 +340,23 @@ struct SettingsView: View {
             case .yourData: return "externaldrive"
             case .advanced: return "gearshape.2"
             case .about: return "info.circle"
+            }
+        }
+
+        /// The tint behind this section's sidebar icon, harmonized with the
+        /// app's `#FA2D57` accent. Each category gets a distinct but related
+        /// hue so the sidebar reads at a glance, the way System Settings does.
+        var iconTint: Color {
+            switch self {
+            case .sources: return .orange
+            case .account: return Color.accentColor
+            case .audioQuality: return .purple
+            case .downloads: return .blue
+            case .playback: return .green
+            case .appearance: return .pink
+            case .yourData: return .teal
+            case .advanced: return .gray
+            case .about: return .indigo
             }
         }
     }
@@ -479,56 +507,203 @@ struct SettingsView: View {
         }
     }
 
-    #if os(macOS)
-    private var macSettingsSplitView: some View {
-        let visibleSections = search.isEmpty ? SettingsSection.allCases : builtSections().map(\.section)
-        return SettingsMacSplitView(
-            sections: visibleSections,
-            selection: $selectedMacSettingsSection,
-            sidebarLabel: { section in
-                NavigationLink(value: section) {
-                    Label(section.title, systemImage: section.systemImage)
-                }
-            },
-            detail: { section in
-                NavigationStack(path: Bindable(settingsHistory).path) {
-                    settingsSectionPage(section)
-                        .navigationTitle("Settings")
-                        .navigationDestination(for: PushRoute.self) { route in
-                            route.make().navigationBarBackButtonHidden(true)
+    // MARK: - Compact (iPhone) single-stage form
+
+    /// One scrollable form with every section's rows inline, the way the system
+    /// Settings app lays them out. No intermediate category list — common
+    /// settings are a scroll away, and the search field sits at the top of the
+    /// navigation bar rather than buried below a stage of links.
+    private var compactForm: some View {
+        ScrollViewReader { proxy in
+            Form {
+                if search.isEmpty {
+                    ForEach(SettingsSection.allCases) { section in
+                        let entries = rows(for: section)
+                        if !entries.isEmpty {
+                            Section {
+                                ForEach(entries) { row in row.content }
+                            } header: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: section.systemImage)
+                                        .scaledFont(size: 13, weight: .semibold)
+                                        .foregroundStyle(.white)
+                                        .frame(width: 24, height: 24)
+                                        .background(section.iconTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    Text(section.title)
+                                }
+                            } footer: {
+                                footer(for: section)
+                            }
+                            .id(section.id)
                         }
-                        .onAppear { consumeMacSettingsDeepLinkIfNeeded() }
-                        .onChange(of: requestedSettingsPage) { _, _ in
-                            consumeMacSettingsDeepLinkIfNeeded()
+                    }
+                } else {
+                    let sections = builtSections()
+                    let resultCount = sections.reduce(0) { $0 + $1.rows.count }
+                    Text("\(resultCount) results")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(searchResultAnnouncement.isEmpty ? "\(resultCount) results" : searchResultAnnouncement)
+                        .accessibilityIdentifier("settings-search-result-count")
+                    ForEach(sections) { built in
+                        Section {
+                            ForEach(built.rows) { row in
+                                row.content
+                            }
+                        } header: {
+                            HStack(spacing: 8) {
+                                Image(systemName: built.section.systemImage)
+                                    .scaledFont(size: 13, weight: .semibold)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 24, height: 24)
+                                    .background(built.section.iconTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                Text(built.section.title)
+                            }
                         }
+                        .id(built.section.id)
+                    }
+                    if sections.isEmpty { ContentUnavailableView.search(text: search) }
                 }
             }
-        )
-        .onChange(of: selectedMacSettingsSection) { _, _ in
-            settingsHistory = PathNavigator()
-        }
-        .onChange(of: search) { _, _ in
-            settingsHistory = PathNavigator()
-            let visibleSections = search.isEmpty ? SettingsSection.allCases : builtSections().map(\.section)
-            if let selectedMacSettingsSection,
-               visibleSections.contains(selectedMacSettingsSection) {
-                return
+            .formStyle(.grouped)
+            #if os(iOS)
+            .searchable(
+                text: $search,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search settings"
+            )
+            #else
+            .searchable(
+                text: $search,
+                prompt: "Search settings"
+            )
+            #endif
+            // The sheets, the picker and the warning belong to the screen rather than
+            // to one group: the group they used to hang off can be filtered away, and
+            // what it raises must still be able to appear.
+            .onAppear { consumeCompactDeepLinkIfNeeded(using: proxy) }
+            .onChange(of: requestedSettingsPage) { _, _ in consumeCompactDeepLinkIfNeeded(using: proxy) }
+            .task(id: search) {
+                guard !search.isEmpty else {
+                    searchResultAnnouncement = ""
+                    return
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(450))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                let count = builtSections().reduce(0) { $0 + $1.rows.count }
+                searchResultAnnouncement = "\(count) settings search results"
+                announceSettingsSearchResults(searchResultAnnouncement)
             }
-            selectedMacSettingsSection = visibleSections.first
         }
     }
 
-    private func consumeMacSettingsDeepLinkIfNeeded() {
+    /// On the single-stage form a deep link scrolls to the section — every row is
+    /// already on screen, so there is no second stage to push.
+    private func consumeCompactDeepLinkIfNeeded(using proxy: ScrollViewProxy) {
+        guard !requestedSettingsPage.isEmpty,
+              let section = SettingsSectionName.canonical(requestedSettingsPage)
+        else { return }
+        requestedSettingsPage = ""
+        search = ""
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation { proxy.scrollTo(section, anchor: .top) }
+        }
+    }
+
+    // MARK: - Regular (iPad / Mac) two-column split view
+
+    /// Sidebar category list on the left, rich detail form on the right. Adapts
+    /// to iPad split-screen and Mac window resizing through the size class.
+    private var regularSplitView: some View {
+        let visibleSections = search.isEmpty ? SettingsSection.allCases : builtSections().map(\.section)
+        return SettingsSplitView(
+            sections: visibleSections,
+            selection: $selectedSection,
+            searchText: $search,
+            sidebarLabel: { section in
+                NavigationLink(value: section) {
+                    HStack(spacing: 10) {
+                        Image(systemName: section.systemImage)
+                            .scaledFont(size: 14, weight: .semibold)
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(section.iconTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(section.title)
+                            Text(sectionSummary(section))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            },
+            detail: { section in
+                #if os(macOS)
+                NavigationStack(path: Bindable(settingsHistory).path) {
+                    settingsSectionPage(section)
+                        .navigationTitle(section.title)
+                        .navigationDestination(for: PushRoute.self) { route in
+                            route.make().navigationBarBackButtonHidden(true)
+                        }
+                        .onAppear { consumeRegularDeepLinkIfNeeded() }
+                        .onChange(of: requestedSettingsPage) { _, _ in
+                            consumeRegularDeepLinkIfNeeded()
+                        }
+                }
+                #else
+                NavigationStack {
+                    settingsSectionPage(section)
+                        .navigationTitle(section.title)
+                        .navigationDestination(for: PushRoute.self) { route in route.make() }
+                        .onAppear { consumeRegularDeepLinkIfNeeded() }
+                        .onChange(of: requestedSettingsPage) { _, _ in
+                            consumeRegularDeepLinkIfNeeded()
+                        }
+                }
+                #endif
+            }
+        )
+        .onChange(of: selectedSection) { _, _ in
+            #if os(macOS)
+            settingsHistory = PathNavigator()
+            #endif
+        }
+        .onChange(of: search) { _, _ in
+            #if os(macOS)
+            settingsHistory = PathNavigator()
+            #endif
+            let visibleSections = search.isEmpty ? SettingsSection.allCases : builtSections().map(\.section)
+            if let selectedSection,
+               visibleSections.contains(selectedSection) {
+                return
+            }
+            selectedSection = visibleSections.first
+        }
+    }
+
+    /// On the split view a deep link selects the section in the sidebar; the
+    /// detail column follows the selection.
+    private func consumeRegularDeepLinkIfNeeded() {
         guard !requestedSettingsPage.isEmpty,
               let rawValue = SettingsSectionName.canonical(requestedSettingsPage),
               let section = SettingsSection(rawValue: rawValue)
         else { return }
         requestedSettingsPage = ""
         search = ""
+        #if os(macOS)
         settingsHistory = PathNavigator()
-        selectedMacSettingsSection = section
+        #endif
+        selectedSection = section
     }
-    #endif
+
+    // MARK: - Section detail (shared by split view and drill-down)
 
     private func settingsSectionForm(_ section: SettingsSection) -> some View {
         let entries = rows(for: section)
@@ -574,76 +749,6 @@ struct SettingsView: View {
         }
     }
 
-    private var settingsForm: some View {
-        let sections = search.isEmpty ? [] : builtSections()
-        return ScrollViewReader { proxy in
-            Form {
-                if search.isEmpty {
-                    Section {
-                        ForEach(SettingsSection.allCases) { section in
-                            PushLink { settingsSectionPage(section) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Label(section.title, systemImage: section.systemImage)
-                                    Text(sectionSummary(section)).font(.caption).foregroundStyle(.secondary)
-                                }.padding(.vertical, 3)
-                            }
-                            .id(section.id)
-                        }
-                    } header: { Text("Settings") }
-                } else {
-                let resultCount = sections.reduce(0) { $0 + $1.rows.count }
-                Text("\(resultCount) results")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(searchResultAnnouncement.isEmpty ? "\(resultCount) results" : searchResultAnnouncement)
-                    .accessibilityIdentifier("settings-search-result-count")
-                ForEach(sections) { built in
-                    Section {
-                        ForEach(built.rows) { row in
-                            row.content
-                        }
-                    } header: {
-                        Text(built.section.title)
-                    } footer: {
-                        // Not while searching. A footer explains the rows that sat above
-                        // it, and the search has filtered those: the Audio Quality note
-                        // talks about sample-rate matching and bit-perfect output whether
-                        // or not either row survived the query. Upstream draws no
-                        // footers in search results for the same reason.
-                        if search.isEmpty {
-                            footer(for: built.section)
-                        }
-                    }
-                    .id(built.section.id)
-                }
-                if sections.isEmpty { ContentUnavailableView.search(text: search) }
-                }
-            }
-            .formStyle(.grouped)
-            .task(id: search) {
-                guard !search.isEmpty else {
-                    searchResultAnnouncement = ""
-                    return
-                }
-                do {
-                    try await Task.sleep(for: .milliseconds(450))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                let count = builtSections().reduce(0) { $0 + $1.rows.count }
-                searchResultAnnouncement = "\(count) settings search results"
-                announceSettingsSearchResults(searchResultAnnouncement)
-            }
-            // The sheets, the picker and the warning belong to the screen rather than
-            // to one group: the group they used to hang off can be filtered away, and
-            // what it raises must still be able to appear.
-            .navigationDestination(item: $deepLinkedSettingsSection) { section in settingsSectionPage(section) }
-            .onAppear { consumeSettingsDeepLinkIfNeeded(using: proxy) }
-            .onChange(of: requestedSettingsPage) { _, _ in consumeSettingsDeepLinkIfNeeded(using: proxy) }
-        }
-    }
-
     private func announceSettingsSearchResults(_ message: String) {
         #if os(iOS)
         UIAccessibility.post(notification: .announcement, argument: message)
@@ -657,19 +762,6 @@ struct SettingsView: View {
             ]
         )
         #endif
-    }
-
-    private func consumeSettingsDeepLinkIfNeeded(using proxy: ScrollViewProxy) {
-        guard !requestedSettingsPage.isEmpty,
-              let section = SettingsSectionName.canonical(requestedSettingsPage)
-        else { return }
-        requestedSettingsPage = ""
-        search = ""
-        Task { @MainActor in
-            await Task.yield()
-            withAnimation { proxy.scrollTo(section, anchor: .top) }
-            deepLinkedSettingsSection = SettingsSection(rawValue: section)
-        }
     }
 
     // MARK: - Account

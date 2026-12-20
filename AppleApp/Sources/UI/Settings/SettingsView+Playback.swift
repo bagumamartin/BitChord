@@ -7,7 +7,8 @@ import UIKit
 import AppKit
 #endif
 
-// Playback: crossfade, AutoMix and its models, and the rest of playback.
+// Playback: the Transitions group (Crossfade, Automix and its timing, Skip
+// Silence), then the rest of playback.
 extension SettingsView {
     func buildPlaybackRows(_ rows: inout SettingsRows) {
         #if os(macOS)
@@ -20,20 +21,29 @@ extension SettingsView {
             )
         }
         #endif
-        rows.row("Crossfade", "blend", "fade", "transition", "gapless", "automix") {
+
+        // MARK: Transitions — crossfade, Automix and silence trimming sit
+        // together because they all shape the seam between one track and the
+        // next. Crossfade stays adjustable whether or not Automix is on: Automix
+        // picks musical timing per track, and this slider is the fallback blend
+        // for tracks it has not analyzed, or the manual blend when Automix is off.
+
+        rows.row("Crossfade", "crossfade", "fade", "timing", "transition", "automix", "silence",
+                 "blend", "gapless", "cross fade", "fade length", "transition timing") {
             VStack(alignment: .leading, spacing: 6) {
                 SettingsSliderRow(glyph: .crossfade, title: "Crossfade",
-                    subtitle: automix ? "Inactive while Automix controls transition timing" : "Blends one track into the next; 0s keeps gapless playback",
+                    subtitle: crossfadeSubtitle,
                     valueText: crossfade == 0 ? "Off" : "\(crossfade)s",
                     value: Binding(get: { Double(crossfade) }, set: { crossfade = Int($0.rounded()) }),
                     range: 0...12, step: 1)
-                    .disabled(automix || controller.settingsAudioReadout.processingBypass != nil)
+                    .disabled(controller.settingsAudioReadout.processingBypass != nil)
                 if let reason = controller.settingsAudioReadout.processingBypass {
                     Text(reason).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
-        rows.row("Automix", "blend", "transition", "beat", "model", "timing", "crossfade", "overheating", "lag") {
+        rows.row("Automix", "automix", "blend", "transition", "beat", "model", "timing", "crossfade",
+                 "overheating", "lag", "smart fade", "auto fade") {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Automix [Beta]",
@@ -41,7 +51,8 @@ extension SettingsView {
                 isOn: $automix
             )
         }
-        rows.row("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars") {
+        rows.row("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars",
+                 "transition", "timing") {
             Picker("Phrase Length", selection: Binding(
                 get: { controller.automixPhraseBars },
                 set: { controller.setAutomixPhraseBars($0) }
@@ -54,7 +65,8 @@ extension SettingsView {
             .accessibilityHint(automix ? "Choose the phrase length for AutoMix effects" : "Enable Automix to use phrase timing")
             if !automix { Text("Inactive · enable Automix to use phrase timing.").font(.footnote).foregroundStyle(.secondary) }
         }
-        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle") {
+        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle",
+                 "automix") {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Smart Sequencing",
@@ -62,7 +74,7 @@ extension SettingsView {
                 isOn: $automixSequence
             ).disabled(!automix)
         }
-        rows.row("Mix on Skip", "skip", "next", "transition", "echo", "beat") {
+        rows.row("Mix on Skip", "skip", "next", "transition", "echo", "beat", "automix", "crossfade") {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Mix on Skip",
@@ -73,6 +85,37 @@ extension SettingsView {
                 )
             ).disabled(!automix)
         }
+        rows.row("Skip Silence", "silence", "skip silence", "silence trimming", "gaps", "trim", "crossfade",
+                 "transition", "automix", "dead air") {
+            SettingsToggleLine(
+                glyph: .skipSilence,
+                title: "Skip Silence",
+                subtitle: skipSilenceSubtitle,
+                isOn: $skipSilence
+            )
+        }
+        rows.row("Trim Leading and Trailing Silence", "silence", "trim", "edges", "gap", "crossfade",
+                 "transition", "leading", "trailing") {
+            Toggle("Trim Leading and Trailing Silence", isOn: $trimEdges)
+                .onChange(of: trimEdges) { _, value in
+                    PlatformSettings.shared.putBoolean(key: "trim_edge_silence", value: value)
+                    controller.refreshPlaybackRegions()
+                }
+        }
+        rows.row("Skip Non-Music Segments", "non-music", "segments", "skit", "intro", "podcast", "silence") {
+            Toggle("Skip Non-Music Segments", isOn: $skipNonMusic)
+                .onChange(of: skipNonMusic) { _, value in
+                    PlatformSettings.shared.putBoolean(key: "skip_non_music", value: value)
+                    controller.refreshPlaybackRegions()
+                }
+        }
+        rows.row("Non-music Segments", "automix", "boundaries", "segments") {
+            Text("Non-music segments and audible boundaries are always used by Automix.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+
+        // MARK: Rest of playback
+
         rows.row("Show Music Videos", "video", "music video", "clip", "picture", "avc", "mv") {
             SettingsToggleLine(
                 glyph: .video,
@@ -85,42 +128,8 @@ extension SettingsView {
             SettingsSubToggle(title: "Play Music Videos over Cellular", isOn: $videoOverCellular).disabled(!showMusicVideos)
             if !showMusicVideos { Text("Inactive · Show Music Videos is off.").font(.footnote).foregroundStyle(.secondary) }
         }
-        rows.row("Trim Leading and Trailing Silence", "silence", "trim", "edges", "gap") {
-            Toggle("Trim Leading and Trailing Silence", isOn: $trimEdges)
-                .onChange(of: trimEdges) { _, value in
-                    PlatformSettings.shared.putBoolean(key: "trim_edge_silence", value: value)
-                    controller.refreshPlaybackRegions()
-                }
-        }
-        rows.row("Skip Non-Music Segments", "non-music", "segments", "skit", "intro", "podcast") {
-            Toggle("Skip Non-Music Segments", isOn: $skipNonMusic)
-                .onChange(of: skipNonMusic) { _, value in
-                    PlatformSettings.shared.putBoolean(key: "skip_non_music", value: value)
-                    controller.refreshPlaybackRegions()
-                }
-        }
-        rows.row("Non-music Segments", "automix", "boundaries", "segments") {
-            Text("Non-music segments and audible boundaries are always used by Automix.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
         rows.row("Diagnostic Reports", "debug", "log", "report", "diagnostics") {
             PushLink("Diagnostic Reports") { DiagnosticReportsView() }
-        }
-        rows.row("Skip Silence", "silence", "gaps", "trim") {
-            SettingsToggleLine(
-                glyph: .skipSilence,
-                title: "Skip Silence",
-                subtitle: {
-                    if controller.soundMode == "TRANSPARENT" {
-                        return "Inactive in Transparent mode · choose Enhanced to skip silence"
-                    }
-                    if controller.soundMode == "DYNAMIC" {
-                        return "Inactive in Dynamic mode · choose Enhanced to skip silence"
-                    }
-                    return controller.settingsAudioReadout.processingBypass ?? "Trim gaps longer than a second"
-                }(),
-                isOn: $skipSilence
-            )
         }
         rows.row("Playback Speed", "speed", "tempo", "rate", "pitch", "slow", "fast") {
             SettingsSliderRow(
@@ -200,10 +209,50 @@ extension SettingsView {
         }
     }
 
+    /// What the Crossfade slider says, adaptive to whether Automix is on.
+    ///
+    /// The slider is never disabled by Automix: the two settings answer
+    /// different questions. Automix chooses *when* to blend from each track's
+    /// musical timing; Crossfade sets *how long* the blend lasts when Automix
+    /// is off, or when a track has not been analyzed and Automix falls back.
+    private var crossfadeSubtitle: String {
+        if let bypass = controller.settingsAudioReadout.processingBypass {
+            return "Inactive · \(bypass)"
+        }
+        if automix {
+            if crossfade == 0 {
+                return "Automix times each transition musically. At 0s the fallback blend is off — unanalyzed tracks cut gapless."
+            }
+            return "Automix times each transition musically; this sets the fallback blend (\(crossfade)s) for tracks it has not analyzed."
+        }
+        if crossfade == 0 {
+            return "Off · gapless playback — tracks cut straight into each other. Raise it to blend."
+        }
+        return "Blends \(crossfade)s from one track into the next. At 0s, gapless playback stays active."
+    }
+
+    /// What the Skip Silence row says, adaptive to the sound mode and to how it
+    /// interacts with the transition settings around it.
+    private var skipSilenceSubtitle: String {
+        if controller.soundMode == "TRANSPARENT" {
+            return "Inactive in Transparent mode · choose Enhanced to skip silence"
+        }
+        if controller.soundMode == "DYNAMIC" {
+            return "Inactive in Dynamic mode · choose Enhanced to skip silence"
+        }
+        if let bypass = controller.settingsAudioReadout.processingBypass {
+            return "Inactive · \(bypass)"
+        }
+        if skipSilence {
+            return "Trims dead air before a blend or gapless cut, so Crossfade and Automix start from the music."
+        }
+        return "Trims gaps longer than a second before a transition, so blends and gapless cuts start from the music."
+    }
+
     private var automixSubtitle: String {
         if let bypass = controller.settingsAudioReadout.processingBypass { return "Requested transition settings are inactive · " + bypass }
-        guard automix else { return "Times and blends transitions automatically when enabled." }
-        if AutomixModelStore.shared.beatAvailable { return "Blends transitions automatically from each track’s timing." }
+        guard automix else { return "Times and blends transitions automatically when enabled. Crossfade below sets the fallback blend length." }
+        if AutomixModelStore.shared.beatAvailable { return "Blends transitions automatically from each track’s timing. Crossfade sets the fallback for unanalyzed tracks." }
         return "Uses tempo analysis while the beat model is missing. Install it under Advanced Options → Automix Models for beat-aligned transitions."
     }
 

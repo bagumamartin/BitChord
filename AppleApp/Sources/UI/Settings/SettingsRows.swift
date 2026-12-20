@@ -106,6 +106,10 @@ struct SettingsSliderRow: View {
     }
 }
 
+/// A colorful SF Symbol badge in the system Settings style: a continuous
+/// rounded rectangle filled with the glyph's tint, the symbol drawn in white on
+/// top. Each kind carries its own tint from a palette harmonized with the app's
+/// `#FA2D57` accent, so categories read at a glance without a legend.
 struct SettingsGlyph: View {
     enum Kind {
         case person, listenAs, sources, wifi, cellular, download
@@ -124,67 +128,39 @@ struct SettingsGlyph: View {
     var kind: Kind
 
     var body: some View {
-        Group {
-            if let asset { Image(asset).resizable().scaledToFit() }
-            else { Image(systemName: symbol).scaledFont(size: 21) }
-        }
-        .foregroundStyle(.primary)
-        .frame(width: 29, height: 29)
-        .accessibilityHidden(true)
+        Image(systemName: symbol)
+            .scaledFont(size: 15, weight: .semibold)
+            .foregroundStyle(.white)
+            .frame(width: 29, height: 29)
+            .background(tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .accessibilityHidden(true)
     }
 
-    private var asset: String? {
+    /// The badge fill. The app's accent leads; the supporting hues are drawn
+    /// from the system palette so the grid feels like one family rather than a
+    /// rainbow — every tint sits at home beside `#FA2D57`.
+    private var tint: Color {
         switch kind {
-        case .dolby: "bch-dolby"
-        case .performance: "bch-performance"
-        case .refreshRate: "bch-frame-rate"
-        case .download: "bch-download"
-        case .lyrics: "bch-lyrics"
-        case .localMusic: "bch-library"
-        case .musicOnly: "bch-music-note"
-        case .dontRepeat: "bch-clock"
-        default: "bch-settings-\(symbolName)"
-        }
-    }
-    private var symbolName: String {
-        switch kind {
-        case .person: "person"
-        case .listenAs, .listenTogether: "groups"
-        case .sources: "extension"
-        case .wifi: "wifi"
-        case .cellular: "signal_cellular_alt"
-        case .crossfade: "waves"
-        case .automix, .models: "auto_awesome"
-        case .skipSilence, .hideVolume: "volume_off"
-        case .dolby: "surround_sound"
-        case .spatial: "surround_sound"
-        case .equalizer, .align: "tune"
-        case .nerd, .replay: "bar_chart"
-        case .video: "smart_display"
-        case .theme: "brightness_4"
-        case .reduceMotion: "motion_photos_off"
-        case .reduceBlur: "blur_off"
-        case .fullBleed: "fullscreen"
-        case .canvas: "animation"
-        case .lyricsSources: "language"
-        case .storage: "storage"
-        case .clearSongs, .clearImages: "delete_sweep"
-        case .swipe: "playlist_play"
-        case .genres: "local_offer"
-        case .export: "file_upload"
-        case .importData, .update: "file_download"
-        case .loudness, .precision: "graphic_eq"
-        case .sharedFolder, .folder: "folder"
-        case .filter: "filter_alt"
-        case .songStatus: "visibility_off"
-        case .mesh: "gradient"
-        case .speed, .performance: "speed"
-        case .refreshRate: "monitor"
-        case .cpu: "memory"
-        case .discord: "chat"
-        case .listenBrainz: "cloud"
-        case .lastFm: "history"
-        default: "settings"
+        case .person, .listenAs, .listenTogether, .automix, .models:
+            Color.accentColor
+        case .sources, .skipSilence, .speed, .performance, .listenBrainz, .loudness, .filter, .dontRepeat:
+            .orange
+        case .wifi, .download, .reduceBlur, .lyrics, .export, .precision, .sharedFolder, .folder:
+            .blue
+        case .cellular, .reduceMotion, .swipe, .importData, .update:
+            .green
+        case .crossfade, .equalizer, .fullBleed, .replay, .align:
+            .purple
+        case .spatial, .dolby, .discord:
+            .indigo
+        case .nerd, .lyricsSources, .refreshRate:
+            .teal
+        case .video, .clearSongs, .clearImages, .lastFm, .musicOnly, .localMusic:
+            .red
+        case .theme, .canvas, .genres, .mesh:
+            .pink
+        case .storage, .hideVolume, .cpu, .songStatus:
+            .gray
         }
     }
 
@@ -249,6 +225,4 @@ struct SettingsGlyph: View {
         case .mesh: "paintbrush.pointed.fill"
         }
     }
-
-
 }
