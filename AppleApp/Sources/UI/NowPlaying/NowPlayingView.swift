@@ -26,7 +26,7 @@ struct NowPlayingView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     @Environment(AuthController.self) var auth
-    @Environment(ToastCenter.self) private var toast
+    @Environment(ToastCenter.self) var toast
     // Upstream restores the last expanded-player surface and starts on MAIN
     // for a fresh install. Persisting this here also keeps rotation/reopening
     // from unexpectedly dropping a listener into lyrics.
@@ -59,6 +59,7 @@ struct NowPlayingView: View {
     @State var showLyricsTools = false
     @State var lyricsToolDestination: LyricsToolDestination?
     @State var showSpeedPitch = false
+    @State var showMoreSheet = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.
@@ -84,11 +85,26 @@ struct NowPlayingView: View {
         .statusBarHidden(hideStatusBarInPlayer)
         #endif
         .sheet(isPresented: $showPipeline) {
-            AudioPipelineSheet()
+            NavigationStack {
+                AudioPipelineSheet()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            if #available(iOS 26.0, macOS 26.0, *) {
+                                Button(role: .close) { showPipeline = false }
+                            } else {
+                                Button("Close", systemImage: "xmark") { showPipeline = false }
+                            }
+                        }
+                    }
+            }
         }
         .sheet(isPresented: $showOutputDevice) {
             OutputDeviceSheet()
                 .environment(controller)
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                #endif
         }
         .sheet(isPresented: $showLyricsTools, onDismiss: {
             let destination = lyricsToolDestination

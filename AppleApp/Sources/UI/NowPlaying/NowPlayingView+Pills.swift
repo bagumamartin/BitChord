@@ -188,9 +188,9 @@ extension NowPlayingView {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 26, height: 26)
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.75))
+                .foregroundStyle(selected ? Theme.accent : .white.opacity(0.75))
                 .frame(width: 44, height: 44)
-                .background(.white.opacity(selected ? 0.2 : 0), in: Circle())
+                .background(selected ? Theme.accent.opacity(0.22) : .clear, in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -204,7 +204,7 @@ extension NowPlayingView {
                 Haptics.play(.tap)
                 showOutputDevice = true
             } label: {
-                Image(systemName: "headphones")
+                Image(systemName: AudioRouteState.shared.routeSymbol)
                     .scaledFont(size: 23, weight: .regular)
                     .foregroundStyle(.white.opacity(0.88))
                     .frame(width: outputPartyButtonWidth, height: 44)
@@ -224,9 +224,9 @@ extension NowPlayingView {
                 } label: {
                     Image(systemName: "waveform")
                         .scaledFont(size: 23, weight: .regular)
-                        .foregroundStyle(.white.opacity(controller.mixWithOtherAudio ? 1 : 0.75))
+                        .foregroundStyle(controller.mixWithOtherAudio ? Theme.accent : .white.opacity(0.75))
                         .frame(width: outputPartyButtonWidth, height: 44)
-                        .background(.white.opacity(controller.mixWithOtherAudio ? 0.14 : 0))
+                        .background(controller.mixWithOtherAudio ? Theme.accent.opacity(0.18) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -251,9 +251,9 @@ extension NowPlayingView {
                 } label: {
                     Image(systemName: showMusicVideos ? "play.rectangle.fill" : "play.rectangle")
                         .scaledFont(size: 22, weight: .regular)
-                        .foregroundStyle(.white.opacity(showMusicVideos ? 1 : 0.75))
+                        .foregroundStyle(showMusicVideos ? Theme.accent : .white.opacity(0.75))
                         .frame(width: outputPartyButtonWidth, height: 44)
-                        .background(.white.opacity(showMusicVideos ? 0.14 : 0))
+                        .background(showMusicVideos ? Theme.accent.opacity(0.18) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -276,9 +276,9 @@ extension NowPlayingView {
             } label: {
                 Image(systemName: "person.fill")
                     .scaledFont(size: 22, weight: .regular)
-                    .foregroundStyle(.white.opacity(party.inParty ? 1 : 0.75))
+                    .foregroundStyle(party.inParty ? Theme.accent : .white.opacity(0.75))
                     .frame(width: outputPartyButtonWidth, height: 44)
-                    .background(.white.opacity(party.inParty ? 0.14 : 0))
+                    .background(party.inParty ? Theme.accent.opacity(0.18) : .clear)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -308,9 +308,9 @@ extension NowPlayingView {
                 Image(.bchShuffle)
                     .resizable().scaledToFit()
                     .frame(width: 22, height: 22)
-                    .foregroundStyle(.white.opacity(controller.shuffleEnabled ? 1 : 0.75))
+                    .foregroundStyle(controller.shuffleEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
-                    .background(.white.opacity(controller.shuffleEnabled ? 0.14 : 0))
+                    .background(controller.shuffleEnabled ? Theme.accent.opacity(0.18) : .clear)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.shuffleEnabled ? "Shuffle on" : "Shuffle off")
@@ -328,9 +328,9 @@ extension NowPlayingView {
                         Image(.bchRepeat).resizable().scaledToFit().frame(width: 22, height: 22)
                     }
                 }
-                .foregroundStyle(.white.opacity(controller.repeatMode == .off ? 0.75 : 1))
+                .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : Theme.accent)
                 .frame(width: 52, height: 44)
-                .background(.white.opacity(controller.repeatMode == .off ? 0 : 0.14))
+                .background(controller.repeatMode == .off ? .clear : Theme.accent.opacity(0.18))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(repeatLabel)
@@ -344,9 +344,9 @@ extension NowPlayingView {
                 Image(.bchInfinity)
                     .resizable().scaledToFit()
                     .frame(width: 22, height: 22)
-                    .foregroundStyle(.white.opacity(controller.autoplayEnabled ? 1 : 0.75))
+                    .foregroundStyle(controller.autoplayEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
-                    .background(.white.opacity(controller.autoplayEnabled ? 0.14 : 0))
+                    .background(controller.autoplayEnabled ? Theme.accent.opacity(0.18) : .clear)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.autoplayEnabled ? "AutoPlay on" : "AutoPlay off")
@@ -361,9 +361,9 @@ extension NowPlayingView {
                 Image(.bchVinylRecord)
                     .resizable().scaledToFit()
                     .frame(width: 22, height: 22)
-                    .foregroundStyle(.white.opacity(controller.automixEnabled ? 1 : 0.75))
+                    .foregroundStyle(controller.automixEnabled ? Theme.accent : .white.opacity(0.75))
                     .frame(width: 52, height: 44)
-                    .background(.white.opacity(controller.automixEnabled ? 0.14 : 0))
+                    .background(controller.automixEnabled ? Theme.accent.opacity(0.18) : .clear)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(controller.automixEnabled ? "AutoMix on" : "AutoMix off")

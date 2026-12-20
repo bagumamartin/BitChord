@@ -51,4 +51,60 @@ final class AudioRouteState {
         return spatialCapable ? "Available · System setting unknown" : "Not reported"
     }
     var permitsCustomSpatial: Bool { systemSpatialEnabled != true && !monoAudioEnabled }
+
+    /// The SF Symbol that best represents the active output route, used by the
+    /// Now Playing output pill so the glyph matches what is actually playing.
+    /// Reads the route name first (AirPods Pro, Beats, HomePod, …) and falls
+    /// back to the port/transport kind, then to a platform-appropriate default.
+    var routeSymbol: String {
+        let lowered = name.lowercased()
+        let kindLowered = kind.lowercased()
+
+        // Named devices first — the name is the most specific signal we have.
+        if lowered.contains("airpods pro") { return "airpodspro" }
+        if lowered.contains("airpods max") { return "airpodsmax" }
+        if lowered.contains("airpods") { return "airpods" }
+        if lowered.contains("beats") {
+            return lowered.contains("studio") || lowered.contains("solo") || lowered.contains("fit")
+                ? "beats.headphones" : "beats.earphones"
+        }
+        if lowered.contains("homepod") { return "homepod.fill" }
+
+        #if os(iOS)
+        // Port-type detection on iOS.
+        if kindLowered.contains("airplay") { return "airplayaudio" }
+        if kindLowered.contains("caraudio") { return "car.fill" }
+        if kindLowered.contains("usb") { return "cable.connector" }
+        if kindLowered.contains("hdmi") { return "hifispeaker.fill" }
+        if kindLowered.contains("bluetooth") || kindLowered.contains("headphones") || kindLowered.contains("headset") {
+            return "headphones"
+        }
+        if kindLowered.contains("lineout") { return "hifispeaker.fill" }
+        if kindLowered.contains("builtreceiver") { return "phone" }
+        if kindLowered.contains("builtspeaker") {
+            return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        }
+        #else
+        // Transport-kind detection on macOS.
+        if kindLowered.contains("airplay") { return "airplayaudio" }
+        if kindLowered.contains("bluetooth") { return "headphones" }
+        if kindLowered.contains("usb") { return "cable.connector" }
+        if kindLowered.contains("built-in") || kindLowered.contains("builtin") {
+            return "laptopcomputer"
+        }
+        #endif
+
+        // Name-based fallback for speakers and displays.
+        if lowered.contains("speaker") { return "hifispeaker.fill" }
+        if lowered.contains("display") || lowered.contains("monitor") { return "display" }
+        if lowered.contains("tv") || lowered.contains("television") { return "tv" }
+        if lowered.contains("macbook") { return "macbook" }
+        if lowered.contains("desktop") { return "desktopcomputer" }
+
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        #else
+        return "laptopcomputer"
+        #endif
+    }
 }

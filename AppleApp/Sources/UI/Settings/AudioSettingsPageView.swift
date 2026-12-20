@@ -73,7 +73,16 @@ struct AudioSettingsPageView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showingPipeline) { AudioPipelineSheet() }
+            .sheet(isPresented: $showingPipeline) {
+                NavigationStack {
+                    AudioPipelineSheet()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { showingPipeline = false }
+                            }
+                        }
+                }
+            }
         }
     }
 
