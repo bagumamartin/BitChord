@@ -62,7 +62,7 @@ struct UnifiedAlbumsView: View {
                             .padding(.horizontal, inset)
                         #endif
                         if hasCloud {
-                            collectionSection(title: "Saved Albums", items: saved)
+                            collectionSection(title: hasDevice ? "Saved Albums" : nil, items: saved)
                         }
                         if local.scanned {
                             if hasDevice {
@@ -142,12 +142,14 @@ struct UnifiedAlbumsView: View {
         .task(id: auth.sessionEpoch) { await load() }
     }
 
-    private func collectionSection(title: String, items: [ShelfCard]) -> some View {
+    private func collectionSection(title: String?, items: [ShelfCard]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.title3.weight(.bold))
-                .padding(.horizontal, inset)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
+            if let title {
+                Text(title)
+                    .font(.title3.weight(.bold))
+                    .padding(.horizontal, inset)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 195), spacing: 18)], spacing: 24) {
                 ForEach(items) { card in
                     MadeForYouGridCard(card: card)
                 }

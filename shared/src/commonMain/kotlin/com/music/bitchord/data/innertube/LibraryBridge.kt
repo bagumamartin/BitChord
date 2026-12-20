@@ -57,10 +57,23 @@ object LibraryBridge {
                     )
                     return@launch
                 }
-                val songs = InnertubeParser.collectSongsDeep(Innertube.browse(LIBRARY_SONGS))
-                    .distinctBy { it.videoId }
+                val songs = LinkedHashMap<String, Song>()
+                var page = Innertube.browse(LIBRARY_SONGS)
+                var token = InnertubeParser.continuationToken(page)
+                InnertubeParser.collectSongsDeep(page).forEach { songs.getOrPut(it.videoId) { it } }
+                val seenTokens = HashSet<String>()
+                var pages = 1
+                while (token != null && pages < 12 && seenTokens.add(token)) {
+                    Innertube.checkSession(generation)
+                    page = Innertube.browseContinuation(token)
+                    val before = songs.size
+                    InnertubeParser.collectSongsDeep(page).forEach { songs.getOrPut(it.videoId) { it } }
+                    if (songs.size == before) break
+                    token = InnertubeParser.continuationToken(page)
+                    pages += 1
+                }
                 Innertube.checkSession(generation)
-                callback.onResult(json.encodeToString(ListSerializer(Song.serializer()), songs), null)
+                callback.onResult(json.encodeToString(ListSerializer(Song.serializer()), songs.values.toList()), null)
             } catch (e: Throwable) {
                 callback.onResult(null, e.message ?: e.toString())
             }
@@ -81,12 +94,11 @@ object LibraryBridge {
                     )
                     return@launch
                 }
-                val response = Innertube.browse(MIXED_FOR_YOU)
-                val gridItems = InnertubeParser.parseLibraryItems(response)
+                val gridItems = fetchAllLibraryItems(MIXED_FOR_YOU, generation)
                 val shelves = if (gridItems.isNotEmpty()) {
                     listOf(HomeShelf("Made for You", gridItems))
                 } else {
-                    InnertubeParser.parseHome(response)
+                    InnertubeParser.parseHome(Innertube.browse(MIXED_FOR_YOU))
                 }
                 Innertube.checkSession(generation)
                 callback.onResult(
@@ -116,7 +128,7 @@ object LibraryBridge {
                 val shelves = coroutineScope {
                     FEEDS.map { (title, browseId) ->
                         async {
-                            val items = InnertubeParser.parseLibraryItems(Innertube.browse(browseId))
+                            val items = fetchAllLibraryItems(browseId, generation)
                             HomeShelf(title, items)
                         }
                     }.awaitAll().filter { it.items.isNotEmpty() }
@@ -130,5 +142,35 @@ object LibraryBridge {
                 callback.onResult(null, e.message ?: e.toString())
             }
         }
+    }
+
+    /**
+     * Walks all continuation pages of a signed-in library browse endpoint
+     * (Albums, Artists, Playlists, Subscriptions, Made for You) up to 12 pages
+     * so large libraries aren't truncated at YouTube Music's ~100-item first page.
+     */
+    private suspend fun fetchAllLibraryItems(browseId: String, generation: Long): List<com.music.bitchord.data.model.ShelfItem> {
+        val out = LinkedHashMap<String, com.music.bitchord.data.model.ShelfItem>()
+        var page = Innertube.browse(browseId)
+        InnertubeParser.parseLibraryItems(page).forEach { item ->
+            val key = item.browseId ?: item.videoId ?: item.title
+            out.getOrPut(key) { item }
+        }
+        var token = InnertubeParser.continuationToken(page)
+        val seenTokens = HashSet<String>()
+        var pages = 1
+        while (token != null && pages < 12 && seenTokens.add(token)) {
+            Innertube.checkSession(generation)
+            page = Innertube.browseContinuation(token)
+            val before = out.size
+            InnertubeParser.parseLibraryItems(page).forEach { item ->
+                val key = item.browseId ?: item.videoId ?: item.title
+                out.getOrPut(key) { item }
+            }
+            if (out.size == before) break
+            token = InnertubeParser.continuationToken(page)
+            pages += 1
+        }
+        return out.values.toList()
     }
 }
