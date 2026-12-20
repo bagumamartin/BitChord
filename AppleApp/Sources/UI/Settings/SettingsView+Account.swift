@@ -29,13 +29,10 @@ extension SettingsView {
     }
 
     private var accountSubtitle: String {
-        // "Session saved, not restored" rather than "Not signed in", because the
-        // two call for opposite actions and this row is where the listener looks
-        // to find out which one they are in.
         if let reason = auth.sessionUnavailableReason { return reason }
+        if let name = auth.accountName, !name.isEmpty { return "@\(name)" }
         if let email = auth.accountEmail, !email.isEmpty { return email }
-        if let name = auth.accountName, !name.isEmpty { return name }
-        return auth.signedIn ? "Signed in" : "Not signed in"
+        return auth.signedIn ? "Signed in" : "Sign in"
     }
 
     /// What the Listen Together row says.

@@ -28,7 +28,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .reduceMotion,
                 title: "Reduce Animation",
-                subtitle: "Freezes the main player's gradient instead of drifting",
+                subtitle: "Freezes the player gradient",
                 isOn: $reduceAnimation
             )
         }
@@ -37,7 +37,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .reduceBlur,
                 title: "Reduce Dynamic Blur",
-                subtitle: "Swaps frosted glass for solid fills across the app",
+                subtitle: "Uses solid fills instead of frosted glass",
                 isOn: $reduceBlur
             )
         }
@@ -45,7 +45,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .fullBleed,
                 title: "Full-Screen Cover Art",
-                subtitle: "Runs the cover to the edges of the player instead of a square sleeve",
+                subtitle: "Extends artwork to screen edges",
                 isOn: $fullBleed
             )
         }
@@ -53,7 +53,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .mesh,
                 title: "Legacy Mesh Gradient",
-                subtitle: "The single-wash backdrop instead of colours sampled from the artwork",
+                subtitle: "Single-wash backdrop instead of artwork colors",
                 isOn: $legacyMesh
             )
         }
@@ -61,7 +61,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .canvas,
                 title: "Animated Cover Art",
-                subtitle: "Plays the looping video some releases ship instead of a still sleeve",
+                subtitle: "Plays looping video artwork",
                 isOn: $canvas
             )
         }
@@ -75,7 +75,7 @@ extension SettingsView {
                 SettingsToggleLine(
                     glyph: .theme,
                     title: "Artist Signatures",
-                    subtitle: "Show Wikimedia artist signatures on artist pages",
+                    subtitle: "Shows artist signatures from Wikimedia",
                     isOn: Binding(
                         get: { artistSignatures },
                         set: { value in
@@ -105,7 +105,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .lyrics,
                 title: "Synced Lyrics",
-                subtitle: "Lights up the words on the player as they’re sung",
+                subtitle: "Highlights words as they're sung",
                 isOn: $syncedLyrics
             )
         }
@@ -113,14 +113,14 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .lyrics,
                 title: "Lyrics on Player",
-                subtitle: "Shows the line being sung under the song title",
+                subtitle: "Shows the current lyric line",
                 isOn: $playerLyricLine
             )
         }
         if syncedLyrics {
             rows.row("Blur Unfocused Lyrics", "blur", "lyrics", "focus") {
                 SettingsToggleLine(glyph: .reduceBlur, title: "Blur Unfocused Lyrics",
-                                   subtitle: "Softens lines away from the words being sung", isOn: $lyricsBlur)
+                                   subtitle: "Softens unfocused lyric lines", isOn: $lyricsBlur)
             }
             rows.row("Translation Language", "translation", "language", "romanize", "lyrics") {
                 PushLink {
@@ -134,7 +134,7 @@ extension SettingsView {
                 SettingsToggleLine(
                     glyph: .lyrics,
                     title: "Prefer Word-Synced Lyrics",
-                    subtitle: "Syllable timings win the lyrics race when a source has them",
+                    subtitle: "Prefers word-synced timings",
                     isOn: $syllableSync
                 )
             }
@@ -177,7 +177,7 @@ extension SettingsView {
                     title: "High Performance Mode",
                     subtitle: highPerf
                         ? "Holding \(refreshRate) Hz"
-                        : "Requests a sustained high refresh rate"
+                        : "Sustains a high refresh rate"
                 ) {
                     EmptyView()
                 }

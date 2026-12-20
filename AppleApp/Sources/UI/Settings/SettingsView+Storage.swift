@@ -48,7 +48,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .filter,
                 title: "Filter Non-Music Audio",
-                subtitle: "Hides clips under 30 seconds, ringtones, podcasts and recorder output",
+                subtitle: "Hides clips, ringtones and podcasts",
                 isOn: $filterNonMusic
             )
         }
@@ -91,10 +91,10 @@ extension SettingsView {
                 glyph: .storage,
                 title: "Song Cache Limit",
                 subtitle: cacheUnlimited
-                    ? "Stream cache keeps played audio until the disk is full."
+                    ? "Keeps played audio until disk is full"
                     : cacheLimitMB > 2048
-                        ? "Up to \(Self.formatCache(cacheLimitMB)) of stream cache for played audio."
-                        : "Played audio kept for instant seeking and replays; saved downloads are separate.",
+                        ? "Up to \(Self.formatCache(cacheLimitMB)) of stream cache"
+                        : "Played audio kept for instant seeking",
                 valueText: cacheUnlimited ? "Unlimited" : Self.formatCache(cacheLimitMB),
                 value: Binding(
                     get: { Double(cacheLimitMB) },

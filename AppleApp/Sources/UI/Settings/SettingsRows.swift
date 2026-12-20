@@ -78,7 +78,7 @@ struct SettingsSubToggle: View {
                 }
             }
         }
-        .padding(.leading, 41)
+        .padding(.leading, 36)
         .padding(.vertical, 2)
     }
 }
@@ -100,16 +100,14 @@ struct SettingsSliderRow: View {
                     .monospacedDigit()
             }
             Slider(value: $value, in: range, step: step)
-                .padding(.leading, 41)
+                .padding(.leading, 36)
         }
         .padding(.vertical, 4)
     }
 }
 
-/// A colorful SF Symbol badge in the system Settings style: a continuous
-/// rounded rectangle filled with the glyph's tint, the symbol drawn in white on
-/// top. Each kind carries its own tint from a palette harmonized with the app's
-/// `#FA2D57` accent, so categories read at a glance without a legend.
+/// A backdrop-free SF Symbol tinted in the app's accent color, centered in a
+/// 24pt-wide leading frame. No background box, no per-category tint palette.
 struct SettingsGlyph: View {
     enum Kind {
         case person, listenAs, sources, wifi, cellular, download
@@ -129,39 +127,10 @@ struct SettingsGlyph: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .scaledFont(size: 15, weight: .semibold)
-            .foregroundStyle(.white)
-            .frame(width: 29, height: 29)
-            .background(tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .scaledFont(size: 18, weight: .medium)
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 24, height: 24)
             .accessibilityHidden(true)
-    }
-
-    /// The badge fill. The app's accent leads; the supporting hues are drawn
-    /// from the system palette so the grid feels like one family rather than a
-    /// rainbow — every tint sits at home beside `#FA2D57`.
-    private var tint: Color {
-        switch kind {
-        case .person, .listenAs, .listenTogether, .automix, .models:
-            Color.accentColor
-        case .sources, .skipSilence, .speed, .performance, .listenBrainz, .loudness, .filter, .dontRepeat:
-            .orange
-        case .wifi, .download, .reduceBlur, .lyrics, .export, .precision, .sharedFolder, .folder:
-            .blue
-        case .cellular, .reduceMotion, .swipe, .importData, .update:
-            .green
-        case .crossfade, .equalizer, .fullBleed, .replay, .align:
-            .purple
-        case .spatial, .dolby, .discord:
-            .indigo
-        case .nerd, .lyricsSources, .refreshRate:
-            .teal
-        case .video, .clearSongs, .clearImages, .lastFm, .musicOnly, .localMusic:
-            .red
-        case .theme, .canvas, .genres, .mesh:
-            .pink
-        case .storage, .hideVolume, .cpu, .songStatus:
-            .gray
-        }
     }
 
     private var symbol: String {

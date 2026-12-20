@@ -42,7 +42,7 @@ struct LyricsSourcesView: View {
                 }
                 .onMove(perform: move)
             } footer: {
-                Text("Tried in this order — drag to reorder. The highest-priority source to answer at all wins, unless Prefer Word-Synced Lyrics says to keep looking for a word-synced one.")
+                Text("Tried in this order. Drag to reorder. The highest-priority source to answer wins, unless Prefer Word-Synced Lyrics says to keep looking.")
             }
             if usesAuthenticatedRoutes {
                 Section {
@@ -201,7 +201,7 @@ struct LyricsSourceOption: Identifiable, Decodable {
     static func summary(_ raw: String) -> String {
         let enabled = Set(LyricsSourceNames.normalizeList(raw).split(separator: ",").map(String.init))
         let names = all.filter { enabled.contains($0.name) }.map(\.label)
-        if names.isEmpty { return "None — no lyrics will be fetched" }
+        if names.isEmpty { return "None. No lyrics will be fetched." }
         return names.joined(separator: ", ")
     }
 }

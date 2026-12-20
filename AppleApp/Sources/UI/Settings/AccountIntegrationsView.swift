@@ -143,7 +143,7 @@ struct AccountIntegrationsView: View {
                 if !discordToken.isEmpty {
                     if !discordInfoDismissed {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Discord has no API for an app to set your presence, so this signs in as your account and speaks its protocol. Your token is stored on this device and only ever sent to Discord — but it is your whole account, and automating one is against Discord's terms of service. Bans for presence alone aren't a thing anyone reports; it's still your call.")
+                            Text("Discord has no API for apps to set presence, so this signs in as your account and speaks its protocol. Your token stays on this device and is only sent to Discord, but it is your whole account. Automating one is against Discord's terms of service. Bans for presence alone are not commonly reported; it is still your call.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                             Button("Dismiss") { discordInfoDismissed = true }

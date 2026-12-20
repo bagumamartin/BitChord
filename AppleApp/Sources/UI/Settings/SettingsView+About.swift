@@ -17,7 +17,7 @@ extension SettingsView {
                 SettingsLine(
                     glyph: .replay,
                     title: "Replay",
-                    subtitle: "Your top songs, artists, albums and genres"
+                    subtitle: "Top songs, artists and genres"
                 ) {
                     EmptyView()
                 }
@@ -29,8 +29,8 @@ extension SettingsView {
                 glyph: .genres,
                 title: "Work Out Genres",
                 subtitle: replayGenres
-                    ? "Asks Last.fm what an artist plays — their name is sent, nothing else"
-                    : "Replay's genre chart is hidden while this is off",
+                    ? "Sends artist names to Last.fm for genre lookup"
+                    : "Genre chart is hidden while this is off",
                 isOn: $replayGenres
             )
         }
@@ -41,7 +41,7 @@ extension SettingsView {
                 SettingsLine(
                     glyph: .export,
                     title: "Export Data",
-                    subtitle: backupNote ?? "Settings and listening history, as one JSON file"
+                    subtitle: backupNote ?? "Settings and history as one JSON file"
                 ) {
                     EmptyView()
                 }
@@ -72,8 +72,8 @@ extension SettingsView {
                 glyph: .swipe,
                 title: "Play Next on Swipe",
                 subtitle: swipeNext
-                    ? "Swiping a song plays it next"
-                    : "Swiping a song adds it to the end of the queue when disabled",
+                    ? "Swiping plays the song next"
+                    : "Swiping adds to the queue end",
                 isOn: $swipeNext
             )
         }
@@ -81,7 +81,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .dontRepeat,
                 title: "Don’t Repeat Songs in Current Session",
-                subtitle: "AutoPlay won’t suggest a song already played or suggested this session",
+                subtitle: "Avoids repeating songs this session",
                 isOn: $dontRepeat
             )
         }
@@ -89,7 +89,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .hideVolume,
                 title: "Hide Volume Bar",
-                subtitle: "Removes the volume slider from the main player",
+                subtitle: "Removes the player volume slider",
                 isOn: $hideVolume
             )
         }
@@ -97,7 +97,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .songStatus,
                 title: "Hide Song Status",
-                subtitle: "Hides the “Playing from” caption on the main player",
+                subtitle: "Hides the Playing from caption",
                 isOn: $hideSongStatus
             )
         }
@@ -106,7 +106,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .hideVolume,
                 title: "Hide Status Bar in Player",
-                subtitle: "Hides the iPhone status bar while Now Playing is open",
+                subtitle: "Hides the status bar in Now Playing",
                 isOn: $hidePlayerStatusBar
             )
         }
@@ -115,19 +115,19 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .dontRepeat,
                 title: "Show Queue History",
-                subtitle: "Shows tracks already played above Now Playing in the queue",
+                subtitle: "Shows played tracks above Now Playing",
                 isOn: $showQueueHistory
             )
         }
+        #if os(macOS)
         rows.row("Stop When Backgrounded", "background", "stop", "pause", "close", "quit") {
             SettingsToggleLine(
                 glyph: .video,
                 title: "Stop When Backgrounded",
-                subtitle: "Pauses playback when BitChord is hidden or deactivated on Mac; closing a window uses its own setting",
+                subtitle: "Pauses playback when BitChord is hidden",
                 isOn: $stopBackground
             )
         }
-        #if os(macOS)
         rows.row("Stop Music on Close", "close", "window", "quit", "pause", "stop") {
             SettingsToggleLine(
                 glyph: .video,
@@ -193,7 +193,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .align,
                 title: "Smart Version Alignment",
-                subtitle: "Keeps your place when switching between versions of a track",
+                subtitle: "Keeps your place when switching versions",
                 isOn: $smartAlign
             )
         }
@@ -202,23 +202,7 @@ extension SettingsView {
     // MARK: - About
 
     func buildAboutRows(_ rows: inout SettingsRows) {
-        rows.row("Engine", "native core", "version", "engine") {
-            LabeledContent("Engine", value: "native-core v\(coreVersion())")
-        }
-        rows.row("Logic Core", "logic core", "kotlin", "version") {
-            LabeledContent("Logic Core", value: GreetingKt.sharedGreeting())
-        }
-        rows.row("Version", "version", "build", "release", "credits", "licence", "license",
-                 "acknowledgements", "privacy policy") {
-            LabeledContent("Version", value: update.currentVersion)
-        }
         buildUpdateRows(&rows)
-        rows.row("GitHub", "github", "source", "code", "repository") {
-            Link("GitHub", destination: URL(string: "https://github.com/bagumamartin/BitChord")!)
-        }
-        rows.row("Developer", "developer", "author", "github") {
-            Link("Developer", destination: URL(string: "https://github.com/bagumamartin")!)
-        }
         rows.row("Open-source licenses", "open source", "licenses", "license", "acknowledgements", "third party") {
             PushLink {
                 LicenseAcknowledgementsView()
@@ -226,14 +210,11 @@ extension SettingsView {
                 SettingsLine(
                     glyph: .sources,
                     title: "Open-source licenses",
-                    subtitle: "Third-party software, models and asset notices"
+                    subtitle: "Third-party software and asset notices"
                 ) {
                     EmptyView()
                 }
             }
-        }
-        rows.row("Discord", "discord", "community", "chat") {
-            Link("Discord", destination: URL(string: "https://discord.gg/pDdKfrdHY6")!)
         }
     }
 

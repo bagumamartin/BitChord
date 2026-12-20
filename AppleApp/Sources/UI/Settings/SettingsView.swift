@@ -288,7 +288,7 @@ struct SettingsView: View {
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
                 BitChordBackup.importText(text)
-                backupNote = "Imported — reopen Settings to see them"
+                backupNote = "Imported. Reopen Settings to see them"
             }
         }
     }
@@ -311,7 +311,7 @@ struct SettingsView: View {
     /// beside the section could only describe the section as a whole, which is how
     /// typing "flac" came to mean "show every row in Audio Quality".
     enum SettingsSection: String, CaseIterable, Identifiable {
-        case sources, audioQuality, playback, downloads, appearance, account, advanced, yourData, about
+        case account, sources, audioQuality, playback, downloads, appearance, advanced, yourData, about
 
         var id: String { rawValue }
 
@@ -498,13 +498,35 @@ struct SettingsView: View {
             Text("Gapless stays on at 0s. Automix picks timing per track; crossfade sets the manual blend length.")
         case .advanced:
             Text("Analysis and display performance options can increase CPU use and battery consumption. Version alignment controls how a source switch resumes the recording.")
-        case .about:
-            Text("BitChord \(update.currentVersion)")
-                .frame(maxWidth: .infinity)
-                .multilineTextAlignment(.center)
-        case .sources, .account, .appearance, .yourData:
+        case .sources, .account, .appearance, .yourData, .about:
             EmptyView()
         }
+    }
+
+    /// The sleek compact footer at the very bottom of Settings: version and
+    /// build, followed by inline accent-colored links.
+    private var settingsFooter: some View {
+        VStack(spacing: 4) {
+            Text("BitChord \(update.currentIdentity.version) (\(update.currentIdentity.build.map(String.init) ?? "0"))")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Link("GitHub", destination: URL(string: "https://github.com/bagumamartin/BitChord")!)
+                Text("·").foregroundStyle(.secondary)
+                Link("Developer", destination: URL(string: "https://github.com/bagumamartin")!)
+                Text("·").foregroundStyle(.secondary)
+                Link("Discord", destination: URL(string: "https://discord.gg/pDdKfrdHY6")!)
+                Text("·").foregroundStyle(.secondary)
+                PushLink { LicenseAcknowledgementsView() } label: {
+                    Text("Licenses")
+                }
+            }
+            .font(.footnote)
+            .tint(Color.accentColor)
+        }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
+        .padding(.vertical, 16)
     }
 
     // MARK: - Compact (iPhone) single-stage form
@@ -520,22 +542,27 @@ struct SettingsView: View {
                     ForEach(SettingsSection.allCases) { section in
                         let entries = rows(for: section)
                         if !entries.isEmpty {
-                            Section {
-                                ForEach(entries) { row in row.content }
-                            } header: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: section.systemImage)
-                                        .scaledFont(size: 13, weight: .semibold)
-                                        .foregroundStyle(.white)
-                                        .frame(width: 24, height: 24)
-                                        .background(section.iconTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    Text(section.title)
+                            if section == .account {
+                                Section {
+                                    ForEach(entries) { row in row.content }
+                                } footer: {
+                                    footer(for: section)
                                 }
-                            } footer: {
-                                footer(for: section)
+                                .id(section.id)
+                            } else {
+                                Section {
+                                    ForEach(entries) { row in row.content }
+                                } header: {
+                                    Text(section.title)
+                                } footer: {
+                                    footer(for: section)
+                                }
+                                .id(section.id)
                             }
-                            .id(section.id)
                         }
+                    }
+                    Section {
+                        settingsFooter
                     }
                 } else {
                     let sections = builtSections()
@@ -551,14 +578,7 @@ struct SettingsView: View {
                                 row.content
                             }
                         } header: {
-                            HStack(spacing: 8) {
-                                Image(systemName: built.section.systemImage)
-                                    .scaledFont(size: 13, weight: .semibold)
-                                    .foregroundStyle(.white)
-                                    .frame(width: 24, height: 24)
-                                    .background(built.section.iconTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                Text(built.section.title)
-                            }
+                            Text(built.section.title)
                         }
                         .id(built.section.id)
                     }
@@ -566,6 +586,7 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            .tint(Color.accentColor)
             #if os(iOS)
             .searchable(
                 text: $search,
@@ -709,9 +730,15 @@ struct SettingsView: View {
         let entries = rows(for: section)
         let cleanupTitles: Set<String> = ["Clear Song Cache", "Clear Image Cache"]
         return Form {
-            Section {
-                ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in row.content }
-            } header: { Text(section.title) } footer: { if search.isEmpty { footer(for: section) } }
+            if section == .account {
+                Section {
+                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in row.content }
+                } footer: { if search.isEmpty { footer(for: section) } }
+            } else {
+                Section {
+                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in row.content }
+                } header: { Text(section.title) } footer: { if search.isEmpty { footer(for: section) } }
+            }
             if section == .downloads {
                 Section {
                     ForEach(entries.filter { cleanupTitles.contains($0.title) }) { row in row.content }
@@ -719,8 +746,12 @@ struct SettingsView: View {
                     Text("Cache actions remove temporary files. Data import and backup are on Your Data & Backup.")
                 }
             }
+            Section {
+                settingsFooter
+            }
         }
         .formStyle(.grouped)
+        .tint(Color.accentColor)
     }
 
     @ViewBuilder private func settingsSectionPage(_ section: SettingsSection) -> some View {

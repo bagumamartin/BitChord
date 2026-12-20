@@ -16,7 +16,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .swipe,
                 title: "Single-Click to Play",
-                subtitle: "Play songs with one click. Turn off to select with one click and play with a double-click.",
+                subtitle: "Play songs with a single click",
                 isOn: $singleClickToPlay
             )
         }
@@ -70,7 +70,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Smart Sequencing",
-                subtitle: automix ? "Order upcoming tracks for smooth transitions. Takes priority over Shuffle; manually queued tracks keep their order." : "Inactive · enable Automix to use Smart Sequencing.",
+                subtitle: automix ? "Orders upcoming tracks for smooth transitions" : "Enable Automix to use",
                 isOn: $automixSequence
             ).disabled(!automix)
         }
@@ -78,7 +78,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Mix on Skip",
-                subtitle: automix ? "Pressing Next blends into the next track. Inactive during a party and on Repeat One." : "Inactive · enable Automix to blend on Next.",
+                subtitle: automix ? "Blends into the next track on skip" : "Enable Automix to use",
                 isOn: Binding(
                     get: { controller.automixOnSkipEnabled },
                     set: { controller.setAutomixOnSkipEnabled($0) }
@@ -120,7 +120,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .video,
                 title: "Show Music Videos",
-                subtitle: "Shows the music video while the player is open. Off at the start of every session; the Now Playing pill turns it on too.",
+                subtitle: "Shows music videos in the player",
                 isOn: $showMusicVideos
             )
         }
@@ -135,7 +135,7 @@ extension SettingsView {
             SettingsSliderRow(
                 glyph: .speed,
                 title: "Playback Speed",
-                subtitle: "Slows or speeds the mix without changing pitch on the engine",
+                subtitle: "Adjusts speed without changing pitch",
                 valueText: String(format: "%.2fx", playbackSpeed),
                 value: $playbackSpeed,
                 range: 0.5...2.0,
@@ -146,7 +146,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Best Part button",
-                subtitle: "A button on the artwork that skips to the part of the song people replay most",
+                subtitle: "Skips to the most-replayed part",
                 isOn: Binding(
                     get: { bestPartEnabled },
                     set: { bestPartEnabled = $0; controller.setBestPartEnabled($0) }
@@ -158,7 +158,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .musicOnly,
                 title: "Play Alongside Other Apps",
-                subtitle: "Keep other apps audible alongside BitChord. This can prevent iOS Lock Screen, Control Center and headphone controls from controlling BitChord. Turn off to give BitChord audio priority. Applies immediately while playing, or on the next play.",
+                subtitle: "Mixes with other apps' audio",
                 isOn: Binding(
                     get: { controller.mixWithOtherAudio },
                     set: { controller.setMixWithOtherAudio($0) }
@@ -178,7 +178,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .video,
                 title: "Stop Converting Video Songs to Audio",
-                subtitle: "Plays a music-video upload as itself instead of swapping it for its catalogue audio release",
+                subtitle: "Keeps video uploads as video",
                 isOn: Binding(
                     get: { !convertVideo },
                     set: { convertVideo = !$0 }
@@ -189,7 +189,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .musicOnly,
                 title: "Prefer Music Only",
-                subtitle: "Starts a music-video result on its catalogue audio release instead of the video's own upload",
+                subtitle: "Prefers catalogue audio over video uploads",
                 isOn: $preferMusicOnly
             )
         }
@@ -197,7 +197,7 @@ extension SettingsView {
             SettingsToggleLine(
                 glyph: .storage,
                 title: "Offline Playback",
-                subtitle: "Play saved audio only. Uses downloaded tracks and eligible cached audio; turns off streaming and quality upgrades.",
+                subtitle: "Plays downloaded tracks only",
                 isOn: Binding(
                     get: { OfflinePlaybackPolicy.isEnabled },
                     set: { enabled in
@@ -217,43 +217,43 @@ extension SettingsView {
     /// is off, or when a track has not been analyzed and Automix falls back.
     private var crossfadeSubtitle: String {
         if let bypass = controller.settingsAudioReadout.processingBypass {
-            return "Inactive · \(bypass)"
+            return "Inactive: \(bypass)"
         }
         if automix {
             if crossfade == 0 {
-                return "Automix times each transition musically. At 0s the fallback blend is off — unanalyzed tracks cut gapless."
+                return "Automix times transitions. At 0s, unanalyzed tracks cut gapless."
             }
-            return "Automix times each transition musically; this sets the fallback blend (\(crossfade)s) for tracks it has not analyzed."
+            return "Automix times transitions; this sets the \(crossfade)s fallback blend."
         }
         if crossfade == 0 {
-            return "Off · gapless playback — tracks cut straight into each other. Raise it to blend."
+            return "Off: gapless playback. Raise to blend tracks."
         }
-        return "Blends \(crossfade)s from one track into the next. At 0s, gapless playback stays active."
+        return "Blends \(crossfade)s between tracks."
     }
 
     /// What the Skip Silence row says, adaptive to the sound mode and to how it
     /// interacts with the transition settings around it.
     private var skipSilenceSubtitle: String {
         if controller.soundMode == "TRANSPARENT" {
-            return "Inactive in Transparent mode · choose Enhanced to skip silence"
+            return "Inactive in Transparent mode. Choose Enhanced."
         }
         if controller.soundMode == "DYNAMIC" {
-            return "Inactive in Dynamic mode · choose Enhanced to skip silence"
+            return "Inactive in Dynamic mode. Choose Enhanced."
         }
         if let bypass = controller.settingsAudioReadout.processingBypass {
-            return "Inactive · \(bypass)"
+            return "Inactive: \(bypass)"
         }
         if skipSilence {
-            return "Trims dead air before a blend or gapless cut, so Crossfade and Automix start from the music."
+            return "Trims dead air before transitions."
         }
-        return "Trims gaps longer than a second before a transition, so blends and gapless cuts start from the music."
+        return "Trims silence gaps before transitions."
     }
 
     private var automixSubtitle: String {
-        if let bypass = controller.settingsAudioReadout.processingBypass { return "Requested transition settings are inactive · " + bypass }
-        guard automix else { return "Times and blends transitions automatically when enabled. Crossfade below sets the fallback blend length." }
-        if AutomixModelStore.shared.beatAvailable { return "Blends transitions automatically from each track’s timing. Crossfade sets the fallback for unanalyzed tracks." }
-        return "Uses tempo analysis while the beat model is missing. Install it under Advanced Options → Automix Models for beat-aligned transitions."
+        if let bypass = controller.settingsAudioReadout.processingBypass { return "Inactive: " + bypass }
+        guard automix else { return "Blends transitions automatically when enabled." }
+        if AutomixModelStore.shared.beatAvailable { return "Blends transitions from each track's timing." }
+        return "Uses tempo analysis. Install the beat model under Advanced."
     }
 
     func buildAutomixAdvancedRows(_ rows: inout SettingsRows) {
@@ -264,7 +264,7 @@ extension SettingsView {
                 SettingsLine(
                     glyph: .cpu,
                     title: "Automix Performance",
-                    subtitle: "CPU inference budget — up to \(controller.automixInferenceThreads) worker\(controller.automixInferenceThreads == 1 ? "" : "s")"
+                    subtitle: "Up to \(controller.automixInferenceThreads) inference worker\(controller.automixInferenceThreads == 1 ? "" : "s")"
                 ) {
                     Text(Self.automixPerfLabel(automixPerf))
                         .foregroundStyle(.secondary)
@@ -301,10 +301,8 @@ extension SettingsView {
     /// is a settings row pretending to be a button.
     private static var automixModelsSubtitle: String {
         let store = AutomixModelStore.shared
-        // A verified previous graph is still a working model: say so, and say that
-        // an update is waiting, rather than calling the pair "not installed".
         if store.isUsingPreviousGraph(.beat) || store.isUsingPreviousGraph(.beatCoreML) || store.isUsingPreviousGraph(.vocals) {
-            return "Update available. Using the previous version — \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
+            return "Update available. Using previous version, \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
         }
         let beat = store.status(of: .beat).isInstalled
         let vocals = store.status(of: .vocals).isInstalled
@@ -312,18 +310,18 @@ extension SettingsView {
         switch (beat, vocals) {
         case (true, true):
             if accelerated {
-                return "Beat, downbeat and vocal models installed, accelerated by Core ML — \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
+                return "All models installed, Core ML accelerated, \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
             }
-            return "Beat, downbeat and vocal models installed — \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
+            return "All models installed, \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
         case (true, false):
             if accelerated {
-                return "Beat model installed with Core ML acceleration; vocal detection can be added for vocal-clash avoidance"
+                return "Beat model installed with Core ML. Add vocals for clash avoidance."
             }
-            return "Beat model installed; vocal detection can be added for vocal-clash avoidance"
+            return "Beat model installed. Add vocals for clash avoidance."
         case (false, true):
-            return "Vocal model installed — without the beat model Automix falls back to tempo analysis"
+            return "Vocal model installed. Automix uses tempo analysis."
         case (false, false):
-            return "Not installed — Automix falls back to tempo analysis"
+            return "Not installed. Automix uses tempo analysis."
         }
     }
 

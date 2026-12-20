@@ -49,7 +49,7 @@ extension SettingsView {
             &rows,
             glyph: .download,
             title: "Download Quality",
-            subtitle: "\(AudioQualityOption.label(downloadQuality, in: AudioQualityOption.download)) per track, whatever the connection",
+            subtitle: "\(AudioQualityOption.label(downloadQuality, in: AudioQualityOption.download)) per track",
             selection: $downloadQuality,
             options: AudioQualityOption.download,
             keywords: ["download", "bitrate", "lossless", "flac", "offline", "saved", "quality", "transcode"]
@@ -67,8 +67,8 @@ extension SettingsView {
                 glyph: .sharedFolder,
                 title: "Export Compatible Downloads",
                 subtitle: exportDownloads
-                    ? "Music/BitChord — visible to other music apps"
-                    : "Keeps downloads where other music apps can see them",
+                    ? "Visible to other music apps"
+                    : "Keeps downloads visible to other apps",
                 isOn: $exportDownloads
             )
         }
