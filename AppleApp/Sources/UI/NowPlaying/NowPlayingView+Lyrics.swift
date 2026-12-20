@@ -58,6 +58,15 @@ extension NowPlayingView {
                     label: controller.isLiked ? "Remove Like" : "Like"
                 ) { controller.toggleLike() }
             }
+            GlassCircleButton(
+                system: controller.singLevel > 0.001 ? "mic.slash.fill" : "mic",
+                selected: controller.singLevel > 0.001,
+                label: "Sing"
+            ) { showSing = true }
+            .help("Adjust vocal reduction")
+            .sheet(isPresented: $showSing) {
+                SingControlSheet().environment(controller)
+            }
             if controller.displayedLyrics.isEmpty {
                 moreMenu
             } else {

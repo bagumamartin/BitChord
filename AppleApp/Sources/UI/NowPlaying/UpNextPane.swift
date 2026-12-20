@@ -36,6 +36,12 @@ struct UpNextPane: View {
     @State private var manualExpanded = true
     @State private var autoplayExpanded = true
     @AppStorage("show_queue_history") private var showQueueHistory = false
+    /// Local mirror of the controller's selection state, so the view rebuilds
+    /// when selection changes. The controller owns the source of truth.
+    @State private var selectionActive = false
+    @State private var selectedCount = 0
+    @State private var playlistPickerEntries: [QueueEntry] = []
+    @State private var showingPlaylistPicker = false
 
     /// The queue list, one layout on every platform: "Queue" with its search
     /// pill and Clear, a "Now playing" section for the current track, "Up next"
@@ -62,20 +68,48 @@ struct UpNextPane: View {
             // platform. The pill morphs into the field in place rather than
             // opening a second row, so the list below never moves.
             HStack(alignment: .center, spacing: Self.headerSpacing) {
-                Text("Queue")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { queueTitleWidth = $0 }
-                Spacer()
-                if !allQueueRows.isEmpty {
-                    queueSearchPill
+                if selectionActive {
+                    Text("Selected \(selectedCount)")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { queueTitleWidth = $0 }
+                } else {
+                    Text("Queue")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { queueTitleWidth = $0 }
                 }
-                if showsClearButton {
-                    Button("Clear") { controller.clearUpcoming() }
+                Spacer()
+                if selectionActive {
+                    Button("Select All") {
+                        controller.queueSelection.selectAll(keys: allQueueRows.map { $0.selectionKey })
+                    }
+                    .buttonStyle(.plain)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    Button("Done") {
+                        controller.queueSelection.clear()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                } else {
+                    if !allQueueRows.isEmpty {
+                        queueSearchPill
+                        Button("Select") {
+                            controller.queueSelection.start()
+                        }
                         .buttonStyle(.plain)
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { clearButtonWidth = $0 }
+                    }
+                    if showsClearButton {
+                        Button("Clear") { controller.clearUpcomingWithUndo() }
+                            .buttonStyle(.plain)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { clearButtonWidth = $0 }
+                    }
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { queueHeaderWidth = $0 }
@@ -108,7 +142,7 @@ struct UpNextPane: View {
                                 .listRowSeparator(.hidden)
                         }
                         if !filteredHistoryRows.isEmpty {
-                            sectionHeader("Previously Played", count: filteredHistoryRows.count, expanded: $historyExpanded)
+                            sectionHeader("Previously Played", accessibilityTitle: "Previously Played", count: filteredHistoryRows.count, expanded: $historyExpanded, section: .history)
                             if historyExpanded {
                                 ForEach(filteredHistoryRows) { item in
                                     historyQueueRow(item)
@@ -126,17 +160,25 @@ struct UpNextPane: View {
                             currentQueueRow
                         }
                         if !filteredManualUpcoming.isEmpty {
-                            sectionHeader("Up next", count: filteredManualUpcoming.count, expanded: $manualExpanded, topPadding: 16)
+                            sectionHeader("Up next", accessibilityTitle: "Up next", count: filteredManualUpcoming.count, expanded: $manualExpanded, topPadding: 16, section: .manual)
                             if manualExpanded {
                                 ForEach(Array(filteredManualUpcoming.enumerated()), id: \.element.id) { localIndex, item in
                                     queueListRow(item, section: 0, index: manualUpcoming.firstIndex(where: { $0.index == item.index }) ?? localIndex, rows: manualUpcoming)
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredManualUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredManualUpcoming) }
+                                .disabled(selectionActive)
                             }
                         }
                         if controller.autoplayEnabled || !autoplayUpcoming.isEmpty {
-                            sectionHeader("AutoPlay", count: filteredAutoplayUpcoming.count, expanded: $autoplayExpanded)
+                            sectionHeader(
+                                "AutoPlay",
+                                accessibilityTitle: "AutoPlay",
+                                count: filteredAutoplayUpcoming.count,
+                                expanded: $autoplayExpanded,
+                                section: .autoplay,
+                                explanation: autoplayExplanation
+                            )
                             if autoplayExpanded && autoplayUpcoming.isEmpty {
                                 Text("Similar music will keep playing")
                                     .font(.callout)
@@ -151,6 +193,7 @@ struct UpNextPane: View {
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredAutoplayUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredAutoplayUpcoming) }
+                                .disabled(selectionActive)
                             }
                         }
                     }
@@ -211,16 +254,133 @@ struct UpNextPane: View {
             queueSearchFocused = false
             showingQueueSearch = false
             queueSearch = ""
+            if selectionActive { controller.queueSelection.clear() }
         }
         // Escape folds an open queue search back into its magnifier before
         // the window's own cancel shortcut sees the key (on the Mac that
         // shortcut is Back to Library); with the search closed the key falls
-        // through untouched.
+        // through untouched. In selection mode, Escape exits selection.
         .onKeyPress(.escape, phases: .down) { _ in
+            if selectionActive {
+                controller.queueSelection.clear()
+                return .handled
+            }
             guard showingQueueSearch else { return .ignored }
             closeQueueSearch()
             return .handled
         }
+        // Sync local @State mirrors from the controller's observable selection.
+        .onChange(of: controller.queueSelection.active) { _, active in
+            selectionActive = active
+            if !active { selectedCount = 0 }
+        }
+        .onChange(of: controller.queueSelection.selectedCount) { _, count in
+            selectedCount = count
+        }
+        .onAppear {
+            selectionActive = controller.queueSelection.active
+            selectedCount = controller.queueSelection.selectedCount
+        }
+        // Prune selections whose rows have left the queue.
+        .onChange(of: controller.queueEditRevision) { _, _ in
+            controller.queueSelection.retain(validKeys: controller.allSelectionKeys)
+            selectedCount = controller.queueSelection.selectedCount
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                if let notice = controller.queueUndoManager.notice {
+                    undoNoticeBar(notice)
+                }
+                if selectionActive {
+                    selectionActionBar
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 8)
+        }
+        .sheet(isPresented: $showingPlaylistPicker) {
+            QueuePlaylistPickerSheet(entries: playlistPickerEntries)
+        }
+    }
+
+    // MARK: - Selection action bar
+
+    /// The bottom bar shown in selection mode: Add to Playlist, Remove, Cancel.
+    /// Mirrors upstream's `QueueSelectionBar`.
+    private var selectionActionBar: some View {
+        let selectedRows = allQueueRows.filter { controller.queueSelection.isSelected(key: $0.selectionKey) }
+        let hasSelection = !selectedRows.isEmpty
+        return HStack(spacing: 12) {
+            Button {
+                let entries = selectedRows.map { $0.entry }
+                addEntriesToPlaylist(entries)
+                controller.queueSelection.clear()
+            } label: {
+                Label("Playlist", systemImage: "plus")
+                    .font(.callout.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!hasSelection || controller.queueSelection.busy)
+
+            Button {
+                let indices = IndexSet(selectedRows.map { $0.index })
+                controller.queueSelection.busy = true
+                controller.removeQueueEntriesWithUndo(at: indices)
+                controller.queueSelection.busy = false
+                controller.queueSelection.clear()
+            } label: {
+                Label("Remove", systemImage: "trash")
+                    .font(.callout.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .disabled(!hasSelection || controller.queueSelection.busy)
+
+            Button("Cancel") {
+                controller.queueSelection.clear()
+            }
+            .buttonStyle(.bordered)
+            .disabled(controller.queueSelection.busy)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: - Undo notice
+
+    /// The snackbar-style undo notice shown after a removal. Mirrors upstream's
+    /// `QueueActionNoticeHost` + `QueueScreenUndo`.
+    private func undoNoticeBar(_ notice: QueueUndoManager.QueueUndoNotice) -> some View {
+        HStack(spacing: 12) {
+            Text(notice.message)
+                .font(.callout)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer()
+            Button("Undo") {
+                controller.undoQueueEdit(token: notice.token)
+            }
+            .buttonStyle(.plain)
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    // MARK: - Section actions
+
+    /// Opens the playlist picker for a set of queue entries. Used by both the
+    /// selection bar's "Playlist" action and the section headers' "Add all".
+    private func addEntriesToPlaylist(_ entries: [QueueEntry]) {
+        guard !entries.isEmpty else { return }
+        playlistPickerEntries = entries
+        showingPlaylistPicker = true
     }
 
     private var currentQueueRow: some View {
@@ -272,52 +432,97 @@ struct UpNextPane: View {
     }
 
     private func historyQueueRow(_ item: QueueRow) -> some View {
-        Button {
-            controller.playQueueItem(at: item.index)
-        } label: {
-            HStack(spacing: 12) {
-                ArtworkView(entry: item.entry, side: 44)
-                    .clipShape(.rect(cornerRadius: 6, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(item.entry.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if item.entry.isExplicit == true {
-                            ExplicitMark(color: .white.opacity(0.65), size: 12)
-                        }
-                    }
-                    Text(item.entry.artist)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(1)
+        let isSelected = controller.queueSelection.isSelected(key: item.selectionKey)
+        return HStack(spacing: 10) {
+            if selectionActive {
+                Button {
+                    controller.queueSelection.toggle(key: item.selectionKey)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isSelected ? Color.accentColor : .white.opacity(0.4))
+                        .frame(width: 24, height: 44)
+                        .contentShape(.rect)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .accessibilityHidden(true)
+                .buttonStyle(.plain)
+                .accessibilityLabel(isSelected ? "Deselect \(item.entry.title)" : "Select \(item.entry.title)")
             }
-            .contentShape(.rect)
+            Button {
+                if selectionActive {
+                    controller.queueSelection.toggle(key: item.selectionKey)
+                } else {
+                    controller.playQueueItem(at: item.index)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(entry: item.entry, side: 44)
+                        .clipShape(.rect(cornerRadius: 6, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(item.entry.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if item.entry.isExplicit == true {
+                                ExplicitMark(color: .white.opacity(0.65), size: 12)
+                            }
+                        }
+                        Text(item.entry.artist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if !selectionActive {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Play \(item.entry.title), previously played")
+        .accessibilityLabel(selectionActive
+            ? (isSelected ? "Deselect \(item.entry.title)" : "Select \(item.entry.title)")
+            : "Play \(item.entry.title), previously played")
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 6, leading: 24, bottom: 6, trailing: 20))
+        .disabled(selectionActive && controller.queueSelection.busy)
     }
 
     private func queueListRow(_ item: QueueRow, section: Int, index: Int, rows: [QueueRow]) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "line.3.horizontal")
-                .font(.body.weight(.medium))
-                .foregroundStyle(.white.opacity(0.4))
-                .frame(width: 20, height: 44)
-                .contentShape(.rect)
-                .onDrag { NSItemProvider(object: "\(section):\(index)" as NSString) }
+        let isSelected = controller.queueSelection.isSelected(key: item.selectionKey)
+        return HStack(spacing: 10) {
+            if selectionActive {
+                // Selection mode: checkbox leads, tap toggles selection.
+                Button {
+                    controller.queueSelection.toggle(key: item.selectionKey)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isSelected ? Color.accentColor : .white.opacity(0.4))
+                        .frame(width: 24, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isSelected ? "Deselect \(item.entry.title)" : "Select \(item.entry.title)")
+            } else {
+                Image(systemName: "line.3.horizontal")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .frame(width: 20, height: 44)
+                    .contentShape(.rect)
+                    .onDrag { NSItemProvider(object: "\(section):\(index)" as NSString) }
+            }
             Button {
-                controller.playQueueItem(at: item.index)
+                if selectionActive {
+                    controller.queueSelection.toggle(key: item.selectionKey)
+                } else {
+                    controller.playQueueItem(at: item.index)
+                }
             } label: {
                 HStack(spacing: 12) {
                     ArtworkView(entry: item.entry, side: 44)
@@ -342,40 +547,56 @@ struct UpNextPane: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            Button {
-                controller.removeFromQueue(at: item.index)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .frame(width: 32, height: 44)
-                    .contentShape(.rect)
+            if !selectionActive {
+                Button {
+                    controller.removeQueueItemWithUndo(at: item.index)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 32, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(item.entry.title) from queue")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(item.entry.title) from queue")
         }
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 6, leading: 24, bottom: 6, trailing: 20))
         .contextMenu {
-            if index > 0 {
-                Button("Move Earlier") { controller.moveQueueItem(from: item.index, to: item.index - 1) }
-            }
-            if index + 1 < rows.count {
-                Button("Move Later") { controller.moveQueueItem(from: item.index, to: item.index + 1) }
+            if selectionActive {
+                if isSelected {
+                    Button("Deselect") {
+                        controller.queueSelection.toggle(key: item.selectionKey)
+                    }
+                } else {
+                    Button("Select") {
+                        controller.queueSelection.toggle(key: item.selectionKey)
+                    }
+                }
+            } else {
+                if index > 0 {
+                    Button("Move Earlier") { controller.moveQueueItem(from: item.index, to: item.index - 1) }
+                }
+                if index + 1 < rows.count {
+                    Button("Move Later") { controller.moveQueueItem(from: item.index, to: item.index + 1) }
+                }
+                Button("Remove") { controller.removeQueueItemWithUndo(at: item.index) }
             }
         }
         .accessibilityAction(named: Text("Move Earlier")) {
-            guard index > 0 else { return }
+            guard !selectionActive, index > 0 else { return }
             controller.moveQueueItem(from: item.index, to: item.index - 1)
         }
         .accessibilityAction(named: Text("Move Later")) {
-            guard index + 1 < rows.count else { return }
+            guard !selectionActive, index + 1 < rows.count else { return }
             controller.moveQueueItem(from: item.index, to: item.index + 1)
         }
         .onDrop(of: [.text], delegate: QueueReorderDelegate(section: section, rows: rows, destIndex: index) { from, dest in
             move(IndexSet(integer: from), dest, rows: rows)
         })
+        .disabled(selectionActive && controller.queueSelection.busy)
     }
 
     private var autoplayStart: Int { controller.autoplaySectionStart }
@@ -502,6 +723,25 @@ struct UpNextPane: View {
         }
     }
 
+    /// Explanation shown under the AutoPlay section header, mirroring upstream's
+    /// `queue_from_autoplay*` strings. Names what AutoPlay is doing right now:
+    /// paused under repeat-all, skipped under repeat-one, or filling the tail.
+    private var autoplayExplanation: String {
+        if !controller.autoplayEnabled {
+            return "AutoPlay is off"
+        }
+        switch controller.repeatMode {
+        case .all:
+            return "Queue is repeating — AutoPlay paused"
+        case .one:
+            return "Track is repeating — skip for similar music"
+        case .off:
+            return autoplayUpcoming.isEmpty
+                ? "Similar music will keep playing"
+                : "Similar music, selected to play next"
+        }
+    }
+
     /// The queue search control, between "Queue" and Clear on every platform.
     ///
     /// Collapsed it is the magnifier button; tapped, the same pill morphs into
@@ -610,28 +850,63 @@ struct UpNextPane: View {
     private static let searchFieldMaxWidth: CGFloat = 280
     private static let searchFieldMinWidth: CGFloat = 140
 
-    private func sectionHeader(_ title: String, count: Int, expanded: Binding<Bool>, topPadding: CGFloat = 12) -> some View {
-        Button { expanded.wrappedValue.toggle() } label: {
+    private func sectionHeader(
+        _ title: LocalizedStringKey,
+        accessibilityTitle: String,
+        count: Int,
+        expanded: Binding<Bool>,
+        topPadding: CGFloat = 12,
+        section: PlaybackController.QueueSection? = nil,
+        explanation: String? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Text(title)
-                    .font(.headline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                Text("\(count)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.55))
+                Button { expanded.wrappedValue.toggle() } label: {
+                    HStack(spacing: 8) {
+                        Text(title)
+                            .font(.headline.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                        Text("\(count)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                        Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
                 Spacer()
-                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.55))
+                // "Add all to playlist" — upstream's QueueAddAllButton on each
+                // section heading. Hidden during selection mode and when the
+                // section is empty.
+                if !selectionActive, let section, count > 0 {
+                    Button {
+                        addEntriesToPlaylist(controller.entries(in: section))
+                    } label: {
+                        Image(systemName: "music.note.list")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .frame(width: 28, height: 28)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add all to playlist")
+                    .accessibilityLabel("Add all \(count) to playlist")
+                }
             }
-            .contentShape(.rect)
+            if let explanation {
+                Text(explanation)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(2)
+            }
         }
-        .buttonStyle(.plain)
         .padding(.top, topPadding)
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: topPadding, leading: 24, bottom: 6, trailing: 24))
-        .accessibilityLabel("\(title), \(count) tracks, \(expanded.wrappedValue ? "expanded" : "collapsed")")
+        .accessibilityLabel("\(accessibilityTitle), \(count) tracks, \(expanded.wrappedValue ? "expanded" : "collapsed")")
     }
 
     /// Upcoming manual rows — never includes AutoPlay, never the playing track.
@@ -703,6 +978,7 @@ struct UpNextPane: View {
     }
 
     private func move(_ source: IndexSet, _ dest: Int, rows: [QueueRow]) {
+        guard !selectionActive else { return }
         guard let fromLocal = source.first, rows.indices.contains(fromLocal) else { return }
         let fromQueue = rows[fromLocal].index
         let clampedDest = min(max(dest, 0), rows.count)
@@ -720,8 +996,9 @@ struct UpNextPane: View {
     }
 
     private func remove(_ offsets: IndexSet, rows: [QueueRow]) {
+        guard !selectionActive else { return }
         let indices = IndexSet(offsets.compactMap { rows.indices.contains($0) ? rows[$0].index : nil })
-        controller.removeFromQueue(at: indices)
+        controller.removeQueueEntriesWithUndo(at: indices)
     }
 }
 
@@ -756,4 +1033,96 @@ private struct QueueRow: Identifiable {
     let index: Int
     let entry: QueueEntry
     var id: String { "\(index)-\(entry.id)" }
+    /// Stable selection key: entry id + queue index tiebreaker for duplicates.
+    var selectionKey: String { "\(entry.id)#\(index)" }
+}
+
+// MARK: - Queue playlist picker
+
+/// A self-contained playlist picker for adding multiple queue entries to a
+/// playlist at once. The app's existing `PlaylistPickerView` handles a single
+/// videoId; the queue's bulk "add to playlist" needs to fan a set of entries
+/// out to one or more playlists, so this sheet lists the user's playlists with
+/// checkboxes and adds every entry to every ticked playlist.
+private struct QueuePlaylistPickerSheet: View {
+    let entries: [QueueEntry]
+    @Environment(\.dismiss) private var dismiss
+    @State private var playlists: [UserPlaylistDTO] = []
+    @State private var selected: Set<String> = []
+    @State private var adding = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if playlists.isEmpty && !adding {
+                    Text("No playlists yet")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(playlists, id: \.playlistId) { playlist in
+                    Button {
+                        if selected.contains(playlist.playlistId) {
+                            selected.remove(playlist.playlistId)
+                        } else {
+                            selected.insert(playlist.playlistId)
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: selected.contains(playlist.playlistId) ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected.contains(playlist.playlistId) ? Color.accentColor : .secondary)
+                            Text(playlist.title)
+                            Spacer()
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Add \(entries.count) to Playlist")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") { addToSelected() }
+                        .disabled(selected.isEmpty || adding)
+                }
+            }
+            .task { playlists = await LibraryActions.userPlaylists() }
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 480)
+        #endif
+    }
+
+    /// Adds every entry to every ticked playlist; stays open naming any that
+    /// refused, so a partial success is not reported as a whole one.
+    private func addToSelected() {
+        adding = true
+        let ids = selected
+        let videoIds = entries.compactMap { $0.videoId }
+        Task {
+            let failures = await withTaskGroup(of: (String, String?).self) { group in
+                for playlistId in ids {
+                    for videoId in videoIds {
+                        group.addTask {
+                            (playlistId, await LibraryActions.addToPlaylist(playlistId: playlistId, videoId: videoId))
+                        }
+                    }
+                }
+                var failed: [String] = []
+                for await (id, err) in group where err != nil { failed.append(id) }
+                return Array(Set(failed))
+            }
+            adding = false
+            if failures.isEmpty {
+                dismiss()
+            } else {
+                let names = playlists.filter { failures.contains($0.playlistId) }.map(\.title)
+                error = "Couldn't add to " + names.joined(separator: ", ")
+                selected = Set(failures)
+            }
+        }
+    }
 }

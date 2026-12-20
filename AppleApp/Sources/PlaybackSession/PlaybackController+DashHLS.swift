@@ -134,6 +134,14 @@ extension PlaybackController {
         do {
             let asset = await DashHLSServer.shared.makeAsset(headers: dash.headers)
 
+            // AC-4 renditions are filtered out during selection (AVFoundation
+            // has no AC-4 decoder), but guard here too so a manifest that
+            // offers nothing but AC-4 fails with a clear error rather than
+            // handing the renderer an undecodable stream.
+            if dash.rendition.isDolbyAC4 {
+                throw AppleDolbyRenderer.Failure.format
+            }
+
             // Codec string for the renderer: "eac3-joc" only when JOC was
             // actually declared in the MPD — plain ec-3 stays "eac3".
             let codecString: String
@@ -155,6 +163,8 @@ extension PlaybackController {
                 codecLabel = "EAC3"
             } else if dash.rendition.isDolbyDigital {
                 codecLabel = "AC3"
+            } else if dash.rendition.isDolbyAC4 {
+                codecLabel = "AC-4"
             } else if dash.rendition.isLossless {
                 codecLabel = (dash.rendition.codecs ?? "FLAC").uppercased()
             } else {
@@ -233,7 +243,10 @@ extension PlaybackController {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let session = ProxyTransport.shared.session(for: request.url!) else {
+            throw URLError(.badServerResponse)
+        }
+        let (data, response) = try await session.data(for: request)
         let mimeType = (response as? HTTPURLResponse)?.mimeType
         return (data, mimeType)
     }
@@ -244,7 +257,10 @@ extension PlaybackController {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let (_, response) = try await URLSession.shared.data(for: request)
+        guard let session = ProxyTransport.shared.session(for: url) else {
+            throw URLError(.badServerResponse)
+        }
+        let (_, response) = try await session.data(for: request)
         return (response as? HTTPURLResponse)?.mimeType
     }
 
@@ -255,7 +271,10 @@ extension PlaybackController {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let session = ProxyTransport.shared.session(for: url) else {
+            throw URLError(.badServerResponse)
+        }
+        let (data, response) = try await session.data(for: request)
         let mimeType = (response as? HTTPURLResponse)?.mimeType
         return (data, mimeType)
     }

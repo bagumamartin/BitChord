@@ -708,12 +708,10 @@ struct PartyServerEditor: View {
         testedAddress = target
         result = nil
         reached = false
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForResource = 6
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel(); testing = false }
+        guard let session = ProxyTransport.shared.session(for: base) else {
+            testing = false; return
+        }
+        defer { testing = false }
         let start = ProcessInfo.processInfo.systemUptime
         do {
             let (bytes, response) = try await session.bytes(from: base.appendingPathComponent("healthz"))

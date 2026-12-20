@@ -122,10 +122,7 @@ extension NowPlayingView {
                     // queue pane showed output controls instead of these.
                     actionRowPill
                     Spacer(minLength: 0)
-                    actionGlyph(.bchQueue, selected: pane == .queue, label: "Up Next") {
-                        Haptics.play(.expand)
-                        pane = pane == .queue ? .main : .queue
-                    }
+                    queueActionGlyph
                 }
                 .padding(.horizontal, edgeInset)
             }
@@ -199,6 +196,67 @@ extension NowPlayingView {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// The Up Next glyph, carrying the queue-state badges upstream draws on
+    /// it: a repeat mark in the upper corner while shuffle or repeat is on,
+    /// and an infinity mark in the lower corner while AutoPlay is on. Both
+    /// stay hidden while the queue pane itself is open — the modes pill right
+    /// beside the glyph already shows the same state, and a badge on the button
+    /// that opens the pane would only repeat what the pane is about to show.
+    var queueActionGlyph: some View {
+        let queueOpen = pane == .queue
+        let repeatActive = controller.shuffleEnabled || controller.repeatMode != .off
+        let autoplayActive = controller.autoplayEnabled
+        return actionGlyph(.bchQueue, selected: queueOpen, label: "Up Next") {
+            Haptics.play(.expand)
+            pane = queueOpen ? .main : .queue
+        }
+        .overlay(alignment: .topTrailing) {
+            if repeatActive && !queueOpen {
+                queueStateBadge(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
+                    .offset(x: 2, y: -2)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if autoplayActive && !queueOpen {
+                queueStateBadge(systemName: "infinity")
+                    .offset(x: 2, y: 2)
+            }
+        }
+        .accessibilityValue(queueStateAccessibilityValue(
+            repeatActive: repeatActive && !queueOpen,
+            autoplayActive: autoplayActive && !queueOpen
+        ))
+    }
+
+    /// One small disc badge on the queue glyph's corner: a filled circle in
+    /// the accent colour with a mini glyph, scaled in with a spring so the
+    /// badge pops rather than snaps. Reduce Motion skips the animation.
+    @ViewBuilder
+    private func queueStateBadge(systemName: String) -> some View {
+        let badge = Image(systemName: systemName)
+            .scaledFont(size: 8, weight: .bold)
+            .foregroundStyle(.white)
+            .frame(width: 14, height: 14)
+            .background(Circle().fill(Theme.accent))
+            .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+        if motionReduced {
+            badge
+        } else {
+            badge
+                .transition(.scale(scale: 0.5).combined(with: .opacity))
+                .animation(.spring(response: 0.3, dampingFraction: 0.7), value: systemName)
+        }
+    }
+
+    private func queueStateAccessibilityValue(repeatActive: Bool, autoplayActive: Bool) -> String {
+        var parts: [String] = []
+        if repeatActive {
+            parts.append(controller.shuffleEnabled ? "Shuffle on" : repeatLabel)
+        }
+        if autoplayActive { parts.append("AutoPlay on") }
+        return parts.isEmpty ? "No queue modes active" : parts.joined(separator: ", ")
     }
 
     private var outputPartyPill: some View {

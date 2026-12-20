@@ -1,3 +1,6 @@
+#if os(macOS)
+import IOKit.pwr_mgt
+#endif
 import SwiftUI
 import BitChordShared
 import UniformTypeIdentifiers
@@ -9,6 +12,7 @@ import UIKit
 import AVFAudio
 #else
 import AppKit
+import IOKit
 #endif
 
 /// Full Now Playing (UI spec §3.3). On macOS this *is* the window: traffic
@@ -56,8 +60,18 @@ struct NowPlayingView: View {
     @AppStorage("show_music_videos") var showMusicVideos = false
     /// The one sung line under the title. Off leaves the player to the
     /// artwork, credits and controls; the lyrics pane is untouched.
-    @AppStorage("player_lyric_line") var showsLyricLine = true
+    @AppStorage("player_lyric_line") private var playerLyricLineEnabled = true
+    /// Upstream `AppSettings.hideLyricsPreview`: hides the lyric preview
+    /// strip on the main player entirely. The settings switch counts synced
+    /// lyrics being off as hidden too, so the slot collapses in either case.
+    @AppStorage("hide_lyrics_preview") private var hideLyricsPreview = false
     @AppStorage("hide_status_bar_in_player") private var hideStatusBarInPlayer = false
+    /// Upstream `AppSettings.keepScreenOn`: holds off the display's idle
+    /// timeout while the Now Playing surface is open.
+    @AppStorage("keep_screen_on") private var keepScreenOn = false
+    /// Upstream `AppSettings.showTotalDuration`: the trailing timestamp shows
+    /// the track's total duration rather than the remaining time.
+    @AppStorage("show_total_duration") var showTotalDuration = false
     /// Blur radius for the fullscreen Canvas backdrop behind the lyrics pane.
     @AppStorage("canvas_backdrop_blur") var canvasBackdropBlur: Double = 30
     /// Whether the animated Canvas backdrop is shown behind the lyrics pane.
@@ -68,6 +82,7 @@ struct NowPlayingView: View {
     enum LyricsToolDestination { case source, timing }
     @State var showLyricsTools = false
     @State var lyricsToolDestination: LyricsToolDestination?
+    @State var showSing = false
     @State var showSpeedPitch = false
     @State var showMorePopover = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
@@ -79,6 +94,27 @@ struct NowPlayingView: View {
     /// The offset, held here so a change re-renders the lyrics without the sheet
     /// being open. The notification is the signal; this is the value it carries.
     @State var lyricsOffsetMs: Int32 = LyricsOffsetBridge.offsetMs()
+    /// System Reduce Motion, honoured alongside the in-app Reduce Animation
+    /// preference for every transition in the player.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Whether the sung-line strip under the credits is shown. Upstream folds
+    /// `hideLyricsPreview` and `syncedLyrics` into one hidden state; the
+    /// existing `player_lyric_line` switch stays as the listener-facing toggle
+    /// and this property is the single read every layout uses.
+    var showsLyricLine: Bool {
+        playerLyricLineEnabled && !hideLyricsPreview
+    }
+
+    /// The in-app Reduce Animation preference, read through the shared
+    /// settings so the player and Settings never disagree.
+    var reduceAnimationOn: Bool {
+        PlatformSettings.shared.getBoolean(key: "reduce_animation", default: false)
+    }
+
+    /// Whether motion should be suppressed: either the system's Reduce Motion
+    /// or the app's own Reduce Animation switch.
+    var motionReduced: Bool { reduceMotion || reduceAnimationOn }
 
     var body: some View {
         // The platform split has to close *inside* a `Group`: a `#if` in a view
@@ -94,6 +130,7 @@ struct NowPlayingView: View {
         #if os(iOS)
         .statusBarHidden(hideStatusBarInPlayer)
         #endif
+        .modifier(KeepAwakeModifier(enabled: keepScreenOn))
         .sheet(isPresented: $showPipeline) {
             NavigationStack {
                 AudioPipelineSheet()
@@ -168,13 +205,15 @@ struct NowPlayingView: View {
         }
         .onChange(of: appModel.queueRevealRequested) { _, requested in
             if requested {
-                withAnimation(.easeInOut(duration: 0.2)) { pane = .queue }
+                if motionReduced { pane = .queue }
+                else { withAnimation(.easeInOut(duration: 0.2)) { pane = .queue } }
                 appModel.queueRevealRequested = false
             }
         }
         .onChange(of: appModel.lyricsRevealRequested) { _, requested in
             if requested {
-                withAnimation(.easeInOut(duration: 0.2)) { pane = .lyrics }
+                if motionReduced { pane = .lyrics }
+                else { withAnimation(.easeInOut(duration: 0.2)) { pane = .lyrics } }
                 appModel.lyricsRevealRequested = false
             }
         }
@@ -194,7 +233,8 @@ struct NowPlayingView: View {
                 }
                 guard !Task.isCancelled, pane == .lyrics, lyricsControlsOpen else { return }
                 if lyricsScrubbing { continue }
-                withAnimation(.easeInOut(duration: 0.22)) { lyricsControlsOpen = false }
+                if motionReduced { lyricsControlsOpen = false }
+                else { withAnimation(.easeInOut(duration: 0.22)) { lyricsControlsOpen = false } }
                 return
             }
         }
@@ -281,7 +321,13 @@ struct NowPlayingView: View {
         var parts: [String] = []
         if let source = controller.playbackSourceName { parts.append(source) }
         if let nerd = controller.nerd {
-            parts.append(QualityUpgrade.Format.isLosslessCodec(nerd.codec) ? "Lossless" : nerd.codec)
+            // The quality badge names the source format: a DSD track shows its
+            // rate and container rather than a generic codec string.
+            if let dsd = DsdTrackFormat.label(codec: nerd.codec, sourcePath: controller.current?.source) {
+                parts.append(dsd)
+            } else {
+                parts.append(QualityUpgrade.Format.isLosslessCodec(nerd.codec) ? "Lossless" : nerd.codec)
+            }
         }
         if controller.racingLossless { parts.append("Checking for better audio…") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -341,3 +387,65 @@ extension View {
         shadow(color: .black.opacity(0.55), radius: 5, y: 1)
     }
 }
+
+/// Holds off the display's idle timeout while the Now Playing surface is
+/// open and the listener has asked for it. Upstream's `KeepScreenOn`:
+/// keyed to the player's visibility rather than written from a side effect
+/// on every recomposition, so closing the player hands the screen back and
+/// the system starts its own timeout from that moment.
+struct KeepAwakeModifier: ViewModifier {
+    let enabled: Bool
+
+    #if os(iOS)
+    func body(content: Content) -> some View {
+        content
+            .onAppear { UIApplication.shared.isIdleTimerDisabled = enabled }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+            .onChange(of: enabled) { _, value in
+                UIApplication.shared.isIdleTimerDisabled = value
+            }
+    }
+    #else
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if enabled { KeepAwakeAssertion.shared.acquire() }
+            }
+            .onDisappear { KeepAwakeAssertion.shared.release() }
+            .onChange(of: enabled) { _, value in
+                if value { KeepAwakeAssertion.shared.acquire() }
+                else { KeepAwakeAssertion.shared.release() }
+            }
+    }
+    #endif
+}
+
+#if os(macOS)
+/// A single IOPM assertion held while the player asks the display to stay
+/// awake. The assertion is reference-counted so overlapping acquires from
+/// re-appearing views do not release each other's hold.
+final class KeepAwakeAssertion {
+    static let shared = KeepAwakeAssertion()
+    private var assertionID: IOPMAssertionID = 0
+    private var count = 0
+
+    func acquire() {
+        count += 1
+        guard count == 1 else { return }
+        IOPMAssertionCreateWithName(
+            kIOPMAssertionTypeNoDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "BitChord Now Playing" as CFString,
+            &assertionID
+        )
+    }
+
+    func release() {
+        guard count > 0 else { return }
+        count -= 1
+        guard count == 0 else { return }
+        IOPMAssertionRelease(assertionID)
+        assertionID = 0
+    }
+}
+#endif

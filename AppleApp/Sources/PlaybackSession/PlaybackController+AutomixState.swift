@@ -95,6 +95,12 @@ extension PlaybackController {
     }
 
     nonisolated static func tierName(_ plan: TransitionPlanRec) -> String {
+        // LoopMix plans carry the DjBlend style, so the loop fields — not the
+        // style enum — are what identify the technique (mirrors the native
+        // planner's `is_loopmix`).
+        if plan.loopmixTotalBars > 0 && plan.loopmixOutLoopEnd > plan.loopmixOutLoopStart {
+            return "loop mix"
+        }
         switch plan.style {
         case .djBlend: return "beatmatched blend"
         case .djFilter: return "filter ride"

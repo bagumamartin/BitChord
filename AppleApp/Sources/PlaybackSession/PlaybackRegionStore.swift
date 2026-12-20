@@ -34,7 +34,8 @@ actor SponsorBlockStore {
                 var components = URLComponents(string: "https://sponsor.ajay.app/api/skipSegments")!
                 components.queryItems = [URLQueryItem(name: "videoID", value: videoId), URLQueryItem(name: "categories", value: "[\"music_offtopic\"]")]
                 var request = URLRequest(url: components.url!); request.timeoutInterval = 6
-                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let session = ProxyTransport.shared.session(for: components.url!) else { return [] }
+                let (data, response) = try await session.data(for: request)
                 guard let response = response as? HTTPURLResponse else { return [] }
                 if response.statusCode == 404 { self.remember(videoId, segments: []); return [] }
                 guard response.statusCode == 200 else { return [] }

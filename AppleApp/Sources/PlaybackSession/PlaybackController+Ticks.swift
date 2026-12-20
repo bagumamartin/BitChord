@@ -48,6 +48,24 @@ extension PlaybackController {
             )
             scrobbleSent = true
         }
+        // Resonance keeps its own threshold: the percent the listener chose in
+        // its settings, independent of the Last.fm/ListenBrainz delay above.
+        // Once that much of the track has sounded the play counts, even when
+        // the track is skipped before its end; the natural-end backstop covers
+        // a track that never reaches the percent while playing.
+        if !resonanceScrobbleSent {
+            let percent = PlatformSettings.shared.getInt(key: "resonance_threshold_percent", default: 45)
+            let thresholdMs = ResonanceManager.shared.thresholdMs(
+                durationMs: Int64(duration * 1000), percent: percent
+            )
+            if thresholdMs >= 0, Int64(position * 1000) >= thresholdMs {
+                ScrobbleBridge.shared.scrobbleResonance(
+                    artist: scrobbleArtist(for: current), title: current.title, album: current.albumName,
+                    durationSec: Swift.Int32(duration)
+                )
+                resonanceScrobbleSent = true
+            }
+        }
     }
 
     func tickListening() {

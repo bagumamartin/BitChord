@@ -246,7 +246,7 @@ struct SavedPlaylistsView: View {
         }
         #endif
         .sheet(isPresented: $showSpotifyImport) {
-            SpotifyImportSheet()
+            SpotifyLibraryView()
         }
         .fileImporter(
             isPresented: $showImportPicker,
@@ -428,7 +428,7 @@ struct SavedPlaylistsView: View {
         Button("Import from Spotify", systemImage: "square.and.arrow.down") {
             showSpotifyImport = true
         }
-        .help("Import a Spotify playlist by link")
+        .help("Browse Spotify or import a playlist by link")
     }
 
     private var importFileButton: some View {

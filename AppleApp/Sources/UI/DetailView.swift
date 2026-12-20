@@ -103,6 +103,8 @@ struct DetailView: View {
             }
         }
         .refreshable { await load(force: true) }
+        // Song menus are ephemeral, so the song-info sheet their rows raise is
+        // hosted here rather than off a menu item.
         .navigationTitle(scrolledPastHeader ? (page?.title.isEmpty == false ? page!.title : initialTitle) : "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -249,20 +251,15 @@ struct DetailView: View {
                             }
                         }
 
-                        if !suggested.isEmpty {
+                        let visibleSuggested = visibleSuggestions(page)
+                        if !visibleSuggested.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Suggested")
                                     .font(.headline)
                                     .padding(.horizontal, 28)
                                     .padding(.top, 20)
-                                ForEach(suggested, id: \.videoId) { song in
-                                    SongRow(
-                                        entry: toEntry(song, fallbackArt: fallbackArt(page)),
-                                        play: { controller.playRadio(toEntry(song, fallbackArt: fallbackArt(page))) },
-                                        playNext: { controller.playNext(toEntry(song, fallbackArt: fallbackArt(page))) },
-                                        addToQueue: { controller.addToQueue(toEntry(song, fallbackArt: fallbackArt(page))) }
-                                    )
-                                    .padding(.horizontal, 16)
+                                ForEach(visibleSuggested, id: \.videoId) { song in
+                                    suggestedRow(song, page: page)
                                 }
                             }
                         }
@@ -1280,6 +1277,98 @@ struct DetailView: View {
         page.thumbnailUrl
     }
 
+    /// The suggested tracks worth showing: nothing already on the playlist,
+    /// and narrowed by the in-page search exactly as the track list is —
+    /// upstream filters `suggestedSongs` with the same query.
+    private func visibleSuggestions(_ page: DetailPageModel) -> [DetailPageModel.SongPayload] {
+        let inPlaylist = Set(page.songs.map { $0.videoId })
+        return suggested.filter { song in
+            !inPlaylist.contains(song.videoId)
+                && (filter.isEmpty
+                    || song.title.localizedCaseInsensitiveContains(filter)
+                    || song.artist.localizedCaseInsensitiveContains(filter))
+        }
+    }
+
+    /// One row under "Suggested" — a track YouTube offers to round the playlist
+    /// out but that was never added. On a playlist of the listener's own the
+    /// trailing plus is the point of the row: it files the track onto the
+    /// playlist (upstream's `SuggestedSongRow` / `addSuggestedSong`).
+    @ViewBuilder
+    private func suggestedRow(_ song: DetailPageModel.SongPayload, page: DetailPageModel) -> some View {
+        let entry = toEntry(song, fallbackArt: fallbackArt(page))
+        let canAdd = kind(of: page) == .playlist && page.playlistOwned == true && auth.signedIn
+        HStack(spacing: 8) {
+            SongRow(
+                entry: entry,
+                play: { controller.playRadio(entry) },
+                playNext: { controller.playNext(entry) },
+                addToQueue: { controller.addToQueue(entry) }
+            )
+            if canAdd {
+                Button {
+                    Task { await addSuggested(song, to: page) }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
+                        .frame(width: 36, height: 36)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add \(song.title) to \(page.title)")
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    /// Adds one of the suggested tracks to this playlist: out of the Suggested
+    /// section and into the track list above it. Both halves, because either
+    /// alone is a worse answer than doing nothing — only removing it reads as
+    /// the track having been discarded, and only adding it leaves YouTube
+    /// suggesting a track that is now in the playlist.
+    private func addSuggested(_ song: DetailPageModel.SongPayload, to page: DetailPageModel) async {
+        let playlistId = browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId
+        let failure = await LibraryActions.addToPlaylist(playlistId: playlistId, videoId: song.videoId)
+        guard !Task.isCancelled else { return }
+        if let failure {
+            toast.show("Couldn't add it — \(failure)", kind: .failure)
+            return
+        }
+        suggested.removeAll { $0.videoId == song.videoId }
+        var next = page
+        if !next.songs.contains(where: { $0.videoId == song.videoId }) {
+            next.songs.append(song)
+        }
+        self.page = next
+        NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
+        toast.show("Added to \(page.title)")
+    }
+
+    /// Fills the Suggested section from YouTube Music's radio for this
+    /// playlist's own tracks when the page brought no suggestions of its own —
+    /// upstream's `suggestFor`. YouTube's own suggestions arrive after the last
+    /// page of a long playlist, so a playlist still filling in is given the
+    /// chance to bring them first; the radio fill waits for the last page.
+    private func fillRadioSuggestionsIfNeeded() {
+        guard let page,
+              kind(of: page) == .playlist,
+              page.playlistOwned == true,
+              auth.signedIn,
+              suggested.isEmpty,
+              !page.songs.isEmpty,
+              !hasMoreSongs else { return }
+        let songs = page.songs
+        let generation = PageSession.generation()
+        let request = pageRequestID
+        Task { @MainActor in
+            let picks = await PlaylistSuggestions.pick(playlist: songs)
+            guard generation == PageSession.generation(), pageRequestID == request,
+                  !Task.isCancelled, suggested.isEmpty else { return }
+            suggested = picks
+        }
+    }
+
     private enum Kind { case album, artist, playlist, other }
 
     /// One shelf's "Show all" destination: a snapshot of the same cards the
@@ -1387,6 +1476,7 @@ struct DetailView: View {
         loading = false
         mirrorPlaybackContext()
         if error == nil { await DownloadStore.shared.syncIfOwned(browseId: browseId) }
+        fillRadioSuggestionsIfNeeded()
     }
 
     private func loadMore() async {
@@ -1410,6 +1500,9 @@ struct DetailView: View {
         continuation = extra.continuation == token || additions.isEmpty ? nil : extra.continuation
         page.continuation = continuation
         self.page = page
+        // The last page may have brought YouTube's own suggestions with it;
+        // only a page still without any gets the radio fill.
+        fillRadioSuggestionsIfNeeded()
     }
 
     private func requestMoreIfNeeded() {

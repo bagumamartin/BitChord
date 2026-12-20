@@ -1,48 +1,52 @@
 import Foundation
+import BitChordShared
 
 /// Native artwork requests use the same credential boundary as the shared HTTP
 /// seam. Account cookies never enter this session's cookie storage.
-final class GuardedHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+///
+/// Every request is routed through `ProxyTransport`, which asks the shared
+/// `ProxyRouter` where the URL goes and vends a session carrying the route's
+/// proxy — so a configured proxy is honoured on the artwork path too, and a
+/// broken route fails the call here rather than connecting direct.
+final class GuardedHTTP: NSObject, @unchecked Sendable {
     static let shared = GuardedHTTP()
-    private var session: URLSession!
-    override init() {
-        super.init()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCache = nil
-        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    }
 
     func data(for request: URLRequest) async throws -> Data {
         guard let endpoint = request.url, ["http", "https"].contains(endpoint.scheme ?? ""),
               endpoint.user == nil, endpoint.password == nil else { throw URLError(.unsupportedURL) }
-        let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw URLError(.badServerResponse)
+        var current = request
+        for hop in 0...5 {
+            guard let from = current.url, let session = ProxyTransport.shared.session(for: from)
+            else { throw URLError(.badServerResponse) }
+            let (data, response) = try await session.data(for: current)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if (200..<300).contains(http.statusCode) { return data }
+            guard [301, 302, 303, 307, 308].contains(http.statusCode),
+                  ["GET", "HEAD"].contains(current.httpMethod ?? "GET"),
+                  let location = http.value(forHTTPHeaderField: "Location"),
+                  let to = URL(string: location, relativeTo: from)?.absoluteURL
+            else { throw URLError(.badServerResponse) }
+            guard hop < 5 else { throw URLError(.httpTooManyRedirects) }
+            let sensitive = (current.allHTTPHeaderFields ?? [:]).keys.contains {
+                ["authorization", "cookie", "proxy-authorization", "x-api-key"].contains($0.lowercased())
+                    || $0.lowercased().hasPrefix("x-goog-")
+            }
+            guard CredentialPolicy.shared.mayRedirect(from: from.absoluteString, to: to.absoluteString,
+                                                       carriesCredentials: sensitive)
+            else { throw URLError(.redirectToNonExistentLocation) }
+            if !Self.sameOrigin(from, to) {
+                for key in ["Origin", "X-Origin", "Referer", "Host"] {
+                    current.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+            current.url = to
         }
-        return data
+        throw URLError(.httpTooManyRedirects)
     }
 
     static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
         let port: (URL) -> Int? = { $0.port ?? ($0.scheme == "https" ? 443 : $0.scheme == "http" ? 80 : nil) }
         return first.scheme?.lowercased() == second.scheme?.lowercased() &&
             first.host?.lowercased() == second.host?.lowercased() && port(first) == port(second)
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let original = task.originalRequest, let from = original.url, let to = request.url,
-              ["http", "https"].contains(to.scheme ?? ""), to.user == nil, to.password == nil,
-              !(from.scheme == "https" && to.scheme != "https") else { completionHandler(nil); return }
-        let carriesCredentials = (original.allHTTPHeaderFields ?? [:]).keys.contains {
-            $0.caseInsensitiveCompare("Authorization") == .orderedSame || $0.caseInsensitiveCompare("Cookie") == .orderedSame || $0.lowercased().hasPrefix("x-goog-")
-        }
-        guard !carriesCredentials || Self.sameOrigin(from, to) else { completionHandler(nil); return }
-        var next = request
-        if carriesCredentials {
-            for (key, value) in original.allHTTPHeaderFields ?? [:] { next.setValue(value, forHTTPHeaderField: key) }
-        }
-        completionHandler(next)
     }
 }

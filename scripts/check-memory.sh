@@ -14,6 +14,10 @@ assert 'private final class Engine {' in source
 (work / 'ModuleJsEngine.swift').write_text(source.replace('private final class Engine {', 'final class Engine {', 1))
 cache = (repo / 'AppleApp/Sources/PlaybackSession/StreamFileCache.swift').read_text()
 (work / 'DiskCache.swift').write_text('import Foundation\nimport CryptoKit\n' + cache[cache.index('enum DiskCache {'):])
+playback = repo / 'AppleApp/Sources/PlaybackSession'
+model = (playback / 'AutomixModelStore.swift').read_text()
+policy = (playback / 'AutomixModelLoader.swift').read_text()
+(work / 'ModelPolicy.swift').write_text(policy[:policy.index('/// Serialize native')] + model[model.index('struct AutomixAccelerator:'):model.index('private let automixModelLog')])
 PY
 native="$repo/AppleApp/Frameworks/NativeCoreFFI.xcframework/macos-arm64"
 shared="$repo/AppleApp/Frameworks/BitChordShared.xcframework/macos-arm64"
@@ -26,9 +30,9 @@ xcrun swiftc -O -disable-sandbox -parse-as-library -module-cache-path "$work/mod
  "$repo/AppleApp/Sources/PlaybackSession/OfflineArtworkStore.swift" \
  "$repo/AppleApp/Sources/PlaybackSession/ArtworkRequests.swift" \
  "$repo/AppleApp/Sources/PlaybackSession/QueueEntry.swift" \
- "$repo/AppleApp/Sources/App/GuardedHTTP.swift" "$work/DiskCache.swift" \
- "$repo/AppleApp/Sources/PlaybackSession/LocalLibrary.swift" \
+ "$repo/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" "$repo/AppleApp/Sources/App/GuardedHTTP.swift" "$work/DiskCache.swift" \
+ "$repo/AppleApp/Sources/PlaybackSession/SecurityScopedResourceLease.swift" "$repo/AppleApp/Sources/PlaybackSession/LocalLibrary.swift" \
  "$repo/AppleApp/Sources/PlaybackSession/LocalTrackOrder.swift" \
- "$repo/AppleApp/Sources/PlaybackSession/AutomixModelLoader.swift" \
+ "$work/ModelPolicy.swift" \
  "$repo/scripts/memory-verify/main.swift"
 MEMORY_FIXTURE="$repo/native-core/tests/fixtures/seek-tone.m4a" "$work/verify"

@@ -358,18 +358,43 @@ final class ModuleJsEngine: NSObject, ModuleEngineImpl {
         var errorDescription: String? { message }
     }
 
+    /// Download a module script through the proxy-aware transport.
+    ///
+    /// Goes through `ProxyTransport` rather than the Kotlin `SourceBridge` so
+    /// the download actually routes through the source's configured proxy —
+    /// the Kotlin path is one Ktor client over one NSURLSession and cannot
+    /// take per-host proxy routes. The sandbox policy and the proxy table are
+    /// both consulted here, before any connection is planned.
     private static func downloadScript(_ url: String) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            SourceBridge.shared.downloadScript(url: url, callback: ScriptResult { body, message in
-                if let body {
-                    continuation.resume(returning: body)
-                } else {
-                    continuation.resume(
-                        throwing: ModuleError(message: message ?? "script download failed")
-                    )
-                }
-            })
+        guard SourceResolverBridge.shared.moduleDownloadAllowed(url: url) else {
+            throw ModuleError(
+                message: "Module scripts must be HTTPS unless self-hosted on the local network"
+            )
         }
+        guard let endpoint = URL(string: url) else {
+            throw ModuleError(message: "Invalid module script URL")
+        }
+        guard let session = ProxyTransport.shared.session(for: endpoint) else {
+            throw ModuleError(message: ProxyTransport.shared.routeError(for: endpoint))
+        }
+        let maxBytes = Int(ModuleSandboxPolicy.shared.MAX_MODULE_BYTES)
+        var request = URLRequest(url: endpoint)
+        request.timeoutInterval = requestTimeout
+        request.setValue("BitChord", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw ModuleError(
+                message: "Script download returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+            )
+        }
+        guard data.count <= maxBytes else {
+            throw ModuleError(message: "Module script exceeds the size limit")
+        }
+        guard let body = String(data: data, encoding: .utf8) else {
+            throw ModuleError(message: "Module script is not valid UTF-8")
+        }
+        return body
     }
 
     /// Evaluate a module's script into a fresh context, bindings and all.
@@ -438,7 +463,8 @@ final class ModuleJsEngine: NSObject, ModuleEngineImpl {
             rawUrl, method, headersJson, body in
             let (status, text) = perform(
                 url: resolve(rawUrl, against: fetchBase),
-                method: method, headersJson: headersJson, body: body
+                method: method, headersJson: headersJson, body: body,
+                fetchBase: fetchBase
             )
             return "{\"status\":\(status),\"ok\":\(status >= 200 && status < 299),"
                 + "\"body\":\(quote(text))}"
@@ -521,12 +547,81 @@ final class ModuleJsEngine: NSObject, ModuleEngineImpl {
         """)
     }
 
+    /// One module HTTP call, with the sandbox policy and proxy table
+    /// enforced at every hop.
+    ///
+    /// Redirects are walked by hand rather than followed by URLSession —
+    /// `ProxyTransport` vends sessions whose delegate refuses them — so each
+    /// hop names a host that has to pass `moduleFetchAllowed` and the proxy
+    /// route table again. A redirect followed silently inside the session
+    /// would skip both gates.
+    ///
+    /// The response is capped at `ModuleSandboxPolicy.MAX_RESPONSE_BYTES`:
+    /// a module is remote code and its fetch bridge must not become a
+    /// memory-exhaustion pivot.
     private static func perform(
-        url: String, method: String, headersJson: String, body: String?
+        url: String, method: String, headersJson: String, body: String?,
+        fetchBase: String
     ) -> (Int, String) {
-        guard let endpoint = URL(string: url) else { return (0, "") }
+        let maxRedirects = Int(ModuleSandboxPolicy.shared.MAX_REDIRECTS)
+        let maxBytes = Int(ModuleSandboxPolicy.shared.MAX_RESPONSE_BYTES)
+        var currentUrl = url
+        var redirectCount = 0
+
+        while true {
+            // Sandbox gate: a module is remote code and its fetch must not
+            // become an SSRF pivot into the LAN or a cleartext channel to a
+            // public host.
+            guard SourceResolverBridge.shared.moduleFetchAllowed(
+                targetUrl: currentUrl, fetchBase: fetchBase
+            ) else {
+                return (0, "Fetch refused by module sandbox policy")
+            }
+            guard let endpoint = URL(string: currentUrl) else { return (0, "") }
+            // Proxy gate: a configured route that is broken or unsupported
+            // fails the call here rather than connecting direct.
+            guard let session = ProxyTransport.shared.session(for: endpoint) else {
+                return (0, ProxyTransport.shared.routeError(for: endpoint))
+            }
+
+            let (status, data, location) = performOneRequest(
+                session: session, url: endpoint, method: method,
+                headersJson: headersJson, body: body
+            )
+
+            if status >= 300 && status < 400, let location {
+                redirectCount += 1
+                guard redirectCount <= maxRedirects else {
+                    return (0, "Module fetch redirected too many times")
+                }
+                guard let next = redirectTarget(from: currentUrl, location: location),
+                      CredentialPolicy.shared.mayRedirect(
+                          from: currentUrl, to: next, carriesCredentials: false
+                      )
+                else {
+                    return (status, "")
+                }
+                currentUrl = next
+                continue
+            }
+
+            guard data.count <= maxBytes else {
+                return (status, "")
+            }
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return (status, text)
+        }
+    }
+
+    /// One HTTP round-trip on a session that refuses redirects. Answers the
+    /// status, the body bytes, and the `Location` header when the status is
+    /// a redirect.
+    private static func performOneRequest(
+        session: URLSession, url: URL, method: String,
+        headersJson: String, body: String?
+    ) -> (Int, Data, String?) {
         let verb = method.uppercased()
-        var request = URLRequest(url: endpoint)
+        var request = URLRequest(url: url)
         request.httpMethod = verb.isEmpty ? "GET" : verb
         request.timeoutInterval = requestTimeout
 
@@ -559,31 +654,33 @@ final class ModuleJsEngine: NSObject, ModuleEngineImpl {
 
         // Synchronous by necessity: see [bindHost].
         var status = 0
-        var text = ""
+        var data = Data()
+        var location: String?
         let done = DispatchSemaphore(value: 0)
-        session.dataTask(with: request) { data, response, _ in
-            status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        session.dataTask(with: request) { responseData, response, _ in
+            if let http = response as? HTTPURLResponse {
+                status = http.statusCode
+                location = http.value(forHTTPHeaderField: "Location")
+            }
+            data = responseData ?? Data()
             done.signal()
         }.resume()
         // Bound the wait rather than the fetch: on timeout the request is still
         // in flight, and blocking its caller forever helps nobody.
         _ = done.wait(timeout: .now() + requestTimeout + 5)
-        return (status, text)
+        return (status, data, location)
     }
 
-    /// Module backends are third parties. They get their own cookie jar and are
-    /// not handed the listener's account cookies.
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = true
-        configuration.httpCookieAcceptPolicy = .onlyFromMainDocumentDomain
-        configuration.httpCookieStorage = HTTPCookieStorage()
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = requestTimeout
-        configuration.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: configuration)
-    }()
+    /// Where a redirect points, resolved against the URL that produced it, or
+    /// nil when the target is not a usable http(s) URL.
+    private static func redirectTarget(from currentUrl: String, location: String) -> String? {
+        guard let base = URL(string: currentUrl),
+              let next = URL(string: location, relativeTo: base)?.absoluteURL
+        else { return nil }
+        let scheme = next.scheme?.lowercased() ?? ""
+        guard scheme == "http" || scheme == "https" else { return nil }
+        return next.absoluteString
+    }
 
     // MARK: - Pre-processing
 
@@ -747,11 +844,4 @@ enum ModuleEngineWiring {
     static func install() {
         ModuleEngine.shared.setImpl(value: ModuleJsEngine.shared)
     }
-}
-
-/// The shared bridge's callback, which is a protocol rather than a closure.
-private final class ScriptResult: SourceBridgeStreamCallback {
-    private let handler: (String?, String?) -> Void
-    init(_ handler: @escaping (String?, String?) -> Void) { self.handler = handler }
-    func onResult(json: String?, message: String?) { handler(json, message) }
 }

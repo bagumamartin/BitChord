@@ -74,7 +74,6 @@ struct SettingsView: View {
     @State var smartAlign = PlatformSettings.shared.getBoolean(key: "smart_version_alignment", default: true)
     @State var legacyMesh = PlatformSettings.shared.getBoolean(key: "legacy_mesh_gradient", default: false)
     @State var preferMusicOnly = PlatformSettings.shared.getBoolean(key: "prefer_music_only", default: false)
-    @State var confirmImport = false
     @State var theme = PlatformSettings.shared.getString(key: "theme_mode", default: "dark")
     @State var lyricsSources = LyricsSourceNames.normalizeList(
         PlatformSettings.shared.getString(key: "lyrics_sources", default: LyricsSourceNames.defaultEnabled)
@@ -94,9 +93,6 @@ struct SettingsView: View {
     @State var language = PlatformSettings.shared.getString(key: "app_language", default: "")
     @State var spotifyCookie = PlatformSettings.shared.getString(key: "spotify_spdc_token", default: "")
     @State var replayGenres = PlatformSettings.shared.getBoolean(key: "replay_genres", default: true)
-    @State var exportPresented = false
-    @State private var importPresented = false
-    @State var backupNote: String?
     @State var cacheLimitMB = SettingsView.cacheLimitMegabytes()
     @State var cacheUnlimited = SettingsView.cacheIsUnlimited()
     @AppStorage(SettingsDeepLink.requestKey) var requestedSettingsPage = ""
@@ -265,32 +261,6 @@ struct SettingsView: View {
             replayGenres: $replayGenres,
             appModel: appModel
         ))
-        // Asked before the picker opens rather than after a file is chosen: the
-        // thing being confirmed is that this device's own data is about to be
-        // replaced, and that is true whichever file gets picked.
-        .alert("Replace this device's data?", isPresented: $confirmImport) {
-            Button("Cancel", role: .cancel) {}
-            Button("Choose File") { importPresented = true }
-        } message: {
-            Text("Importing a backup replaces the settings and listening history on this device. This cannot be undone.")
-        }
-        .fileExporter(
-            isPresented: $exportPresented,
-            document: SettingsBackupFile(text: BitChordBackup.exportText()),
-            contentType: .json,
-            defaultFilename: BitChordBackup.suggestedName()
-        ) { result in
-            if case .success = result { backupNote = "Settings exported" }
-        }
-        .fileImporter(isPresented: $importPresented, allowedContentTypes: [.json]) { result in
-            guard case .success(let url) = result else { return }
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
-                BitChordBackup.importText(text)
-                backupNote = "Imported. Reopen Settings to see them"
-            }
-        }
     }
 
     /// The layout for the current width class: one scrollable form on compact

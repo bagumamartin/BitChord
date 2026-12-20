@@ -124,6 +124,10 @@ struct TopResultSection: View {
                 }
             }
             if let subtitle = hit.subtitle, !subtitle.isEmpty {
+                // Plain text rather than the player's per-artist credit links:
+                // the whole card toggles playback on tap, and a link inside it
+                // would fire both. The card's menu carries the credited-artist
+                // actions instead (OpenArtistAction in SongActionButtons).
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -182,12 +186,11 @@ struct TopResultSection: View {
 
     @ViewBuilder
     private var menu: some View {
-        // The same three actions every other row offers, so the card is not a
-        // place where the queue cannot be reached from.
-        let entry = hit.asEntry()
-        Button(isPlayingThis || isBufferingThis ? "Pause" : "Play") { togglePlayback() }
-        Button("Play Next") { controller.playNext(entry) }
-        Button("Add to Queue") { controller.addToQueue(entry) }
+        // The full song menu, as upstream's card long-press opens — like,
+        // playlist, download, open album/artist, share — rather than the three
+        // queue actions only, so the card is not a place the library cannot be
+        // reached from. The sleep timer is the player's own and stays out.
+        SongActionButtons(entry: hit.asEntry(), showSleepTimer: false)
     }
 
     /// Search hits may identify the playing item by its catalogue id or by the

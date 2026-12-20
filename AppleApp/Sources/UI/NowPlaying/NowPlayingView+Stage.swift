@@ -13,6 +13,33 @@ import AppKit
 
 // The stage: artwork or lyrics, the side panel, and the playback deck.
 extension NowPlayingView {
+    /// The local audio file URL for the current track, when the audio is a
+    /// file on disk this process can read — a local library file or a finished
+    /// download. Streamed, stream-cached, and remote-library (WebDAV/SMB)
+    /// audio is never returned: the lyric video export reads only from a file
+    /// the caller supplies, and a remote row's `source` is an `https` address,
+    /// not a path on this device.
+    var permittedLocalAudioURL: URL? {
+        guard let current = controller.current else { return nil }
+
+        // A local library file: the entry's own source is a filesystem path.
+        if current.isLocal, current.source.hasPrefix("/"),
+           FileManager.default.isReadableFile(atPath: current.source) {
+            return URL(fileURLWithPath: current.source)
+        }
+
+        // A downloaded file: the resolved origin is local (not a stream cache)
+        // and the loaded source is a readable filesystem path.
+        if controller.resolvedOrigin[current.id] == .local,
+           let path = controller.loadedSourcePath,
+           path.hasPrefix("/"),
+           FileManager.default.isReadableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+
+        return nil
+    }
+
     var desktopLyricsPane: some View {
             LyricsPane(
                 lines: controller.displayedLyrics,
@@ -37,7 +64,8 @@ extension NowPlayingView {
                 trackTitle: controller.current?.title ?? "",
                 trackArtist: controller.current?.artist ?? "",
                 artworkData: controller.current?.artworkData,
-                artworkUrl: controller.current?.thumbnailUrl
+                artworkUrl: controller.current?.thumbnailUrl,
+                localAudioURL: permittedLocalAudioURL
             )
     }
 
@@ -305,7 +333,8 @@ extension NowPlayingView {
                 trackTitle: controller.current?.title ?? "",
                 trackArtist: controller.current?.artist ?? "",
                 artworkData: controller.current?.artworkData,
-                artworkUrl: controller.current?.thumbnailUrl
+                artworkUrl: controller.current?.thumbnailUrl,
+                localAudioURL: permittedLocalAudioURL
             )
         case .queue:
             UpNextPane(

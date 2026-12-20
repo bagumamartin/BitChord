@@ -47,6 +47,15 @@ extension PlaybackController {
         pitchSemitones = clamped
     }
 
+    /// Sing vocal reduction level, 0.0 (off) … 1.0 (full). Applied by the
+    /// native engine as a center-extraction DSP stage on the mixed stream.
+    /// Bypassed entirely in bit-perfect mode.
+    func updateSingLevel(_ level: Float) {
+        let clamped = level.isFinite ? min(max(level, 0), 1) : 0
+        try? engine.setSingLevel(level: clamped)
+        singLevel = clamped
+    }
+
     func updateSkipSilence(enabled: Bool) {
         try? engine.setSkipSilence(enabled: enabled)
     }
@@ -272,6 +281,16 @@ extension PlaybackController {
         automixPhraseBars = valid
         PlatformSettings.shared.putInt(key: "automix_phrase_bars", value: Int32(valid))
         engine.setAutomixPhraseBars(bars: UInt32(valid))
+    }
+
+    /// LoopMix (beat-matched instrumental loop transitions) is its own Automix
+    /// technique, so it gets its own switch rather than sharing the effect
+    /// budget. Read by the native planner when the next plan is computed.
+    func setAutomixLoopmixEnabled(_ enabled: Bool) {
+        guard automixLoopMixEnabled != enabled else { return }
+        automixLoopMixEnabled = enabled
+        PlatformSettings.shared.putBoolean(key: "automix_loopmix", value: enabled)
+        engine.setAutomixLoopmixEnabled(enabled: enabled)
     }
 
     func setSmartVersionAlignment(_ enabled: Bool) {

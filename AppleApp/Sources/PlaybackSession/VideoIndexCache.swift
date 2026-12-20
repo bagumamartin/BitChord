@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import BitChordShared
 
 /// A small cache of MP4 segment indexes, not video frames or entire movies.
 /// Shares startup probes between next-track preparation and the resource loader.
@@ -11,7 +12,12 @@ actor VideoIndexCache {
     private var flights: [String: Task<VideoSegmentIndex, Error>] = [:]
     private let fetch: Fetch
 
-    init(fetch: @escaping Fetch = { try await URLSession.shared.data(for: $0) }) { self.fetch = fetch }
+    init(fetch: @escaping Fetch = { request in
+        guard let url = request.url,
+              let session = ProxyTransport.shared.session(for: url)
+        else { throw URLError(.badServerResponse) }
+        return try await session.data(for: request)
+    }) { self.fetch = fetch }
 
     func index(source: URL, headers: [String: String]) async throws -> VideoSegmentIndex {
         let identity = source.absoluteString + headers.sorted { $0.key < $1.key }

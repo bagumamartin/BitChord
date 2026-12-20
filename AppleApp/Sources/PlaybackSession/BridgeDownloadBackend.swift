@@ -2,6 +2,13 @@ import Foundation
 import BitChordShared
 
 struct BridgeDownloadBackend: DownloadBackend {
+    func lookupLyrics(for entry: QueueEntry, videoId: String, completion: @escaping @Sendable (String?, String?) -> Void) {
+        LyricsTagBridge.shared.forTrack(videoId: videoId, title: entry.title, artist: entry.artist,
+            durationMs: Int64(entry.durationSeconds * 1000), album: entry.albumName,
+            callback: EmbedSidecarAdapter { plain, enhanced in
+                completion(plain, enhanced)
+            })
+    }
     func artwork(for entry: QueueEntry) async -> Data? { await OfflineArtwork.data(for: entry) }
     func resolve(_ entry: QueueEntry, quality: String) async throws -> String {
         try await resolve(entry, quality: quality, youtubeFallback: false)
@@ -103,4 +110,10 @@ private final class TransferProgress: StreamDownloadBridgeProgressCallback {
     let handler: DownloadProgressHandler
     init(_ handler: @escaping DownloadProgressHandler) { self.handler = handler }
     func onProgress(received: Int64, total: Int64) { handler(received, total > 0 ? total : nil) }
+}
+
+private final class EmbedSidecarAdapter: LyricsTagBridgeEmbedCallback, @unchecked Sendable {
+    let handler: (String?, String?) -> Void
+    init(_ handler: @escaping (String?, String?) -> Void) { self.handler = handler }
+    func onResult(plain: String?, enhanced: String?) { handler(plain, enhanced) }
 }

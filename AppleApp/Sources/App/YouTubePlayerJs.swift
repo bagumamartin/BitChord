@@ -133,7 +133,10 @@ actor YouTubePlayerJs {
         // the process-wide store and tie every later page to one visitor.
         var request = request
         request.httpShouldHandleCookies = false
-        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let endpoint = request.url,
+              let session = ProxyTransport.shared.session(for: endpoint)
+        else { throw PlayerJsError("Player script request failed") }
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               let url = http.url, url.scheme == "https", url.host == "www.youtube.com",
               url.port == nil || url.port == 443, url.user == nil, url.password == nil,

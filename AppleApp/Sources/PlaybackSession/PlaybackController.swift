@@ -314,6 +314,11 @@ final class PlaybackController {
     var repeatAllStashSeed: String?
     @ObservationIgnored var autoplayRefresh = AutoplayRefreshState()
     @ObservationIgnored var queueEditRevision: UInt64 = 0
+    /// Multi-selection state for the queue UI. Owned here so scrolling never
+    /// disposes the selection.
+    @ObservationIgnored let queueSelection = QueueSelectionState()
+    /// Latest-only undo for queue removals.
+    @ObservationIgnored let queueUndoManager = QueueUndoManager()
     @ObservationIgnored var sequencingTask: Task<Void, Never>?
     @ObservationIgnored var sequencingGeneration: UInt64 = 0
     #if DEBUG
@@ -414,6 +419,10 @@ final class PlaybackController {
     var autoplayEnabled = PlatformSettings.shared.getBoolean(key: "autoplay", default: true)
     var automixEnabled = PlatformSettings.shared.getBoolean(key: "smart_fade_enabled", default: true)
     var automixOnSkipEnabled = PlatformSettings.shared.getBoolean(key: "automix_on_skip", default: false)
+    /// Whether the Automix planner may choose a LoopMix transition (beat-matched
+    /// instrumental loop mix). On by default, matching the engine's own default,
+    /// so existing sessions keep their behaviour until the listener says otherwise.
+    var automixLoopMixEnabled = PlatformSettings.shared.getBoolean(key: "automix_loopmix", default: true)
     var hideVolumeBar = PlatformSettings.shared.getBoolean(key: "hide_volume_bar", default: false)
     /// Hides the "Playing from" / "Played by" caption on the main player.
     /// Read by the player UI; persisted here so the choice survives restarts.
@@ -464,6 +473,11 @@ final class PlaybackController {
     var scrobblePrimaryArtist = PlatformSettings.shared.getString(key: "scrobble_primary_artist", default: "track")
     var scrobbleArmed = false
     var scrobbleSent = false
+    /// Resonance keeps its own threshold (``resonance_threshold_percent``), so
+    /// it is submitted separately from [scrobbleSent] and needs its own guard
+    /// against a double submit between the mid-track fire and the natural-end
+    /// backstop.
+    var resonanceScrobbleSent = false
     /// Loudness figure of the track the engine has loaded. Kept so a
     /// mid-track quality upgrade (same recording, new file) can carry the
     /// correction across instead of dropping to unity mid-song.
@@ -581,6 +595,8 @@ final class PlaybackController {
         playbackRate = configuredSpeed.isFinite ? min(max(configuredSpeed, 0.5), 2.0) : 1.0
         let configuredPitch = PlatformSettings.shared.getFloat(key: "pitch_semitones", default: 0)
         pitchSemitones = configuredPitch.isFinite ? min(max(configuredPitch, -12), 12) : 0
+        let configuredSing = PlatformSettings.shared.getFloat(key: "sing_level", default: 0)
+        singLevel = configuredSing.isFinite ? min(max(configuredSing, 0), 1) : 0
         engine.registerCallback(callback: EngineCallbacks(controller: self))
         startAnalysisGovernor()
         ConnectManager.shared.attach(controller: self)
@@ -732,9 +748,11 @@ final class PlaybackController {
         let skip = PlatformSettings.shared.getBoolean(key: "skip_silence", default: false)
         let speed = PlatformSettings.shared.getFloat(key: "playback_speed", default: 1)
         let pitch = PlatformSettings.shared.getFloat(key: "pitch_semitones", default: 0)
+        let sing = PlatformSettings.shared.getFloat(key: "sing_level", default: 0)
         let startBitPerfect = effectiveBitPerfectOutput
         playbackRate = Double(speed).isFinite ? min(max(Double(speed), 0.5), 2.0) : 1.0
         pitchSemitones = pitch.isFinite ? min(max(pitch, -12), 12) : 0
+        singLevel = sing.isFinite ? min(max(sing, 0), 1) : 0
         let eq = Self.currentEqTuning()
         engineStartupTask = Task.detached(priority: .utility) { [weak self] in
             do {
@@ -756,6 +774,9 @@ final class PlaybackController {
                 let storedPhraseBars = PlatformSettings.shared.getInt(key: "automix_phrase_bars", default: 0)
                 let phraseBars = storedPhraseBars == 8 || storedPhraseBars == 16 ? storedPhraseBars : 0
                 eng.setAutomixPhraseBars(bars: UInt32(phraseBars))
+                eng.setAutomixLoopmixEnabled(
+                    enabled: PlatformSettings.shared.getBoolean(key: "automix_loopmix", default: true)
+                )
                 try eng.start(
                     rate: format?.rate,
                     channels: format?.channels
@@ -775,6 +796,7 @@ final class PlaybackController {
                 try eng.setSkipSilence(enabled: skip)
                 try eng.setPlaybackSpeed(speed: speed)
                 try eng.setPitchSemitones(semitones: pitch)
+                try eng.setSingLevel(level: sing)
                 try eng.setEqTuning(
                     enabled: eq.enabled,
                     gainsDb: eq.gains,
@@ -1051,6 +1073,8 @@ final class PlaybackController {
     var playbackRate = 1.0
     /// Independent pitch shift in semitones, −12…+12. 0 = neutral.
     var pitchSemitones: Float = 0.0
+    /// Sing vocal reduction level, 0.0 (off) … 1.0 (full). 0 = passthrough.
+    var singLevel: Float = 0.0
 
     var resolvedOrigin: [String: ResolvedSource.Origin] = [:]
 

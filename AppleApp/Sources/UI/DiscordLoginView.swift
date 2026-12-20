@@ -41,27 +41,117 @@ struct DiscordLoginView: View {
                 }
             }
         }
+        .task {
+            // A Discord session persisted in the process-wide store by an
+            // older build must not wave this sign-in through as the account
+            // it belongs to: presenting the login means the listener wants to
+            // sign in, possibly as someone else. The web view below uses its
+            // own non-persistent store, so this only ever cleans up leftovers.
+            DiscordWebSession.clear()
+        }
         #if os(macOS)
         .frame(minWidth: 720, minHeight: 640)
         #endif
     }
 }
 
+/// The navigation and capture rules for the Discord login.
+///
+/// Its own type, and free of WebKit, for the same reason `SignInNavigation`
+/// is: a rule buried inside a navigation delegate is invisible until somebody
+/// tries to sign in, and by then it looks like a broken account rather than a
+/// broken rule. See `scripts/check-discord-login.sh`, which compiles this
+/// file's real source and asks the rules directly.
+enum DiscordLoginRules {
+
+    /// Discord login may only navigate on Discord's own hosts. Port of
+    /// upstream `isAllowedDiscordWebUrl`, with the scheme check added: a
+    /// main-frame URL that is not a web page (a `discord://` app link, say)
+    /// would hand the sign-in to another app, which is the failure this rule
+    /// exists to prevent.
+    ///
+    /// Read on a dot-delimited suffix, so `canary.discord.com` matches and
+    /// `discord.com.evil.test` does not — the dot is the entire difference
+    /// between those two, and a `contains` check would accept the second.
+    static func isAllowedWebURL(_ url: URL?) -> Bool {
+        guard let url,
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(), !host.isEmpty
+        else { return false }
+        return host == "discord.com" || host.hasSuffix(".discord.com")
+            || host == "discordapp.com" || host.hasSuffix(".discordapp.com")
+    }
+
+    /// Discord user tokens are three dot-separated segments. This is a shape
+    /// check, not authentication: it keeps arbitrary page text out of the
+    /// credential store. Port of upstream `isDiscordTokenShape`.
+    static func isTokenShape(_ token: String) -> Bool {
+        token.count >= 50
+            && token.allSatisfy { !$0.isWhitespace }
+            && token.reduce(0) { $0 + ($1 == "." ? 1 : 0) } == 2
+    }
+}
+
+/// Forgets the Discord login held by the process-wide web data store. Port of
+/// upstream `clearDiscordWebSession`.
+///
+/// Discord keeps cookies and web storage separately from the app's Keychain
+/// token; disconnecting the account must clear both without touching Google's
+/// or any other provider's session in the same process-wide jar — which is why
+/// the removal is scoped to Discord's own origins rather than a blanket
+/// `removeAllData`. The login view itself uses a non-persistent store, so this
+/// is for leftovers older builds wrote into the default store, and for the
+/// disconnect path in settings to call alongside removing the Keychain token.
+enum DiscordWebSession {
+    private static let discordHosts = ["discord.com", "discordapp.com"]
+
+    static func clear() {
+        let store = WKWebsiteDataStore.default()
+        let types: Set<String> = [
+            WKWebsiteDataTypeCookies, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage,
+        ]
+        store.fetchDataRecords(ofTypes: types) { records in
+            let discord = records.filter { record in
+                let host = record.displayName.lowercased()
+                return discordHosts.contains { host == $0 || host.hasSuffix("." + $0) }
+            }
+            guard !discord.isEmpty else { return }
+            store.removeData(ofTypes: types, for: discord) {}
+        }
+    }
+}
+
 #if os(macOS)
 private struct DiscordWebView: NSViewRepresentable {
     var onToken: (String) -> Void
-    func makeNSView(context: Context) -> WKWebView { context.coordinator.attach(WKWebView()) }
+    func makeNSView(context: Context) -> WKWebView {
+        context.coordinator.attach(Self.makeWebView())
+    }
     func updateNSView(_ view: WKWebView, context: Context) {}
     func makeCoordinator() -> DiscordTokenHarvester { DiscordTokenHarvester(onToken: onToken) }
 }
 #else
 private struct DiscordWebView: UIViewRepresentable {
     var onToken: (String) -> Void
-    func makeUIView(context: Context) -> WKWebView { context.coordinator.attach(WKWebView()) }
+    func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.attach(Self.makeWebView())
+    }
     func updateUIView(_ view: WKWebView, context: Context) {}
     func makeCoordinator() -> DiscordTokenHarvester { DiscordTokenHarvester(onToken: onToken) }
 }
 #endif
+
+private extension DiscordWebView {
+    /// The login session belongs to this view alone. A non-persistent store
+    /// keeps Discord's cookies and `localStorage` out of the process-wide jar,
+    /// where a later sign-in — Google's or Discord's — could read them. The
+    /// Google sign-in view makes the same choice for the same reason.
+    static func makeWebView() -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        return WKWebView(frame: .zero, configuration: configuration)
+    }
+}
 
 /// Lifts the session token out of discord.com once the page has signed in —
 /// upstream's `DiscordLoginScreen`, on WebKit.
@@ -118,14 +208,32 @@ private final class DiscordTokenHarvester: NSObject, WKNavigationDelegate {
         return view
     }
 
+    /// Main-frame navigations may stay on Discord's own hosts and nowhere else.
+    ///
+    /// Subframes are not gated: a captcha or an embed is not a navigation of the
+    /// login, and blocking one would break the page. Upstream's
+    /// `shouldOverrideUrlLoading` fires for main-frame loads only, too. An
+    /// off-origin main-frame navigation is cancelled rather than opened
+    /// elsewhere — handing the URL to the system would finish the sign-in in
+    /// another app's cookie jar, which is the failure this rule exists to
+    /// prevent.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard navigationAction.targetFrame?.isMainFrame == true else {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(DiscordLoginRules.isAllowedWebURL(navigationAction.request.url) ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageMoved(to: webView.url)
     }
 
     /// Past the sign-in flow, wherever it landed: `/app` or `/channels/@me`
-    /// depending on how the session was established.
+    /// depending on how the session was established. Only a Discord origin can
+    /// be past the sign-in flow at all.
     private static func isSignedIn(_ url: URL?) -> Bool {
-        guard let url, url.host == "discord.com" else { return false }
+        guard let url, DiscordLoginRules.isAllowedWebURL(url) else { return false }
         return !url.path.hasPrefix("/login") && !url.path.hasPrefix("/register")
     }
 
@@ -143,8 +251,12 @@ private final class DiscordTokenHarvester: NSObject, WKNavigationDelegate {
         guard !captured, attempts < Self.maxAttempts, let webView else { return }
         attempts += 1
         webView.evaluateJavaScript(Self.tokenSnippet) { [weak self] result, _ in
-            guard let self, !self.captured else { return }
-            if let token = result as? String, token.count > 20 {
+            guard let self, !self.captured, let webView = self.webView else { return }
+            // Only a Discord page may hand over a token, and only a
+            // token-shaped payload may be captured: any page can produce text,
+            // and the credential store is not a place for it.
+            guard DiscordLoginRules.isAllowedWebURL(webView.url) else { return }
+            if let token = result as? String, DiscordLoginRules.isTokenShape(token) {
                 self.captured = true
                 self.onToken(token)
             } else {

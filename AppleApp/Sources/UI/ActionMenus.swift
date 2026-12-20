@@ -108,9 +108,10 @@ struct SongActionButtons: View {
                 appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
             }
         }
-        if let artistId = entry.artistId {
-            Button("Open Artist", systemImage: "person.crop.circle") {
-                appModel.pendingDetail = .detail(browseId: artistId, title: entry.artist)
+        OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
+        if SongInfoLoader.supports(entry) {
+            Button("Song Info…", systemImage: "info.circle") {
+                SongInfoPresenter.shared.show(entry)
             }
         }
         ShareLink(item: shareURL) {
@@ -329,10 +330,24 @@ struct NowPlayingMorePopover: View {
                             appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
                         }
                     }
-                    if let artistId = entry.artistId {
+                    // A collaboration credits several artists; a flat popover
+                    // cannot nest a picker, so each credit gets its own row.
+                    let credits = CreditedArtists.split(entry.artist, primaryArtistId: entry.artistId)
+                    if credits.count > 1 {
+                        ForEach(credits, id: \.name) { credit in
+                            popoverRow("Open \(credit.name)", systemImage: "person.crop.circle") {
+                                appModel.openArtist(named: credit.name, knownId: credit.browseId)
+                            }
+                        }
+                    } else if let artistId = entry.artistId {
                         popoverRow("Open Artist", systemImage: "person.crop.circle") {
                             appModel.pendingDetail = .detail(browseId: artistId, title: entry.artist)
                         }
+                    }
+                }
+                if SongInfoLoader.supports(entry) {
+                    popoverRow("Song Info…", systemImage: "info.circle") {
+                        SongInfoPresenter.shared.show(entry)
                     }
                 }
 
@@ -639,9 +654,10 @@ struct NowPlayingMoreMenuContent: View {
                 appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
             }
         }
-        if let artistId = entry.artistId {
-            Button("Open Artist", systemImage: "person.crop.circle") {
-                appModel.pendingDetail = .detail(browseId: artistId, title: entry.artist)
+        OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
+        if SongInfoLoader.supports(entry) {
+            Button("Song Info…", systemImage: "info.circle") {
+                SongInfoPresenter.shared.show(entry)
             }
         }
         if entry.albumId != nil || entry.artistId != nil {
@@ -1121,10 +1137,29 @@ struct PlaylistPickerView: View {
     /// Several at once (upstream v1.8): tick the playlists, then Add.
     @State private var selected: Set<String> = []
     @State private var adding = false
+    /// Finds a playlist by name, narrowing the list as it is typed. Ticks on
+    /// playlists the search hides are kept — the selection is a set of ids,
+    /// not of rows — so a search cannot quietly drop one already chosen
+    /// (upstream's `PlaylistSearchField`).
+    @State private var query = ""
+
+    /// The playlists the search currently shows.
+    private var shownPlaylists: [UserPlaylistDTO] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return playlists }
+        return playlists.filter { list in
+            words.allSatisfy { list.title.localizedStandardContains($0) }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Label("Adding “\(request.title)”", systemImage: "music.note")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 Section("New playlist") {
                     TextField("Title", text: $title)
                     Picker("Privacy", selection: $privacy) {
@@ -1145,7 +1180,30 @@ struct PlaylistPickerView: View {
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 Section("Your playlists") {
-                    ForEach(playlists) { list in
+                    if !playlists.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("Find a playlist", text: $query)
+                                .textFieldStyle(.plain)
+                            if !query.isEmpty {
+                                Button {
+                                    query = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Clear playlist search")
+                            }
+                        }
+                    }
+                    if shownPlaylists.isEmpty && !playlists.isEmpty {
+                        Text("No playlists match “\(query.trimmingCharacters(in: .whitespaces))”.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(shownPlaylists) { list in
                         Button {
                             if selected.contains(list.playlistId) {
                                 selected.remove(list.playlistId)

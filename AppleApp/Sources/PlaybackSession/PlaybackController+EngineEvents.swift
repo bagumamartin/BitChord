@@ -120,6 +120,7 @@ extension PlaybackController {
             racingLossless = QualityUpgrade.isRacing(entry.id)
             scrobbleArmed = false
             scrobbleSent = false
+            resonanceScrobbleSent = false
             PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(outgoingPosition))
             if let id = historyVideoID {
                 QueueBuilderBridge.shared.rememberPlayed(videoId: id)
@@ -174,6 +175,17 @@ extension PlaybackController {
             )
             scrobbleSent = true
         }
+        // The natural end is Resonance's backstop too: a track that played to
+        // its end counts even when it never reached the percent threshold
+        // mid-track (or the tick never ran). One already counted at the
+        // threshold is not sent a second time.
+        if let current, !resonanceScrobbleSent {
+            ScrobbleBridge.shared.scrobbleResonance(
+                artist: scrobbleArtist(for: current), title: current.title, album: current.albumName,
+                durationSec: Swift.Int32(duration)
+            )
+            resonanceScrobbleSent = true
+        }
         // Source validation above excludes the outgoing voice after a handoff.
         // If the current voice reaches EOS, prefetch may have failed or not
         // finished. Advance with a fresh load instead of assuming it was armed.
@@ -227,6 +239,7 @@ extension PlaybackController {
         let index = playingIndex
         scrobbleArmed = false
         scrobbleSent = false
+        resonanceScrobbleSent = false
         dolbyRenderer?.stop()
         dolbyRenderer = nil
         engineLoadedId = nil

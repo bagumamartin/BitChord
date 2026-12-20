@@ -14,6 +14,11 @@ struct SpotifyImportSheet: View {
     @Environment(AuthController.self) private var auth
     @Environment(ToastCenter.self) private var toast
 
+    /// When opened from the Spotify library browser, the playlist to load
+    /// straight away instead of waiting for a pasted link.
+    var initialPlaylistId: String? = nil
+    var initialName: String? = nil
+
     @State private var link = ""
     @State private var playlists: [SpotifyPlaylistsPayload.Item] = []
     @State private var playlist: SpotifyPlaylistPayload?
@@ -21,9 +26,33 @@ struct SpotifyImportSheet: View {
     @State private var phase: Phase = .idle
     @State private var error: String?
     @State private var creating = false
+    @State private var downloading = false
+    /// The language preference for matching, from upstream's IMPORT_LANGUAGES.
+    /// "No Preference" and "Multilingual" both mean the search runs unfiltered.
+    @State private var selectedLanguage = "No Preference"
+    @State private var customLanguage = ""
     /// Identifies the import in progress. A newer load replaces it, and results
     /// from the old one are dropped instead of overwriting the new list.
     @State private var runID = UUID()
+
+    private static let languagePreferences = [
+        "Tamil", "Telugu", "Kannada", "Malayalam", "Hindi",
+        "English", "Punjabi", "Marathi", "Bengali", "Bhojpuri", "Gujarati",
+        "Multilingual", "No Preference", "Manual / Other",
+    ]
+
+    private var effectiveLanguage: String? {
+        let trimmed: String
+        if selectedLanguage == "Manual / Other" {
+            trimmed = customLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            trimmed = selectedLanguage
+        }
+        if trimmed.isEmpty { return nil }
+        if trimmed.lowercased() == "no preference" { return nil }
+        if trimmed.lowercased() == "multilingual" { return nil }
+        return trimmed
+    }
 
     private enum Phase: Equatable {
         case idle
@@ -69,7 +98,12 @@ struct SpotifyImportSheet: View {
                     }
                 }
         }
-        .task { await loadPlaylistsIfPossible() }
+        .task {
+            await loadPlaylistsIfPossible()
+            if let initialPlaylistId {
+                await load(input: initialPlaylistId)
+            }
+        }
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 520)
         #endif
@@ -130,6 +164,31 @@ struct SpotifyImportSheet: View {
                 }
             }
 
+            // Language preference, from upstream's SpotifyImportAlert. A
+            // choice narrows the YouTube Music search and vetoes candidates
+            // tagged with a different language; "No Preference" leaves the
+            // search exactly as it was.
+            Section {
+                Picker("Language", selection: $selectedLanguage) {
+                    ForEach(Self.languagePreferences, id: \.self) { lang in
+                        Text(lang).tag(lang)
+                    }
+                }
+                .disabled(busy)
+                if selectedLanguage == "Manual / Other" {
+                    TextField("Language name", text: $customLanguage)
+                        .disabled(busy)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.words)
+                        #endif
+                }
+            } header: {
+                Text("Language preference")
+            } footer: {
+                Text("Used when matching tracks to YouTube Music. Pick the language the playlist is in, or leave it on No Preference.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if let playlist {
                 Section {
                     ForEach(rows) { row in
@@ -171,6 +230,32 @@ struct SpotifyImportSheet: View {
                     .disabled(matchedRows.isEmpty || phase == .matching)
                 } footer: {
                     Text("Kept in this app only — not created on your YouTube Music account.")
+                }
+            }
+
+            // Download All: every matched row queued for offline, the same
+            // action upstream's detail page offers on any playlist.
+            if !matchedRows.isEmpty {
+                Section {
+                    Button {
+                        Task { await downloadAll() }
+                    } label: {
+                        if downloading {
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text("Downloading…")
+                            }
+                        } else {
+                            Label(
+                                matchedRows.count == 1 ? "Download All (1)" : "Download All (\(matchedRows.count))",
+                                systemImage: "arrow.down.circle"
+                            )
+                        }
+                    }
+                    .disabled(downloading || phase == .matching)
+                } footer: {
+                    Text("Queues every matched track for offline listening.")
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -227,6 +312,7 @@ struct SpotifyImportSheet: View {
     private func matchAll(run: UUID) async {
         guard !rows.isEmpty else { return }
         phase = .matching
+        let language = effectiveLanguage
         let tracks = rows.map { (id: $0.id, title: $0.title, artists: $0.artists, durationMs: $0.durationMs) }
         await withTaskGroup(of: (String, SpotifyMatchResult).self) { group in
             var next = 0
@@ -236,7 +322,7 @@ struct SpotifyImportSheet: View {
                 let track = tracks[next]
                 next += 1
                 group.addTask {
-                    (track.id, await fetchMatch(track.title, track.artists, track.durationMs))
+                    (track.id, await fetchMatch(track.title, track.artists, track.durationMs, language: language))
                 }
             }
             for _ in 0..<min(width, tracks.count) { addTask() }
@@ -346,6 +432,40 @@ struct SpotifyImportSheet: View {
         return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
     }
 
+    /// Queues every matched row for offline download, the same action upstream's
+    /// detail page offers on any playlist. Rows that did not match have no
+    /// YouTube identity to download, so they are skipped rather than failing.
+    private func downloadAll() async {
+        guard !matchedRows.isEmpty else { return }
+        downloading = true
+        defer { downloading = false }
+        var started = 0
+        var skipped = 0
+        for row in matchedRows {
+            guard let videoId = row.videoId else { skipped += 1; continue }
+            let entry = QueueEntry.youtube(
+                videoId: videoId,
+                title: row.matchedTitle ?? row.title,
+                artist: row.matchedArtist ?? row.artists,
+                thumbnailUrl: row.thumbnailUrl,
+                durationText: row.matchedDurationText ?? Self.durationText(row.durationMs),
+            )
+            switch DownloadStore.shared.download(entry) {
+            case .started: started += 1
+            case .alreadyExists: skipped += 1
+            case .blockedByWifiOnly:
+                toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                return
+            case .ignoredLocalTrack: skipped += 1
+            }
+        }
+        if started > 0 {
+            toast.show("Downloading \(started) of \(matchedRows.count) tracks")
+        } else {
+            toast.show("All \(matchedRows.count) tracks are already downloading or downloaded", kind: .info)
+        }
+    }
+
     // MARK: - Bridge
 
     private func fetchPlaylists() async -> [SpotifyPlaylistsPayload.Item]? {
@@ -374,10 +494,10 @@ struct SpotifyImportSheet: View {
         }
     }
 
-    private func fetchMatch(_ title: String, _ artists: String, _ durationMs: Int64) async -> SpotifyMatchResult {
+    private func fetchMatch(_ title: String, _ artists: String, _ durationMs: Int64, language: String?) async -> SpotifyMatchResult {
         await withCheckedContinuation { (cont: CheckedContinuation<SpotifyMatchResult, Never>) in
             SpotifyImportBridge.shared.match(
-                title: title, artists: artists, durationMs: durationMs,
+                title: title, artists: artists, durationMs: durationMs, language: language,
                 callback: BridgeCallback { json, message in
                     if let json, let payload = SpotifyMatchPayload.decode(json) {
                         cont.resume(returning: .success(payload))

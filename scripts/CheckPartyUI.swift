@@ -381,8 +381,7 @@ func run() {
 
     // ---- Layout: every state, every sheet. -------------------------------
 
-    // Sign-in state is forced after init: this process reads the real Keychain,
-    // and what the screens under test read is the flags.
+    // The test keychain is empty. Set the account state for each layout.
     let signedOut = AuthController()
     signedOut.signedIn = false
     let signedIn = AuthController()

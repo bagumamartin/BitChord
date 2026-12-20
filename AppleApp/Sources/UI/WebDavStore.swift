@@ -173,7 +173,10 @@ final class WebDavStore {
 
             let response: URLResponse
             do {
-                (_, response) = try await URLSession.shared.upload(for: request, fromFile: fileURL)
+                guard let endpoint = request.url,
+                      let session = ProxyTransport.shared.session(for: endpoint)
+                else { throw WebDavUploadError.unreachable }
+                (_, response) = try await session.upload(for: request, fromFile: fileURL)
             } catch {
                 throw WebDavUploadError.unreachable
             }

@@ -62,6 +62,10 @@ struct LyricsPane: View {
     var trackArtist: String = ""
     var artworkData: Data? = nil
     var artworkUrl: String? = nil
+    /// The local audio file to mux into a video export, when the track is on
+    /// disk and permitted. Nil produces a silent video. Streamed, cached, and
+    /// remote-library audio is never passed — the caller resolves this.
+    var localAudioURL: URL? = nil
     /// Lyric lines picked for a share card, within [maxSharedCharacters].
     @State private var selection: Set<Int> = []
     @State private var shareImage: Image?
@@ -69,6 +73,9 @@ struct LyricsPane: View {
     @State private var storyCardFormat = false
     @State private var showPhotoSaveAlert = false
     @State private var photoSaveMessage = ""
+    @State private var showVideoExport = false
+    @State private var videoExportLines: [TimedShareLine]? = nil
+    @State private var videoAudioOffset: Double = 0
     /// True while the listener is scrolling the list themselves, which stands the
     /// auto-scroll down until they have been still for a moment.
     @State private var reading = false
@@ -398,11 +405,13 @@ struct LyricsPane: View {
     }
 
     private func clearShareSelection() {
-        guard !selection.isEmpty || shareImage != nil || storyCardFormat else { return }
+        guard !selection.isEmpty || shareImage != nil || storyCardFormat || showVideoExport else { return }
         selection.removeAll()
         shareImage = nil
         shareImageData = nil
         storyCardFormat = false
+        showVideoExport = false
+        videoExportLines = nil
     }
 
     /// The quote bar: what has been picked, and the way to share it.
@@ -450,11 +459,22 @@ struct LyricsPane: View {
             } else {
                 ProgressView().controlSize(.small).tint(.white)
             }
+            if !selection.isEmpty {
+                Button(action: presentVideoExport) {
+                    Image(systemName: "video.badge.plus")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .accessibilityLabel("Export lyric video")
+                .help("Export a timed lyric video")
+            }
             Button("Done") {
                 selection.removeAll()
                 shareImage = nil
                 shareImageData = nil
                 storyCardFormat = false
+                showVideoExport = false
+                videoExportLines = nil
                 onSharePicking?(false)
             }
             .font(.subheadline.weight(.semibold))
@@ -464,6 +484,20 @@ struct LyricsPane: View {
         .padding(.vertical, 8)
         .background(.white.opacity(0.10), in: Capsule())
         .task(id: shareCardKey) { renderShareCard() }
+        .sheet(isPresented: $showVideoExport) {
+            if let videoExportLines {
+                LyricShareVideoExportView(
+                    lines: videoExportLines,
+                    trackTitle: trackTitle,
+                    trackArtist: trackArtist,
+                    artworkData: artworkData,
+                    artworkUrl: artworkUrl,
+                    audioFileURL: localAudioURL,
+                    audioOffsetSeconds: videoAudioOffset,
+                    onDismiss: { showVideoExport = false }
+                )
+            }
+        }
     }
 
     /// What makes the card worth re-rendering: the pick, and whether the
@@ -481,6 +515,37 @@ struct LyricsPane: View {
         storyCardFormat = story
         shareImage = nil
         shareImageData = nil
+    }
+
+    /// Builds the timed lines for a video export from the current pick and
+    /// presents the export sheet. The audio offset is the first picked line's
+    /// adjusted start on the track timeline, so the muxed audio begins where
+    /// the first lyric does; the line timings the builder produces are already
+    /// relative to that offset.
+    private func presentVideoExport() {
+        guard !selection.isEmpty else { return }
+        let sorted = selection.sorted()
+        guard let firstIndex = sorted.first, lines.indices.contains(firstIndex) else { return }
+
+        // The export begins at the first picked line's adjusted start. The
+        // same offset the seek target uses: the listener's timing correction
+        // applies to the video exactly as it does to tapping a line.
+        let firstLine = lines[firstIndex]
+        let offsetMs = max(0, firstLine.timeMs + Swift.Int64(self.offsetMs))
+        let startOffset = Double(offsetMs) / 1000.0
+
+        guard let timedLines = TimedShareLineBuilder.build(
+            selectedIndices: sorted,
+            lines: lines,
+            originalLines: originalLines,
+            translatedLines: translator?.translatedLines,
+            startOffsetSeconds: startOffset
+        ) else { return }
+
+        videoExportLines = timedLines
+        videoAudioOffset = startOffset
+        showVideoExport = true
+        Haptics.play(.select)
     }
 
     private struct ShareCardKey: Equatable {

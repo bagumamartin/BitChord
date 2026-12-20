@@ -166,6 +166,7 @@ enum DashToHLS {
                         isDolbyAtmos: dolbyInfo.isAtmos,
                         isDolbyDigitalPlus: dolbyInfo.isDigitalPlus,
                         isDolbyDigital: dolbyInfo.isDigital,
+                        isDolbyAC4: dolbyInfo.isAC4,
                         isLossless: isLosslessCodec(codecs),
                         baseURL: repBase,
                         initializationSegment: initSegment,
@@ -189,50 +190,57 @@ enum DashToHLS {
         maxSampleRate: Int?,
         maxBitDepth: Int?
     ) -> ResolvedDashRepresentation {
-        // Filter by device route capabilities first
+        // Filter by device route capabilities first. AC-4 renditions are
+        // always excluded: AVFoundation ships no AC-4 decoder, so selecting
+        // one would hand the renderer a stream it cannot play.
         let capable = renditions.filter { rendition in
+            if rendition.isDolbyAC4 { return false }
             if let maxRate = maxSampleRate, let rate = rendition.audioSamplingRate, rate > maxRate {
                 return false
             }
             return true
         }
-        let candidates = capable.isEmpty ? renditions : capable
+        let candidates = capable.isEmpty ? renditions.filter { !$0.isDolbyAC4 } : capable
+        // If every rendition is AC-4, fall back to the full list so the
+        // caller can surface a meaningful error rather than crashing on an
+        // empty array.
+        let selectable = candidates.isEmpty ? renditions : candidates
 
         switch preference {
         case .atmosFirst:
             // 1. Atmos (JOC declared)
-            if let atmos = candidates.first(where: { $0.isDolbyAtmos }) {
+            if let atmos = selectable.first(where: { $0.isDolbyAtmos }) {
                 return atmos
             }
             // 2. Lossless (highest sample rate)
-            if let lossless = candidates.filter({ $0.isLossless })
+            if let lossless = selectable.filter({ $0.isLossless })
                 .sorted(by: { ($0.audioSamplingRate ?? 0) > ($1.audioSamplingRate ?? 0) })
                 .first {
                 return lossless
             }
             // 3. E-AC-3
-            if let eac3 = candidates.first(where: { $0.isDolbyDigitalPlus }) {
+            if let eac3 = selectable.first(where: { $0.isDolbyDigitalPlus }) {
                 return eac3
             }
             // 4. AAC highest bandwidth
-            return candidates.sorted(by: { $0.bandwidth > $1.bandwidth }).first ?? candidates[0]
+            return selectable.sorted(by: { $0.bandwidth > $1.bandwidth }).first ?? selectable[0]
 
         case .losslessFirst:
-            if let lossless = candidates.filter({ $0.isLossless })
+            if let lossless = selectable.filter({ $0.isLossless })
                 .sorted(by: { ($0.audioSamplingRate ?? 0) > ($1.audioSamplingRate ?? 0) })
                 .first {
                 return lossless
             }
-            if let atmos = candidates.first(where: { $0.isDolbyAtmos }) {
+            if let atmos = selectable.first(where: { $0.isDolbyAtmos }) {
                 return atmos
             }
-            if let eac3 = candidates.first(where: { $0.isDolbyDigitalPlus }) {
+            if let eac3 = selectable.first(where: { $0.isDolbyDigitalPlus }) {
                 return eac3
             }
-            return candidates.sorted(by: { $0.bandwidth > $1.bandwidth }).first ?? candidates[0]
+            return selectable.sorted(by: { $0.bandwidth > $1.bandwidth }).first ?? selectable[0]
 
         case .bandwidthFirst:
-            return candidates.sorted(by: { $0.bandwidth > $1.bandwidth }).first ?? candidates[0]
+            return selectable.sorted(by: { $0.bandwidth > $1.bandwidth }).first ?? selectable[0]
         }
     }
 
@@ -649,7 +657,7 @@ enum DashToHLS {
         codecs: String?,
         supplemental: [DashDescriptor],
         essential: [DashDescriptor]
-    ) -> (isAtmos: Bool, isDigitalPlus: Bool, isDigital: Bool) {
+    ) -> (isAtmos: Bool, isDigitalPlus: Bool, isDigital: Bool, isAC4: Bool) {
         let codecLower = codecs?.lowercased() ?? ""
         let allDescriptors = supplemental + essential
 
@@ -674,13 +682,19 @@ enum DashToHLS {
 
         // E-AC-3 / ec-3 detection
         let isEAC3 = codecLower.contains("ec-3") || codecLower.contains("eac3") || codecLower.contains("ec3")
-        // AC-3 detection (but not as substring of ec-3)
-        let isAC3 = !isEAC3 && (codecLower.contains("ac-3") || codecLower.contains("ac3"))
+        // AC-3 detection (but not as substring of ec-3 or ac-4)
+        let isAC3 = !isEAC3 && !codecLower.contains("ac-4") && !codecLower.contains("ac4") &&
+            (codecLower.contains("ac-3") || codecLower.contains("ac3"))
+        // AC-4 detection — recognised but never labelled Atmos: AVFoundation
+        // has no AC-4 decoder, so this rendition cannot be routed to the
+        // Apple renderer and must not be claimed as playable.
+        let isAC4 = codecLower.contains("ac-4") || codecLower.contains("ac4")
 
         return (
             isAtmos: isAtmos && isEAC3,
             isDigitalPlus: isEAC3 && !isAtmos,
-            isDigital: isAC3
+            isDigital: isAC3,
+            isAC4: isAC4
         )
     }
 
@@ -706,7 +720,8 @@ enum DashToHLS {
         // Check codecs for known audio codec patterns
         if let codecs = adaptationSet.codecs?.lowercased() {
             if codecs.contains("mp4a") || codecs.contains("ec-3") ||
-               codecs.contains("ac-3") || codecs.contains("flac") ||
+               codecs.contains("ac-3") || codecs.contains("ac-4") ||
+               codecs.contains("ac4") || codecs.contains("flac") ||
                codecs.contains("opus") || codecs.contains("vorbis") {
                 return true
             }

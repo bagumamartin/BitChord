@@ -76,6 +76,11 @@ struct RootView: View {
 
     var body: some View {
         shell
+        #if os(iOS)
+        .songInfoSheetHost(active: !appModel.nowPlayingPresented)
+        #else
+        .songInfoSheetHost()
+        #endif
         .environment(\.rowSelection, rowSelection)
         .task {
             // First run only. Someone upgrading — signed in, or with a queue
@@ -1506,6 +1511,7 @@ private struct PlayerNavigationStack: View {
         @Bindable var appModel = appModel
         NavigationStack(path: $appModel.playerPath) {
             NowPlayingView()
+                .songInfoSheetHost()
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: BrowseDestination.self) { destination in
                     switch destination {

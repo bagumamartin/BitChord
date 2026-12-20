@@ -16,6 +16,17 @@ struct ConfigDocument: Codable, Identifiable, Hashable {
     var refreshEnabled: Bool? = nil
     var refreshUrl: String? = nil
     var refreshUrlUnavailable: Bool? = nil
+    /// The source's proxy route, by name — INHERIT, DIRECT or CUSTOM. Optional
+    /// because the shared encoder omits fields still at their default.
+    var proxyMode: String? = nil
+    var proxyProtocol: String? = nil
+    var proxyHost: String? = nil
+    var proxyPort: Int? = nil
+    var proxyUsername: String? = nil
+    /// Whether a proxy password is stored. The password itself never crosses
+    /// the bridge; the editor's blank field means "keep what is stored".
+    var proxyPasswordSet: Bool? = nil
+    var proxyPasswordUnavailable: Bool? = nil
 
     /// A blank addon, for the "Add" row.
     static func newAddon() -> ConfigDocument {

@@ -12,12 +12,20 @@ import AudioToolbox
 @MainActor
 final class AppleDolbyRenderer {
     static var available: Bool { AVURLAsset.isPlayableExtendedMIMEType("audio/mp4; codecs=\"ec-3\"") }
+
+    /// AC-4 format ID ('ac-4'). Recognised so an AC-4 track can be labelled
+    /// correctly in diagnostics, but AVFoundation ships no AC-4 decoder —
+    /// `available` never gates on it and `prepare` never claims to decode it.
+    static let ac4FormatID: UInt32 = 0x61632D34 // 'ac-4'
     private var preparation: UInt64 = 0
     private(set) var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var observation: NSKeyValueObservation?
     private(set) var info: TrackInfoRec?
+    /// Whether the last prepared source declared AC-4. AVFoundation cannot
+    /// decode AC-4, so this is surfaced for accurate UI labelling only.
+    private(set) var isAC4Source: Bool = false
     /// Optional cleanup invoked from stop() — used by DASH→HLS to unregister
     /// served playlists when the renderer tears down.
     private var stopCleanup: (() -> Void)?
@@ -33,9 +41,9 @@ final class AppleDolbyRenderer {
         case unavailable, credentials, format
         var errorDescription: String? {
             switch self {
-            case .unavailable: "Apple's Dolby playback renderer is unavailable for this source."
-            case .credentials: "This Dolby source requires an authenticated transport."
-            case .format: "The source did not contain playable Dolby audio."
+            case .unavailable: String(localized: "Apple's Dolby playback renderer is unavailable for this source.")
+            case .credentials: String(localized: "This Dolby source requires an authenticated transport.")
+            case .format: String(localized: "The source did not contain playable Dolby audio.")
             }
         }
     }
@@ -106,6 +114,7 @@ final class AppleDolbyRenderer {
         NSLog("[BitChord] Apple audio asset track count=%d", tracks.count)
         var format: AudioStreamBasicDescription?
         var bitrate = claimedKbps
+        var detectedAC4 = false
         for track in tracks {
             let descriptions = try await track.load(.formatDescriptions)
             for description in descriptions {
@@ -118,6 +127,14 @@ final class AppleDolbyRenderer {
                     bitrate = UInt32(max(0, try await track.load(.estimatedDataRate)) / 1000)
                     break
                 }
+                // Recognise AC-4 for accurate labelling only. The format is
+                // recorded so the UI can say "AC-4 (no decoder)" rather than
+                // mislabelling it as EAC3 or AC3, but it is never treated as
+                // a playable Dolby format.
+                if let value = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+                   value.mFormatID == Self.ac4FormatID {
+                    detectedAC4 = true
+                }
             }
             if format != nil { break }
         }
@@ -125,8 +142,15 @@ final class AppleDolbyRenderer {
         let seconds = CMTimeGetSeconds(item.duration)
         let durationSeconds = seconds.isFinite ? max(0, seconds) : 0
         let isDeclaredAtmos = ["eac3-joc", "ec3-joc", "dolby-atmos"].contains(codec?.lowercased() ?? "")
+        let isDeclaredAC4 = ["ac4", "ac-4"].contains(codec?.lowercased() ?? "")
+        isAC4Source = isDeclaredAC4 || detectedAC4
         let result: TrackInfoRec
-        if let format {
+        if detectedAC4 && format == nil {
+            // AC-4 was detected in the stream but AVFoundation has no decoder
+            // for it. Report it honestly rather than falling through to a
+            // generic error or mislabelling it as another codec.
+            throw Failure.format
+        } else if let format {
             result = TrackInfoRec(title: title, artist: artist, source: source,
                 durationSeconds: durationSeconds,
                 codec: isDeclaredAtmos && format.mFormatID == kAudioFormatEnhancedAC3 ? "EAC3-JOC" : (format.mFormatID == kAudioFormatEnhancedAC3 ? "EAC3" : "AC3"),
@@ -166,18 +190,22 @@ final class AppleDolbyRenderer {
         player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
-        endObserver = nil; failureObserver = nil; observation = nil; info = nil
+        endObserver = nil; failureObserver = nil; observation = nil; info = nil; isAC4Source = false
         let cleanup = stopCleanup
         stopCleanup = nil
         cleanup?()
     }
     var nerd: NerdStatsRec? {
         guard let info else { return nil }
+        // Apple's renderer owns the full decode→output path. BitChord's
+        // native engine — including its bit-perfect exclusive output — is
+        // completely bypassed, so the stats must say so plainly rather than
+        // implying the native DAC status applies.
         return NerdStatsRec(codec: info.codec, sampleRate: info.sampleRate, bitDepth: 0,
             channels: info.channels, kbps: info.kbps, loudnessGainDb: nil, transitionMatchDb: nil, swapCorrelation: nil,
-            activeStages: ["Apple system rendering"], converterDelayFrames: 0,
+            activeStages: ["Apple system rendering (native DSP and bit-perfect output bypassed)"], converterDelayFrames: 0,
             protectionReductionDb: 0, protectionInterventions: 0, buildRevision: "AVFoundation",
             decoderImplementation: "Apple AVFoundation", decodedLayout: "\(info.channels) channels",
-            queuedTargetMs: 0, loudnessOrigin: "System controlled")
+            queuedTargetMs: 0, loudnessOrigin: "System controlled", singLevel: 0)
     }
 }

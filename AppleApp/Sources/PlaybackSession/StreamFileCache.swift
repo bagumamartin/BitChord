@@ -565,7 +565,8 @@ actor CanvasFileCache {
     }
 
     private func download(_ remote: URL, to dest: URL) async -> URL {
-        guard let (data, response) = try? await URLSession.shared.data(for: CanvasMediaRequest.download(remote)),
+        guard let session = ProxyTransport.shared.session(for: remote),
+              let (data, response) = try? await session.data(for: CanvasMediaRequest.download(remote)),
               !data.isEmpty else { return remote }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             PlaybackDebugLog.shared.record("animated artwork download failed HTTP \(http.statusCode) host=\(remote.host ?? "unknown")")
@@ -817,7 +818,8 @@ actor CanvasFileCache {
     }
 
     private func fetchPlaylistText(_ url: URL) async -> String? {
-        guard let (data, response) = try? await URLSession.shared.data(for: CanvasMediaRequest.download(url)),
+        guard let session = ProxyTransport.shared.session(for: url),
+              let (data, response) = try? await session.data(for: CanvasMediaRequest.download(url)),
               !data.isEmpty else { return nil }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             PlaybackDebugLog.shared.record(
@@ -834,7 +836,8 @@ actor CanvasFileCache {
             let end = byteRange.offset + byteRange.length - 1
             request.setValue("bytes=\(byteRange.offset)-\(end)", forHTTPHeaderField: "Range")
         }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let session = ProxyTransport.shared.session(for: url),
+              let (data, response) = try? await session.data(for: request),
               !data.isEmpty else { return nil }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             PlaybackDebugLog.shared.record(

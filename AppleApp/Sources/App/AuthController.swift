@@ -35,9 +35,22 @@ final class AuthController {
         // AccountStore reads its encrypted blob during restore. Install the
         // Keychain bridge before the first view (and its feed task) exists.
         SecretStoreWiring.install()
+        // Resume or roll back an account switch that died mid-flight, before
+        // the saved state is put into effect, so the first cookie applied is
+        // the recovered one rather than the account being left. Port of
+        // upstream `MainViewModel.recoverPendingAccountTransition`.
+        _ = AccountStore.shared.recoverPendingTransition()
         // Apply the Keychain cookie before the first Home `.task` so the
         // signed-in browse is not raced by a guest fetch.
         restore()
+        // A switch that could not be finished — its target is gone, or the
+        // Keychain refused the write — stays journaled for the next launch.
+        // Say so rather than leaving the listener on an account they did not
+        // choose with no explanation.
+        if sessionUnavailableReason == nil, AccountStore.shared.hasPendingTransition() {
+            sessionUnavailableReason =
+                "An account switch was interrupted and could not be finished. Choose the account to continue as."
+        }
         // A screen whose request came back refused tells us through this
         // notification; the store has already tried its own scope refresh.
         sessionExpiredObserver = NotificationCenter.default.addObserver(
@@ -299,6 +312,10 @@ final class AuthController {
             sessionUnavailableReason = "The account could not be removed from Keychain. Try again after unlocking this device."
             return
         }
+        // The selection is about to move to whatever remains, so an in-flight
+        // switch journal must not replay on the next launch. Upstream's
+        // `AuthStore.signOut` clears it for the same reason.
+        AccountStore.shared.clearTransition()
         UserDefaults.standard.set(true, forKey: "shared_session_sync_suppressed")
         Task { await PageRequestCoordinator.shared.invalidate() }
         if let remaining = AccountStore.shared.activeAccount() {

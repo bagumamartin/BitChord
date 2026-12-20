@@ -43,13 +43,13 @@ private final class Callback: EngineCallback, @unchecked Sendable {
         }
         print("PASS 40 interpreter lifecycles, module exports, and timer execution")
 
-        let paths = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", playbackStarted: false, enabled: true, efficient: false)
+        let paths = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", accelerator: nil, playbackStarted: false, enabled: true, efficient: false)
         expect(paths.beat.isEmpty && paths.vocal.isEmpty, "browsing loaded models")
-        let disabled = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", playbackStarted: true, enabled: false, efficient: false)
+        let disabled = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", accelerator: nil, playbackStarted: true, enabled: false, efficient: false)
         expect(disabled.beat.isEmpty && disabled.vocal.isEmpty, "disabled Automix retained models")
-        let efficient = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", playbackStarted: true, enabled: true, efficient: true)
+        let efficient = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", accelerator: nil, playbackStarted: true, enabled: true, efficient: true)
         expect(efficient.beat == "beat" && efficient.vocal.isEmpty, "Efficient mode loaded vocals")
-        let enabled = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", playbackStarted: true, enabled: true, efficient: false)
+        let enabled = AutomixModelPolicy.paths(beat: "beat", vocal: "vocal", accelerator: nil, playbackStarted: true, enabled: true, efficient: false)
         expect(enabled.beat == "beat" && enabled.vocal == "vocal", "normal Automix lost models")
         print("PASS model lifetime policy for browsing, disabled, Efficient, and normal playback")
 

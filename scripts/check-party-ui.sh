@@ -45,13 +45,13 @@ SOURCES=(
   "$APP/Sources/UI/SignInNavigation.swift"
   "$APP/Sources/UI/SignInUserAgent.swift"
   "$APP/Sources/App/GuardedHTTP.swift"
+  "$APP/Sources/PlaybackSession/ProxyTransport.swift"
   "$APP/Sources/PlaybackSession/PartySync.swift"
   "$APP/Sources/PlaybackSession/PartySocket.swift"
   "$APP/Sources/UI/Toast.swift"
   "$APP/Sources/App/AuthController.swift"
   "$APP/Sources/App/AuthStore.swift"
   "$APP/Sources/App/SharedSessionCredential.swift"
-  "$APP/Sources/App/Keychain.swift"
   "$APP/Sources/PlaybackSession/LyricsTranslator.swift"
   "$ROOT/scripts/CheckPartyUI.swift"
 )
@@ -199,6 +199,21 @@ actor PageRequestCoordinator {
     func invalidate(partition: String? = nil) {}
 }
 STUBS
+
+# The layout fixtures supply their own account state. Never request real credentials.
+cat >> "$CHECK_DIR/Stubs.swift" <<'SWIFT'
+
+enum Keychain {
+    static func get(_ account: String) -> String? { nil }
+    static func read(_ account: String) -> (value: String?, available: Bool) { (nil, true) }
+    static func put(_ account: String, _ value: String?) -> Bool { false }
+    static func clear(_ account: String) -> Bool { false }
+    static func getSynchronizable(_ account: String) -> String? { nil }
+    static func putSynchronizable(_ account: String, _ value: String) -> Bool { false }
+    static func clearSynchronizable(_ account: String) -> Bool { false }
+    static func isLocked(_ account: String) -> Bool { false }
+}
+SWIFT
 
 xcrun swiftc \
   -sdk "$(xcrun --show-sdk-path --sdk macosx)" \

@@ -44,9 +44,14 @@ struct LyricStripWordTiming: TextAttribute {
 /// at reduced opacity, the sung part lit by a feathered wavefront, each word
 /// lifting slightly as it is reached, and a soft bloom on notes held long
 /// enough to see. Drawing only — layout is the `Text`'s own.
+///
+/// Under Reduce Motion the decorative parts — the per-word rise and the held-
+/// note bloom — are suppressed; the wavefront sweep itself stays because it
+/// is the functional indication of which word is being sung, not decoration.
 struct LyricStripSweepRenderer: TextRenderer {
     var ms: Int64
     var glow: Bool
+    var reduceMotion: Bool = false
 
     var displayPadding: EdgeInsets {
         let room = LyricStripStyle.glowRadius * 2
@@ -71,7 +76,7 @@ struct LyricStripSweepRenderer: TextRenderer {
         let span = max(1, timing.endMs - timing.startMs)
         let progress = min(1, max(0, Double(ms - timing.startMs) / Double(span)))
         var context = base
-        if progress > 0 {
+        if progress > 0, !reduceMotion {
             let rise = 1 - pow(1 - min(1, progress * 3), 3)
             context.translateBy(x: 0, y: -LyricStripStyle.wordRise * rise)
         }
@@ -85,7 +90,7 @@ struct LyricStripSweepRenderer: TextRenderer {
         guard progress > 0 else { return }
 
         let rect = run.typographicBounds.rect
-        if glow, span >= LyricStripStyle.heldNoteMs {
+        if glow, !reduceMotion, span >= LyricStripStyle.heldNoteMs {
             let envelope = sin(Double.pi * progress)
             var halo = context
             halo.addFilter(.blur(radius: LyricStripStyle.glowRadius))
@@ -254,7 +259,8 @@ struct LyricStripView: View {
             swept
                 .textRenderer(LyricStripSweepRenderer(
                     ms: clock.lyricMs(at: timeline.date, offsetMs: offsetMs),
-                    glow: true
+                    glow: true,
+                    reduceMotion: reduceMotion
                 ))
                 .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
                 .foregroundStyle(.white)
@@ -283,25 +289,41 @@ struct LyricStripView: View {
     }
 
     /// An instrumental break, counted out by three dots that light in turn.
+    /// Under Reduce Motion the dots hold at a steady mid-opacity rather than
+    /// cycling — the break is announced by the accessibility label either way.
     @ViewBuilder
     private func gapDots(for row: LyricRow) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.playing)) { timeline in
-            let now = clock.lyricMs(at: timeline.date, offsetMs: offsetMs)
-            let span = max(1, row.untilMs - row.timeMs)
-            let through = min(1, max(0, Double(now - row.timeMs) / Double(span)))
+        if reduceMotion {
             HStack(spacing: LyricStripStyle.dotSpacing) {
-                ForEach(0..<3, id: \.self) { index in
-                    let lit = min(1, max(0, through * 3 - Double(index)))
+                ForEach(0..<3, id: \.self) { _ in
                     Circle()
-                        .fill(.white.opacity(0.25 + 0.75 * lit))
+                        .fill(.white.opacity(0.55))
                         .frame(width: LyricStripStyle.dotSize, height: LyricStripStyle.dotSize)
                         .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: LyricStripStyle.fontSize + 4, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Instrumental break")
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.playing)) { timeline in
+                let now = clock.lyricMs(at: timeline.date, offsetMs: offsetMs)
+                let span = max(1, row.untilMs - row.timeMs)
+                let through = min(1, max(0, Double(now - row.timeMs) / Double(span)))
+                HStack(spacing: LyricStripStyle.dotSpacing) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let lit = min(1, max(0, through * 3 - Double(index)))
+                        Circle()
+                            .fill(.white.opacity(0.25 + 0.75 * lit))
+                            .frame(width: LyricStripStyle.dotSize, height: LyricStripStyle.dotSize)
+                            .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: LyricStripStyle.fontSize + 4, alignment: .leading)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Instrumental break")
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Instrumental break")
     }
 
     private var statusLine: some View {

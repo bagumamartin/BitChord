@@ -675,6 +675,8 @@ struct HeroCard: View {
 struct HeroShelf: View {
     let shelf: FeedShelf
     var preferTrack: Bool = false
+    /// The side padding of the page the shelf sits in; see [ShelfScroller].
+    var inset: CGFloat = 24
     /// The shelf's own width, measured: an inspector or a split view narrows
     /// it without changing the window.
     @State private var width: CGFloat = 0
@@ -689,7 +691,7 @@ struct HeroShelf: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(shelf.title)
                 .font(.title2.weight(.bold))
-            ShelfScroller {
+            ShelfScroller(inset: inset) {
                 LazyHStack(spacing: 16) {
                     ForEach(shelf.items) { card in
                         HeroCard(card: card, preferTrack: preferTrack, side: heroSide)
@@ -698,5 +700,110 @@ struct HeroShelf: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+// MARK: - Home feed with layout, Speed Dial and Top Picks
+
+/// Home's rows in the listener's order, with Speed Dial and Top Picks.
+///
+/// Port of upstream `homeRows` (HomeScreen.kt). Builds the feed's own order
+/// first — Top Picks, then each shelf, with the Speed Dial source shelf
+/// recognized by its title — and lets `HomeLayout.arrange` reorder and hide
+/// it. A row the layout has never seen stays at the end, in feed order, which
+/// is how a shelf YouTube has just added appears without the listener having
+/// to opt in.
+///
+/// The Speed Dial source shelf is drawn as the Speed Dial grid when the
+/// setting is on; off, it is drawn as the feed's other rows are. Top Picks
+/// leads when there are picks to show, and Speed Dial leads them both unless
+/// the listener has placed its shelf in the Home editor.
+struct HomeFeedContent: View {
+    let shelves: [FeedShelf]
+    let topPicks: [TopPick]
+    let topPicksLoading: Bool
+    let listenerName: String?
+    var inset: CGFloat = 24
+
+    @Environment(PlaybackController.self) private var controller
+
+    /// The Recents title, matched case-insensitively like upstream.
+    private let recentsTitle = "Recents"
+
+    var body: some View {
+        let prefs = HomePrefs.shared
+        let natural = naturalSections()
+        let speedDialKey = prefs.speedDialEnabled ? speedDialShelfKey() : nil
+        let arranged = prefs.layout.withSpeedDialLeading(
+            prefs.layout.arrange(natural: natural),
+            key: speedDialKey
+        )
+
+        VStack(alignment: .leading, spacing: 28) {
+            ForEach(arranged) { section in
+                sectionView(for: section, speedDialKey: speedDialKey)
+            }
+        }
+    }
+
+    /// The feed's own order, with every row visible, as Home would have drawn
+    /// it without any layout at all: Top Picks first, then each shelf in the
+    /// order the feed handed them over.
+    private func naturalSections() -> [HomeSectionPref] {
+        HomeLayout.naturalSections(
+            shelves: shelves,
+            showsTopPicks: !topPicks.isEmpty || topPicksLoading,
+            recentsTitle: recentsTitle
+        )
+    }
+
+    /// The key of the feed's lead shelf, which keeps the hero treatment Home
+    /// has always given its first shelf, wherever the listener's layout
+    /// moves it.
+    private var leadShelfKey: String? {
+        guard let first = shelves.first else { return nil }
+        return HomeLayout.keyForShelf(title: first.title, recentTitle: recentsTitle)
+    }
+
+    /// The key of the shelf Speed Dial is drawn from, when the setting is on
+    /// and the feed carries one.
+    private func speedDialShelfKey() -> String? {
+        guard HomePrefs.shared.speedDialEnabled else { return nil }
+        guard let shelf = shelves.first(where: { isSpeedDialSource(title: $0.title) && !$0.items.isEmpty }) else {
+            return nil
+        }
+        return HomeLayout.keyForShelf(title: shelf.title, recentTitle: recentsTitle)
+    }
+
+    @ViewBuilder
+    private func sectionView(for section: HomeSectionPref, speedDialKey: String?) -> some View {
+        switch section.key {
+        case HomeLayout.topPicks:
+            if !topPicks.isEmpty {
+                TopPicksShelf(picks: topPicks, listenerName: listenerName, inset: inset)
+            } else if topPicksLoading {
+                TopPicksSkeleton(inset: inset)
+            }
+
+        default:
+            if let shelf = shelf(for: section.key) {
+                if section.key == speedDialKey {
+                    SpeedDialShelf(shelf: shelf, inset: inset)
+                } else if section.key == HomeLayout.recents {
+                    RecentShelf(shelf: shelf)
+                } else if section.key == leadShelfKey {
+                    // The lead shelf keeps the hero pager Home gave its first
+                    // shelf before the layout editor existed.
+                    HeroShelf(shelf: shelf, preferTrack: true, inset: inset)
+                } else {
+                    ShelfCarousel(shelf: shelf, preferTrack: true, inset: inset)
+                }
+            }
+        }
+    }
+
+    /// The feed shelf a section key names, when the feed still carries it.
+    private func shelf(for key: String) -> FeedShelf? {
+        shelves.first { HomeLayout.keyForShelf(title: $0.title, recentTitle: recentsTitle) == key }
     }
 }

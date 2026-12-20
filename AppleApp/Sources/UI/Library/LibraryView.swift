@@ -130,7 +130,7 @@ struct LibraryView: View {
             }
         }
         .sheet(isPresented: $showSpotifyImport) {
-            SpotifyImportSheet()
+            SpotifyLibraryView()
         }
     }
 

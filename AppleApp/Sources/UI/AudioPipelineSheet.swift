@@ -65,6 +65,11 @@ struct AudioPipelineSheet: View {
                     row("Format", codec)
                     row("Bit Depth", bitDepth)
                     row("Sample Rate", sourceRate)
+                    // DSD's bit depth and sample rate above are the decimator's
+                    // output (1-bit, 176.4 kHz float); this row names the source.
+                    if let dsd = dsdLabel {
+                        row("DSD Source", dsd)
+                    }
                 }
 
                 // Resampler (conditional — only shown when actually resampling)
@@ -89,16 +94,25 @@ struct AudioPipelineSheet: View {
                 pipelineStage(
                     icon: AudioRouteState.shared.routeSymbol,
                     title: "Output Route",
-                    isActive: nativeOutputReady,
+                    isActive: nativeOutputReady || isAppleRenderer,
                     badges: outputBadges,
                     railActive: false
                 ) {
-                    row("Device", deviceName)
-                    row("Sample Rate", deviceRate)
-                    row("Channels", deviceChannels)
-                    row("Format", pcmFormat)
-                    row("Bit-perfect", bitPerfectStatus)
-                    row("Sample Path", samplePathVerdict)
+                    if isAppleRenderer {
+                        row("Renderer", "Apple AVFoundation (system)")
+                        row("Format", nerd?.codec ?? "—")
+                        row("Sample Rate", (nerd?.sampleRate ?? 0) > 0 ? "\(nerd!.sampleRate) Hz" : "—")
+                        row("Channels", (nerd?.channels ?? 0) > 0 ? "\(nerd!.channels)" : "—")
+                        row("Bit-perfect", bitPerfectStatus)
+                        row("Sample Path", samplePathVerdict)
+                    } else {
+                        row("Device", deviceName)
+                        row("Sample Rate", deviceRate)
+                        row("Channels", deviceChannels)
+                        row("Format", pcmFormat)
+                        row("Bit-perfect", bitPerfectStatus)
+                        row("Sample Path", samplePathVerdict)
+                    }
                 }
 
                 // Automix / Transition — final stage, no rail below
@@ -318,7 +332,27 @@ struct AudioPipelineSheet: View {
 
     /// The DSP stage with its sub-components (EQ, Loudness, Spatial, Automix),
     /// each shown as an active or bypassed sub-row.
-    private func dspStage() -> some View {
+    @ViewBuilder private func dspStage() -> some View {
+        // Under Apple's renderer every native DSP stage is structurally
+        // bypassed — the renderer owns decoding through output. Show the
+        // stage as bypassed with an explicit reason rather than listing
+        // native stages that cannot run.
+        if isAppleRenderer {
+            pipelineStage(
+                icon: "slider.horizontal.3",
+                title: "DSP / Processing",
+                isActive: false,
+                badges: [],
+                railActive: false
+            ) {
+                row("Status", "Bypassed · Apple's renderer owns the full decode-to-output path")
+            }
+        } else {
+            nativeDSPStage()
+        }
+    }
+
+    private func nativeDSPStage() -> some View {
         let eqOn = equalizerEnabled
         let loudnessOn = nerd?.activeStages.contains("Normalization") == true
         let spatialOn = spatial && AudioRouteState.shared.permitsCustomSpatial
@@ -396,7 +430,11 @@ struct AudioPipelineSheet: View {
     private var decoderBadges: [StageBadge] {
         var badges: [StageBadge] = []
         if decoderName != "—" { badges.append(StageBadge(decoderName, icon: "cpu", tinted: true)) }
-        if codec != "—" { badges.append(StageBadge(codec)) }
+        if let dsd = dsdLabel {
+            badges.append(StageBadge(dsd, tinted: true))
+        } else if codec != "—" {
+            badges.append(StageBadge(codec))
+        }
         return badges
     }
 
@@ -423,6 +461,11 @@ struct AudioPipelineSheet: View {
 
     private var outputBadges: [StageBadge] {
         var badges: [StageBadge] = []
+        if isAppleRenderer {
+            badges.append(StageBadge("Apple renderer", icon: "sparkles", tinted: true))
+            if let codec = nerd?.codec, !codec.isEmpty { badges.append(StageBadge(codec)) }
+            return badges
+        }
         if deviceRate != "—" { badges.append(StageBadge(deviceRate, tinted: true)) }
         if deviceChannels != "—" { badges.append(StageBadge("\(deviceChannels) ch")) }
         if pcmFormat != "—" { badges.append(StageBadge(pcmFormat)) }
@@ -444,6 +487,9 @@ struct AudioPipelineSheet: View {
     // MARK: - Helpers
 
     private var isResampling: Bool {
+        // Under Apple's renderer the native engine's output device is not the
+        // one playing, so comparing source rate against it is meaningless.
+        if isAppleRenderer { return false }
         let src = nerd?.sampleRate ?? 0
         let out = device.sampleRate
         return src > 0 && out > 0 && src != out
@@ -478,8 +524,14 @@ struct AudioPipelineSheet: View {
 
     // MARK: - The figures
 
-    private var nerd: NerdStatsRec? { controller.settingsAudioReadout.loaded && controller.dolbyRenderer == nil ? controller.nerd : nil }
+    /// Nerd stats are shown for both the native engine and Apple's Dolby
+    /// renderer. The renderer's own stats carry an explicit "native DSP and
+    /// bit-perfect output bypassed" stage so the pipeline never implies the
+    /// native DAC path is active when it is not.
+    private var nerd: NerdStatsRec? { controller.settingsAudioReadout.loaded ? controller.nerd : nil }
     private var device: OutputDeviceRec { controller.outputDevice }
+    /// Whether Apple's Dolby renderer currently owns the audio path.
+    private var isAppleRenderer: Bool { controller.dolbyRenderer != nil }
 
     private var sourceName: String {
         controller.playbackSourceName ?? "—"
@@ -505,6 +557,13 @@ struct AudioPipelineSheet: View {
     }
 
     private var decoderName: String { nerd?.decoderImplementation.isEmpty == false ? nerd!.decoderImplementation : "—" }
+
+    /// The DSD source format badge ("DSD64 · DSF") when the playing track is
+    /// DSD; the container is sniffed from the local file's own magic.
+    private var dsdLabel: String? {
+        guard let nerd else { return nil }
+        return DsdTrackFormat.label(codec: nerd.codec, sourcePath: controller.current?.source)
+    }
 
     private var deviceRate: String {
         nativeOutputReady && device.sampleRate > 0 ? "\(device.sampleRate) Hz" : "—"
@@ -535,8 +594,11 @@ struct AudioPipelineSheet: View {
         return src == device.sampleRate ? "Not applicable" : "Band-limited"
     }
 
+    /// Whether the output stage has live figures to show. Under Apple's
+    /// renderer the native engine's output device is not the one playing, so
+    /// device rows are hidden and the renderer's own status is shown instead.
     private var nativeOutputReady: Bool {
-        controller.settingsAudioReadout.loaded && controller.dolbyRenderer == nil && device.started
+        controller.settingsAudioReadout.loaded && !isAppleRenderer && device.started
     }
     private var pcmFormat: String {
         guard nativeOutputReady else { return "—" }
@@ -544,7 +606,14 @@ struct AudioPipelineSheet: View {
     }
 
     private var bitPerfectStatus: String {
-        controller.settingsAudioReadout.bitPerfectStatus(requested: controller.bitPerfectOutput)
+        // When Apple's renderer owns the path, the native bit-perfect output
+        // is not merely inactive — it is structurally bypassed. Say so
+        // directly rather than letting the generic status imply the native
+        // DAC path was considered and declined.
+        if isAppleRenderer {
+            return "Bypassed · Apple's renderer owns the output path; native bit-perfect output does not apply."
+        }
+        return controller.settingsAudioReadout.bitPerfectStatus(requested: controller.bitPerfectOutput)
     }
 
     private var loudness: String {
@@ -567,7 +636,15 @@ struct AudioPipelineSheet: View {
     }
 
     private var samplePathVerdict: String {
-        if controller.dolbyRenderer != nil { return "Native PCM processing is bypassed by Apple’s renderer" }
+        if isAppleRenderer {
+            // Apple's renderer decodes and outputs through its own pipeline.
+            // No claim about bit-perfect or DAC-direct output can be made —
+            // the system mixer and any system processing are in the path.
+            if controller.dolbyRenderer?.isAC4Source == true {
+                return String(localized: "AC-4 source · no Apple decoder exists; this track cannot play through this renderer")
+            }
+            return "Apple system renderer · native bit-perfect and DSP are bypassed; system mixing applies"
+        }
         guard nativeOutputReady else { return "—" }
         if device.bitPerfectActive {
             return "Yes (exclusive integer PCM; engine DSP and system mixing bypassed)"

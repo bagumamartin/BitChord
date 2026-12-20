@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 ///    "Show all" header navigating to the full section), ordered consistently
 ///    with Mac and iPad:
 ///    Recently Played, Artists, Albums, Songs, Subscriptions, Made for You,
-///    Downloads, On Device, Playlists, and conditional WebDAV.
+///    Downloads, On Device, Playlists, and conditional WebDAV and SMB.
 struct LibraryLandingView: View {
     @Environment(\.openLibraryShelf) private var openShelf
 
@@ -78,6 +78,9 @@ struct LibraryLandingView: View {
                     if WebDavStore.shared.isConfigured {
                         webDavShelf
                     }
+                    if !SMBStore.shared.shares.isEmpty {
+                        smbShelf
+                    }
                 } else if loading && shelves.isEmpty && historySongs.isEmpty && librarySongs.isEmpty && madeForYouCards.isEmpty {
                     FeedSkeleton(padded: false)
                         .padding(.horizontal, inset)
@@ -85,6 +88,9 @@ struct LibraryLandingView: View {
                     onDeviceShelf
                     if WebDavStore.shared.isConfigured {
                         webDavShelf
+                    }
+                    if !SMBStore.shared.shares.isEmpty {
+                        smbShelf
                     }
                 } else if let error, shelves.isEmpty && historySongs.isEmpty && librarySongs.isEmpty && madeForYouCards.isEmpty {
                     EmptyStateView(
@@ -98,6 +104,9 @@ struct LibraryLandingView: View {
                     onDeviceShelf
                     if WebDavStore.shared.isConfigured {
                         webDavShelf
+                    }
+                    if !SMBStore.shared.shares.isEmpty {
+                        smbShelf
                     }
                 } else {
                     signedInShelves
@@ -227,6 +236,11 @@ struct LibraryLandingView: View {
             // 10. WebDAV (conditional)
             if WebDavStore.shared.isConfigured {
                 webDavShelf
+            }
+
+            // 11. SMB (conditional)
+            if !SMBStore.shared.shares.isEmpty {
+                smbShelf
             }
         }
     }
@@ -493,6 +507,90 @@ struct LibraryLandingView: View {
             }
             .contentMargins(.horizontal, inset, for: .scrollContent)
         }
+    }
+
+    /// The SMB shelf: one tile per configured share, each opening the SMB
+    /// page. Unlike the WebDAV shelf it links with `PushLink` rather than a
+    /// sidebar tab — `AppModel.Tab` has no SMB case, and that enum lives
+    /// outside this file.
+    private var smbShelf: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("SMB")
+                    .font(.title2.weight(.bold))
+                Spacer()
+                PushLink { SMBLibraryView() } label: {
+                    HStack(spacing: 2) {
+                        Text("Show all")
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, inset)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: tileGap) {
+                    ForEach(SMBStore.shared.shares) { share in
+                        smbShareTile(share)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .contentMargins(.horizontal, inset, for: .scrollContent)
+        }
+    }
+
+    /// One share on the landing shelf: a gradient tile with the share's name
+    /// and state, opening the SMB page.
+    private func smbShareTile(_ share: SMBShare) -> some View {
+        PushLink { SMBLibraryView() } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.16, green: 0.20, blue: 0.16),
+                                    Color(red: 0.10, green: 0.12, blue: 0.10),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Circle()
+                        .fill(.white.opacity(0.08))
+                        .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1))
+                        .frame(width: 52, height: 52)
+                    Image(systemName: "server.rack")
+                        .scaledFont(size: 22, weight: .medium)
+                        .foregroundStyle(.white)
+                }
+                .frame(width: cardSide, height: cardSide)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(share.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(share.stateLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: cardSide, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     private func songTile(

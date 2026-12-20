@@ -52,7 +52,7 @@ echo "  ok  Downloads selection uploads through the deferred-refresh batch path"
 xcrun swiftc -O -o "$bin" \
   -F "$fw" -framework BitChordShared \
   -Xlinker -rpath -Xlinker "$fw/BitChordShared.framework/Versions/A" \
-  "$repo/AppleApp/Sources/UI/WebDavStore.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" "$repo/AppleApp/Sources/UI/WebDavStore.swift" \
   "$here/webdav-verify/main.swift"
 
 WEBDAV_URL="http://localhost:$port/Music" WEBDAV_UPLOAD_SOURCE="$upload_source" "$bin"

@@ -80,6 +80,7 @@ extension PlaybackController {
         if !restoredStream {
             scrobbleArmed = false
             scrobbleSent = false
+            resonanceScrobbleSent = false
             if let id = historyVideoID {
                 QueueBuilderBridge.shared.rememberPlayed(videoId: id)
                 PlaybackTrackerBridge.shared.onPlaying(videoId: id)

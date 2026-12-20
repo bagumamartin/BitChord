@@ -121,6 +121,39 @@ extension SettingsView {
                 isOn: $playerLyricLine
             )
         }
+        rows.row("Hide Lyrics Preview", "lyrics", "preview", "hide", "strip", "sung") {
+            SettingsToggleLine(
+                glyph: .lyrics,
+                title: "Hide Lyrics Preview",
+                subtitle: "Hides the sung line under the track title",
+                isOn: Binding(
+                    get: { PlatformSettings.shared.getBoolean(key: "hide_lyrics_preview", default: false) },
+                    set: { PlatformSettings.shared.putBoolean(key: "hide_lyrics_preview", value: $0) }
+                )
+            )
+        }
+        rows.row("Keep Screen Awake", "keep awake", "screen", "awake", "idle", "timeout", "display") {
+            SettingsToggleLine(
+                glyph: .performance,
+                title: "Keep Screen Awake",
+                subtitle: "Prevents the display from sleeping while the player is open",
+                isOn: Binding(
+                    get: { PlatformSettings.shared.getBoolean(key: "keep_screen_on", default: false) },
+                    set: { PlatformSettings.shared.putBoolean(key: "keep_screen_on", value: $0) }
+                )
+            )
+        }
+        rows.row("Show Total Duration", "time", "duration", "remaining", "elapsed", "total", "timestamp") {
+            SettingsToggleLine(
+                glyph: .refreshRate,
+                title: "Show Total Duration",
+                subtitle: "Shows total track length instead of remaining time",
+                isOn: Binding(
+                    get: { PlatformSettings.shared.getBoolean(key: "show_total_duration", default: false) },
+                    set: { PlatformSettings.shared.putBoolean(key: "show_total_duration", value: $0) }
+                )
+            )
+        }
         if syncedLyrics {
             rows.row("Blur Unfocused Lyrics", "blur", "lyrics", "focus") {
                 SettingsToggleLine(glyph: .reduceBlur, title: "Blur Unfocused Lyrics",

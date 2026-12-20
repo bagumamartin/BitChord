@@ -277,7 +277,6 @@ private final class WelcomeWallStore: @unchecked Sendable {
     private let memory = NSCache<NSURL, PlatformImage>()
     private let lock = NSLock()
     private var inFlight: [URL: Task<PlatformImage?, Never>] = [:]
-    private let session: URLSession
     private let decodeQueue = DispatchQueue(
         label: "app.bitchord.BitChord.welcome-wall-decode",
         qos: .userInitiated
@@ -286,12 +285,6 @@ private final class WelcomeWallStore: @unchecked Sendable {
     init() {
         memory.totalCostLimit = 32 * 1024 * 1024
         memory.countLimit = 96
-        let configuration = URLSessionConfiguration.ephemeral
-        // Bounding lives in this store, not in a shared disk cache.
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 30
-        session = URLSession(configuration: configuration)
     }
 
     /// The decoded cover for [url], coalescing concurrent asks for the same
@@ -331,7 +324,8 @@ private final class WelcomeWallStore: @unchecked Sendable {
     }
 
     private func download(_ url: URL) async -> PlatformImage? {
-        guard let (data, response) = try? await session.data(from: url),
+        guard let session = ProxyTransport.shared.session(for: url),
+              let (data, response) = try? await session.data(from: url),
               let http = response as? HTTPURLResponse,
               http.statusCode == 200,
               !data.isEmpty,
@@ -392,7 +386,8 @@ private final class WelcomeWallStore: @unchecked Sendable {
     }
 
     private func fetchFeed(url: URL) async -> [URL]? {
-        guard let (data, response) = try? await session.data(from: url),
+        guard let session = ProxyTransport.shared.session(for: url),
+              let (data, response) = try? await session.data(from: url),
               let http = response as? HTTPURLResponse,
               http.statusCode == 200,
               data.count < 4 * 1024 * 1024,

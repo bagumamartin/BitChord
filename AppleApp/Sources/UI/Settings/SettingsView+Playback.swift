@@ -85,6 +85,27 @@ extension SettingsView {
                 )
             ).disabled(!automix)
         }
+        rows.row("LoopMix", "loopmix", "loop mix", "loop", "instrumental", "beat-matched", "beatmatch",
+                 "automix", "transition", "dj") {
+            SettingsToggleLine(
+                glyph: .automix,
+                title: "LoopMix",
+                subtitle: automix
+                    ? "Beat-matched instrumental loop transitions between compatible tracks"
+                    : "Enable Automix to use",
+                isOn: Binding(
+                    get: { controller.automixLoopMixEnabled },
+                    set: { controller.setAutomixLoopmixEnabled($0) }
+                )
+            )
+            .disabled(!automix)
+            .accessibilityHint(
+                automix
+                    ? "Allows Automix to transition between compatible tracks by beat-matching their instrumental loops"
+                    : "Enable Automix to use LoopMix"
+            )
+            if !automix { Text("Inactive · enable Automix to use LoopMix.").font(.footnote).foregroundStyle(.secondary) }
+        }
         rows.row("Skip Silence", "silence", "skip silence", "silence trimming", "gaps", "trim", "crossfade",
                  "transition", "automix", "dead air") {
             SettingsToggleLine(

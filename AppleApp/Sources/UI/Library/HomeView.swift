@@ -15,11 +15,15 @@ struct HomeView: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
     @Environment(ToastCenter.self) private var toast
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.scenePhase) private var scenePhase
     /// An externally owned scroll position, when the caller survives the view:
     /// the Mac sidebar recreates this view on every row switch, and the feed
     /// is a singleton while the reader's place in it was not (upstream hoists
     /// `homeListState` outside its tab switch for the same reason).
     var scrollPosition: Binding<ScrollPosition>? = nil
+
+    @State private var homeEditorPresented = false
 
     var body: some View {
         PageStack {
@@ -29,8 +33,26 @@ struct HomeView: View {
                     #if os(iOS)
                     // Upstream FrostedTopBar's root-page leading BitChord logo.
                     TopBarLeadingItems()
+                    ToolbarItem(placement: .topBarTrailing) {
+                        CustomizeHomeButton(isPresented: $homeEditorPresented)
+                    }
                     ToolbarItem(placement: .topBarTrailing) { TopBarAccountButton() }
+                    #elseif os(macOS)
+                    // The window's own controls are appended after the page's
+                    // items, so this sits ahead of them in the titlebar. Hidden
+                    // while the player covers the page, as Search's items are.
+                    if !appModel.nowPlayingPresented {
+                        ToolbarItem(id: "bitchord.home.customize", placement: .primaryAction) {
+                            CustomizeHomeButton(isPresented: $homeEditorPresented)
+                        }
+                    }
                     #endif
+                }
+                .sheet(isPresented: $homeEditorPresented) {
+                    HomeLayoutEditorSheet(
+                        naturalSections: editorNaturalSections,
+                        isPresented: $homeEditorPresented
+                    )
                 }
                 .refreshable { await loadFeed(force: true) }
                 .task(id: auth.sessionEpoch) { await loadFeed(force: false) }
@@ -54,6 +76,12 @@ struct HomeView: View {
                     // from this morning".
                     if let message { toast.show(message) }
                 }
+                .onChange(of: scenePhase) { _, phase in
+                    // Back from the background: Top Picks rebuilds when the
+                    // hour has turned since the row on screen was built.
+                    guard phase == .active, case .loaded(let shelves) = feed.phase else { return }
+                    Task { await loadTopPicks(shelves: shelves, force: false) }
+                }
         }
     }
 
@@ -62,21 +90,53 @@ struct HomeView: View {
     private func loadFeed(force: Bool) async {
         await feed.load(force: force, epoch: auth.sessionEpoch)
         feed.noteLoaded(duringTrackId: controller.current?.id)
+        if case .loaded(let shelves) = feed.phase {
+            await loadTopPicks(shelves: shelves, force: force)
+        }
     }
 
-    /// The page title greets the listener by the preferred name they chose in
-    /// onboarding, kept on this device only; with no name it stays "Listen
-    /// Now". Reads at appear time, so it follows the clock across launches
-    /// rather than ticking mid-session.
-    private var greetingTitle: String {
+    /// Top Picks is built from the feed's own shelves and the account's
+    /// history; the store paints what it has stored while a rebuild runs, and
+    /// only fetches the history when the row is actually stale.
+    private func loadTopPicks(shelves: [FeedShelf], force: Bool) async {
+        await TopPicksStore.shared.load(
+            shelves: shelves,
+            history: { (try? await InnertubeFeed.shared.history()) ?? [] },
+            force: force,
+            epoch: auth.sessionEpoch
+        )
+    }
+
+    /// The rows the Customize Home sheet lists: the same natural order
+    /// HomeFeedContent arranges, so the editor offers exactly what Home draws.
+    private var editorNaturalSections: [HomeSectionPref] {
+        let shelves: [FeedShelf]
+        if case .loaded(let loaded) = feed.phase { shelves = loaded } else { shelves = [] }
+        let store = TopPicksStore.shared
+        return HomeLayout.naturalSections(
+            shelves: shelves,
+            showsTopPicks: !store.picks.isEmpty || store.isLoading
+        )
+    }
+
+    /// The name the listener chose in onboarding, kept on this device only;
+    /// nil when they skipped it. Read at appear time, so it follows the clock
+    /// across launches rather than ticking mid-session.
+    private var listenerName: String? {
         let name = PlatformSettings.shared
             .getString(key: OnboardingView.preferredNameKey, default: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return "Listen Now" }
+        return name.isEmpty ? nil : name
+    }
+
+    /// The page title greets the listener by the preferred name they chose in
+    /// onboarding; with no name it stays "Listen Now", upstream's Home title.
+    private var greetingTitle: String {
+        guard let name = listenerName else { return String(localized: "Listen Now") }
         switch Calendar.current.component(.hour, from: Date()) {
-        case 5..<12: return "Good morning, \(name)"
-        case 12..<17: return "Good afternoon, \(name)"
-        default: return "Good evening, \(name)"
+        case 5..<12: return String(localized: "Good morning, \(name)")
+        case 12..<17: return String(localized: "Good afternoon, \(name)")
+        default: return String(localized: "Good evening, \(name)")
         }
     }
 
@@ -98,26 +158,20 @@ struct HomeView: View {
                     if !auth.signedIn {
                         SignInBanner { auth.loginPresented = true }
                     }
-                    ForEach(Array(shelves.enumerated()), id: \.element.id) { index, shelf in
-                        if index == 0, isRecentsShelf(shelf) {
-                            RecentShelf(shelf: shelf)
-                                .onAppear {
-                                    if shelf.id == shelves.last?.id { Task { await feed.loadMore() } }
-                                }
-                        } else if index == 0 {
-                            HeroShelf(shelf: shelf, preferTrack: true)
-                                .onAppear {
-                                    if shelf.id == shelves.last?.id { Task { await feed.loadMore() } }
-                                }
-                        } else {
-                            ShelfCarousel(shelf: shelf, preferTrack: true)
-                                .onAppear {
-                                    if shelf.id == shelves.last?.id {
-                                        Task { await feed.loadMore() }
-                                    }
-                                }
-                        }
-                    }
+                    HomeFeedContent(
+                        shelves: shelves,
+                        topPicks: TopPicksStore.shared.picks,
+                        topPicksLoading: TopPicksStore.shared.isLoading,
+                        listenerName: listenerName
+                    )
+                    // Pagination: where the last shelf's onAppear trigger used
+                    // to sit, a sentinel now asks for the next page as it
+                    // scrolls into view; loadMore itself guards on the feed
+                    // having a continuation to spend.
+                    Color.clear
+                        .frame(height: 1)
+                        .accessibilityHidden(true)
+                        .onAppear { Task { await feed.loadMore() } }
                     if feed.loadingMore {
                         ProgressView("Loading more")
                             .frame(maxWidth: .infinity)
@@ -141,15 +195,6 @@ struct HomeView: View {
             }
             .modifier(ExternalScrollPosition(position: scrollPosition))
         }
-    }
-
-    /// Upstream's `RECENTS_TITLE` — the first shelf is a recents rail when the
-    /// service titles it so, matched case-insensitively like upstream.
-    private func isRecentsShelf(_ shelf: FeedShelf) -> Bool {
-        let title = shelf.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // Accept the earlier Apple bridge title as well as upstream's canonical
-        // "Recents" so the feed keeps the four-row treatment.
-        return title == "recents" || title == "recently played"
     }
 }
 

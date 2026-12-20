@@ -74,7 +74,7 @@ extension NowPlayingView {
                         .accessibilityLabel(status)
                     Spacer(minLength: 0)
                 }
-                Text(remainingLabel)
+                Text(trailingTimeLabel)
                     .frame(minWidth: 48, alignment: .trailing)
             }
             .font(.caption.monospacedDigit().weight(.medium))
@@ -83,8 +83,18 @@ extension NowPlayingView {
         }
     }
 
-    private var remainingLabel: String {
-        guard controller.duration > 0 else { return "-0:00" }
+    /// The trailing timestamp: remaining time by default, or the track's total
+    /// duration when `show_total_duration` is on — upstream's
+    /// `AppSettings.showTotalDuration`, which swaps the `-remaining` readout
+    /// for the full length so a listener planning around a track sees the
+    /// number they asked for.
+    private var trailingTimeLabel: String {
+        guard controller.duration > 0 else {
+            return showTotalDuration ? "0:00" : "-0:00"
+        }
+        if showTotalDuration {
+            return Self.timestamp(controller.duration)
+        }
         return "-\(Self.timestamp(max(0, controller.duration - controller.position)))"
     }
 
@@ -303,10 +313,18 @@ extension NowPlayingView {
     }
 
     func nerdLine(_ nerd: NerdStatsRec) -> String {
-        var parts = [nerd.codec]
-        if nerd.kbps > 0 { parts.append("\(nerd.kbps) kbps") }
-        if nerd.bitDepth > 0 { parts.append("\(nerd.bitDepth)-bit") }
-        if nerd.sampleRate > 0 { parts.append("\(nerd.sampleRate) Hz") }
+        // DSD's bit depth and sample rate in the nerd stats are the decimator's
+        // output (1-bit, 176.4 kHz float), not the source's, so a DSD track
+        // names its source format instead of those figures.
+        var parts: [String] = []
+        if let dsd = DsdTrackFormat.label(codec: nerd.codec, sourcePath: controller.current?.source) {
+            parts.append(dsd)
+        } else {
+            parts.append(nerd.codec)
+            if nerd.kbps > 0 { parts.append("\(nerd.kbps) kbps") }
+            if nerd.bitDepth > 0 { parts.append("\(nerd.bitDepth)-bit") }
+            if nerd.sampleRate > 0 { parts.append("\(nerd.sampleRate) Hz") }
+        }
         if nerd.channels > 0 { parts.append("\(nerd.channels) ch") }
         if let source = controller.playbackSourceName { parts.append(source) }
         if controller.racingLossless { parts.append("Upgrading Quality") }

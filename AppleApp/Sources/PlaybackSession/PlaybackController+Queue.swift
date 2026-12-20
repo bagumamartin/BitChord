@@ -88,6 +88,7 @@ extension PlaybackController {
         playbackContextID = contextID
         shuffleEnabled = useShuffle
         queueEditRevision &+= 1
+        queueUndoManager.invalidate()
         autoplayRefresh.invalidate()
         restoredStart = nil
         repeatAllStash = []
@@ -481,6 +482,7 @@ extension PlaybackController {
         let at = min(playingIndex + 1, queue.count)
         queue.insert(contentsOf: prepared, at: at)
         queueEditRevision &+= 1
+        queueUndoManager.invalidate()
         persistSession()
         // As `addToQueue`: "play next" on an idle player is a request to play.
         if wasEmpty, isIdle {
@@ -523,6 +525,7 @@ extension PlaybackController {
         copy.insert(item, at: insertAt)
         queue = copy
         queueEditRevision &+= 1
+        queueUndoManager.invalidate()
         persistSession()
         syncEngineQueueNext()
     }
@@ -562,6 +565,7 @@ extension PlaybackController {
         let at = min(autoplaySectionStart, queue.count)
         queue.insert(entry, at: at)
         queueEditRevision &+= 1
+        queueUndoManager.invalidate()
         persistSession()
         if wasEmpty, isIdle {
             // Nothing was playing and nothing was queued: this is the queue.
@@ -595,5 +599,174 @@ extension PlaybackController {
     func noteLocalIntent() {
         guard intentSuppression == 0 else { return }
         onLocalIntent?()
+    }
+
+    // MARK: - Queue parity: bulk removal with undo, section actions
+
+    /// Removes the queue entries at `indices`, recording an undo so the
+    /// listener can restore them from the notice. The current track is never
+    /// removed by this path — callers filter it out, matching upstream where
+    /// the playing row is not part of the removable set.
+    ///
+    /// Returns the undo token if a removal happened and an undo was recorded.
+    @discardableResult
+    func removeQueueEntriesWithUndo(at indices: IndexSet) -> String? {
+        noteLocalIntent()
+        let adjusted = indices.filter { $0 != playingIndex && queue.indices.contains($0) }
+        guard !adjusted.isEmpty else { return nil }
+
+        let beforeQueue = queue
+        let beforePlayingIndex = playingIndex
+        let beforePosition = position
+
+        let removedIds = Set(adjusted.map { queue[$0].id })
+        queue.remove(atOffsets: IndexSet(adjusted))
+        removedIds.forEach { QualityUpgrade.forget($0) }
+        playingIndex -= adjusted.filter { $0 < playingIndex }.count
+        playingIndex = min(playingIndex, max(0, queue.count - 1))
+        queueEditRevision &+= 1
+        persistSession()
+        syncEngineQueueNext()
+
+        let removedCount = adjusted.count
+        let token = UUID().uuidString
+        let edit = QueueUndoEdit(
+            token: token,
+            beforeQueue: beforeQueue,
+            beforePlayingIndex: beforePlayingIndex,
+            beforePosition: beforePosition,
+            removedCurrent: false,
+            afterQueue: queue,
+            afterPlayingIndex: playingIndex,
+            expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
+            message: removedCount == 1
+                ? "Removed \(beforeQueue[adjusted.first!].title)"
+                : "Removed \(removedCount) songs"
+        )
+        queueUndoManager.record(edit)
+        return token
+    }
+
+    /// Single-row removal with undo, mirroring upstream `removeQueueItemWithUndo`.
+    @discardableResult
+    func removeQueueItemWithUndo(at index: Int) -> String? {
+        removeQueueEntriesWithUndo(at: IndexSet(integer: index))
+    }
+
+    /// Clears everything after the current track, with undo. Upstream's
+    /// `clearUserQueueWithUndo` only clears the user-queued section; here the
+    /// manual + autoplay tail is cleared together, matching the existing
+    /// `clearUpcoming` semantics this wraps.
+    @discardableResult
+    func clearUpcomingWithUndo() -> String? {
+        noteLocalIntent()
+        guard playingIndex + 1 < queue.count else { return nil }
+
+        let beforeQueue = queue
+        let beforePlayingIndex = playingIndex
+        let beforePosition = position
+
+        let removed = queue[(playingIndex + 1)...]
+        removed.forEach { QualityUpgrade.forget($0.id) }
+        queue.removeSubrange((playingIndex + 1)...)
+        queueEditRevision &+= 1
+        persistSession()
+        syncEngineQueueNext()
+
+        let token = UUID().uuidString
+        let edit = QueueUndoEdit(
+            token: token,
+            beforeQueue: beforeQueue,
+            beforePlayingIndex: beforePlayingIndex,
+            beforePosition: beforePosition,
+            removedCurrent: false,
+            afterQueue: queue,
+            afterPlayingIndex: playingIndex,
+            expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
+            message: "Queue cleared"
+        )
+        queueUndoManager.record(edit)
+        return token
+    }
+
+    /// Restores the queue to its state before the edit identified by `token`.
+    /// Only valid while the queue still matches the post-edit snapshot; any
+    /// intervening mutation invalidates the undo (checked by the manager).
+    func undoQueueEdit(token: String) {
+        guard let edit = queueUndoManager.consume(
+            token: token,
+            currentQueue: queue,
+            currentPlayingIndex: playingIndex
+        ) else { return }
+
+        noteLocalIntent()
+        let savedPosition = position
+        queue = edit.beforeQueue
+        playingIndex = edit.beforePlayingIndex
+        queueEditRevision &+= 1
+
+        // If the removed set included the current track, restore the position
+        // too; otherwise leave the playhead where the listener has taken it.
+        if edit.removedCurrent {
+            position = edit.beforePosition
+        } else {
+            position = savedPosition
+        }
+
+        persistSession()
+        syncEngineQueueNext()
+
+        // The restored current entry may differ from what the engine has
+        // loaded; reload if so.
+        if queue.indices.contains(playingIndex), current?.id != queue[playingIndex].id {
+            loadCurrent(playingIndex, startAt: position)
+        }
+    }
+
+    /// Invalidates any pending queue undo. Called on queue mutations that are
+    /// not themselves undoable (reorders, adds, track changes) so a stale
+    /// inverse cannot be applied on top of a changed queue.
+    func invalidateQueueUndo() {
+        queueUndoManager.invalidate()
+    }
+
+    // MARK: - Section identity for "add all to playlist"
+
+    /// The stable selection key for a queue row: entry id plus queue index as
+    /// a tiebreaker for duplicate entries of the same song.
+    func selectionKey(forQueueIndex index: Int) -> String {
+        guard queue.indices.contains(index) else { return "" }
+        return "\(queue[index].id)#\(index)"
+    }
+
+    /// All selection keys currently valid in the queue, for pruning stale
+    /// selections after a mutation.
+    var allSelectionKeys: Set<String> {
+        Set(queue.indices.map { selectionKey(forQueueIndex: $0) })
+    }
+
+    /// The queue entries in a section, for "add all to playlist". Sections
+    /// match the UI: history (played), manual upcoming, and autoplay upcoming.
+    enum QueueSection: Sendable {
+        case history
+        case manual
+        case autoplay
+    }
+
+    func entries(in section: QueueSection) -> [QueueEntry] {
+        switch section {
+        case .history:
+            guard playingIndex > 0 else { return [] }
+            return Array(queue.prefix(min(playingIndex, queue.count)))
+        case .manual:
+            let start = firstMovableQueueIndex
+            let end = autoplaySectionStart
+            guard start < end, end <= queue.count else { return [] }
+            return Array(queue[start..<end])
+        case .autoplay:
+            let start = autoplaySectionStart
+            guard start < queue.count else { return [] }
+            return Array(queue[start...])
+        }
     }
 }

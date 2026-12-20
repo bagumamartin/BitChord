@@ -3,6 +3,11 @@ import Observation
 import CryptoKit
 import BitChordShared
 
+private struct DownloadLyrics: Sendable {
+    let plain: String?
+    let synced: String?
+}
+
 struct DownloadedTrack: Identifiable, Hashable {
     let path: String
     var title: String
@@ -129,13 +134,10 @@ final class DownloadStore {
                 case .success(let restoredIndex):
                     self.index = restoredIndex
                     self.historyOriginsByPath = nil
-                    self.jobs = restoredIndex.jobs.map { job in
-                        var job = job
-                        if job.status == .running { job.status = .queued }
-                        return job
-                    }
-                    self.refreshDownloadedEntryKeys()
+                    self.jobs = Self.recoveredJobs(restoredIndex.jobs)
                     self.writable = true
+                    self.reconcileRecoveredJobs()
+                    self.refreshDownloadedEntryKeys()
                 case .failure:
                     PlaybackDebugLog.shared.record("download index unavailable; downloads kept unchanged")
                 }
@@ -156,16 +158,13 @@ final class DownloadStore {
                 index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: indexURL))
                 guard index.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
             }
-            jobs = index.jobs.map { job in
-                var job = job
-                if job.status == .running { job.status = .queued }
-                return job
-            }
+            jobs = Self.recoveredJobs(index.jobs)
         } catch {
             // A corrupt/newer index must not authorize deletion or overwrite.
             writable = false
             PlaybackDebugLog.shared.record("download index unavailable: \(error)")
         }
+        if writable { reconcileRecoveredJobs() }
         if startWorker || legacyDirectory != nil { migrateLegacy() }
         refreshDownloadedEntryKeys()
         if startWorker {
@@ -184,6 +183,38 @@ final class DownloadStore {
         return true
     }
 
+    nonisolated private static func recoveredJobs(_ jobs: [Job]) -> [Job] {
+        jobs.map { job in
+            var job = job
+            if job.status == .running {
+                // A process death is not a failed attempt and must not leave a
+                // stale backoff or network marker suppressing the recovered run.
+                job.status = .queued
+                job.retryAt = nil
+                job.requiresNetwork = nil
+            }
+            return job
+        }
+    }
+
+    @discardableResult private func reconcileRecoveredJobs() -> Bool {
+        var changed = false
+        for i in jobs.indices where jobs[i].status == .queued {
+            guard let assetID = index.bindings[jobs[i].id],
+                  let asset = index.assets[assetID], valid(asset) else { continue }
+            jobs[i].status = .done
+            jobs[i].message = nil; jobs[i].cancelled = false
+            jobs[i].retryAt = nil; jobs[i].requiresNetwork = nil
+            changed = true
+        }
+        if changed { refreshDownloadedEntryKeys(); persist() }
+        return changed
+    }
+
+    nonisolated private static func sidecarURL(for path: String) -> URL {
+        URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("lrc")
+    }
+
     nonisolated private static func readIndex(directory: URL, legacyFolder: URL) -> Result<Index, Error> {
         do {
             try FileManager.default.createDirectory(at: directory.appendingPathComponent("audio"), withIntermediateDirectories: true)
@@ -197,6 +228,12 @@ final class DownloadStore {
             for (id, asset) in index.assets where asset.managed {
                 let current = directory.appendingPathComponent("audio").appendingPathComponent(URL(fileURLWithPath: asset.path).lastPathComponent)
                 if asset.path != current.path, FileManager.default.fileExists(atPath: current.path), hashFile(current.path) == asset.sha256 {
+                    let previousSidecar = Self.sidecarURL(for: asset.path)
+                    let currentSidecar = Self.sidecarURL(for: current.path)
+                    if FileManager.default.fileExists(atPath: previousSidecar.path),
+                       !FileManager.default.fileExists(atPath: currentSidecar.path) {
+                        try? FileManager.default.copyItem(at: previousSidecar, to: currentSidecar)
+                    }
                     var moved = asset; moved.path = current.path; index.assets[id] = moved; rebased = true
                 }
             }
@@ -504,9 +541,10 @@ final class DownloadStore {
         }
     }
     @discardableResult func retry(_ id: String) -> RequestResult {
+        if afterRestore({ _ = self.retry(id) }) { return .started }
         guard let i = jobs.firstIndex(where: { $0.id == id && $0.status == .failed }) else { return .alreadyExists }
         jobs[i].status = .queued; jobs[i].attempts = 0; jobs[i].retryAt = nil; jobs[i].cancelled = false
-        jobs[i].message = nil
+        jobs[i].message = nil; jobs[i].requiresNetwork = nil
         persist(); pump()
         if NetworkQuality.shared.metered && PlatformSettings.shared.getBoolean(key: "wifi_only_downloads", default: true) {
             return .blockedByWifiOnly
@@ -514,15 +552,26 @@ final class DownloadStore {
         return .started
     }
     func cancel(_ id: String, restartWorker: Bool = true) {
+        if afterRestore({ self.cancel(id, restartWorker: restartWorker) }) { return }
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        backend.cancel(id: jobs[i].runID)
-        tasks[id]?.cancel(); tasks.removeValue(forKey: id)
-        taskVersions[id] = nil
+        guard jobs[i].status == .queued || jobs[i].status == .running else { return }
+        let runID = jobs[i].runID
+        // Publish the terminal state before cancelling the backend. A callback
+        // from the old worker then fails the runID/status guards below.
         jobs[i].runID = UUID().uuidString; jobs[i].status = .failed; jobs[i].cancelled = true; jobs[i].message = "Cancelled"
-        jobs[i].resolved = nil
+        jobs[i].resolved = nil; jobs[i].requiresNetwork = nil; jobs[i].retryAt = nil
+        tasks.removeValue(forKey: id)?.cancel()
+        taskVersions[id] = nil
+        backend.cancel(id: runID)
         persist(); if restartWorker { pump() }
     }
-    func cancelAll() { if afterRestore({ self.cancelAll() }) { return }; for id in jobs.filter({ $0.status == .queued || $0.status == .running }).map(\.id) { cancel(id) } }
+    func cancelAll() {
+        if afterRestore({ self.cancelAll() }) { return }
+        for id in jobs.filter({ $0.status == .queued || $0.status == .running }).map(\.id) {
+            cancel(id, restartWorker: false)
+        }
+        pump()
+    }
     func clearFinishedJobs() { if afterRestore({ self.clearFinishedJobs() }) { return }; jobs.removeAll { $0.status == .done || $0.status == .failed }; persist() }
     func delete(_ path: String) {
         if afterRestore({ self.delete(path) }) { return }
@@ -550,7 +599,11 @@ final class DownloadStore {
                     OfflineArtworkStore.remove(audioPath: asset.path)
                     artworkBackfills.removeValue(forKey: asset.id)?.cancel()
                 } catch { PlaybackDebugLog.shared.record("private download deletion deferred: \(error)"); continue }
-                try? FileManager.default.removeItem(atPath: URL(fileURLWithPath: asset.path).deletingPathExtension().appendingPathExtension("lrc").path)
+                let sidecar = Self.sidecarURL(for: asset.path)
+                let sharedSidecar = index.assets.values.contains {
+                    $0.id != asset.id && Self.sidecarURL(for: $0.path) == sidecar
+                }
+                if !sharedSidecar { try? FileManager.default.removeItem(at: sidecar) }
             }
             index.assets.removeValue(forKey: asset.id)
             removedAsset = true
@@ -567,11 +620,13 @@ final class DownloadStore {
         if NetworkQuality.shared.connected && !networkAllowed {
             var changed = false
             for i in jobs.indices where jobs[i].status == .running {
-                backend.pause(id: jobs[i].runID)
-                tasks.removeValue(forKey: jobs[i].id)?.cancel()
-                taskVersions[jobs[i].id] = nil
-                // Keep the transfer identity so URLSession resume data can be adopted.
-                jobs[i].status = .queued; jobs[i].attempts = max(0, jobs[i].attempts - 1)
+                let id = jobs[i].id, runID = jobs[i].runID
+                // Keep the transfer identity so URLSession resume data can be
+                // adopted, but make the queued state visible before pause callbacks.
+                jobs[i].status = .queued; jobs[i].attempts = max(0, jobs[i].attempts - 1); jobs[i].retryAt = nil
+                tasks.removeValue(forKey: id)?.cancel()
+                taskVersions[id] = nil
+                backend.pause(id: runID)
                 changed = true
             }
             if changed { persist() }
@@ -588,26 +643,37 @@ final class DownloadStore {
                 guard let self else { return }
                 do { try await self.transfer(job, version: version) }
                 catch {
-                    if let i = self.jobs.firstIndex(where: { $0.id == id && $0.runID == job.runID && $0.status == .running }), !Task.isCancelled {
-                        let failure = error as NSError
-                        if NetworkQuality.shared.connected, job.entry.source.hasPrefix("yt:"), self.jobs[i].resolved?.provider.hasPrefix("source:") == true,
-                           (failure.domain == "Download" || (failure.domain == NSURLErrorDomain && failure.code == URLError.cannotDecodeContentData.rawValue)) {
-                            self.jobs[i].youtubeFallback = true
-                        }
-                        self.jobs[i].message = PlaybackDebugLog.sanitize(error.localizedDescription)
-                        if !NetworkQuality.shared.connected {
-                            self.jobs[i].requiresNetwork = true
+                    if let i = self.jobs.firstIndex(where: { $0.id == id && $0.runID == job.runID && $0.status == .running }) {
+                        if Task.isCancelled {
+                            // Explicit cancellation and policy pauses change the
+                            // runID/status before cancelling, so this is an
+                            // interrupted worker that still needs recovery.
                             self.jobs[i].status = .queued
                             self.jobs[i].attempts = max(0, self.jobs[i].attempts - 1)
                             self.jobs[i].retryAt = nil
+                            self.jobs[i].requiresNetwork = NetworkQuality.shared.connected ? nil : true
                         } else {
-                            self.jobs[i].status = self.jobs[i].attempts < 3 ? .queued : .failed
-                            self.jobs[i].retryAt = Date().addingTimeInterval(pow(2, Double(self.jobs[i].attempts)) * 2)
+                            let failure = error as NSError
+                            if NetworkQuality.shared.connected, job.entry.source.hasPrefix("yt:"), self.jobs[i].resolved?.provider.hasPrefix("source:") == true,
+                               (failure.domain == "Download" || (failure.domain == NSURLErrorDomain && failure.code == URLError.cannotDecodeContentData.rawValue)) {
+                                self.jobs[i].youtubeFallback = true
+                            }
+                            self.jobs[i].message = PlaybackDebugLog.sanitize(error.localizedDescription)
+                            if !NetworkQuality.shared.connected {
+                                self.jobs[i].requiresNetwork = true
+                                self.jobs[i].status = .queued
+                                self.jobs[i].attempts = max(0, self.jobs[i].attempts - 1)
+                                self.jobs[i].retryAt = nil
+                            } else {
+                                self.jobs[i].status = self.jobs[i].attempts < 3 ? .queued : .failed
+                                self.jobs[i].retryAt = Date().addingTimeInterval(pow(2, Double(self.jobs[i].attempts)) * 2)
+                            }
+                            PlaybackDebugLog.shared.record("download failed: \(error)", about: id)
                         }
-                        PlaybackDebugLog.shared.record("download failed: \(error)", about: id)
                     }
                 }
-                if self.taskVersions[id] == version { self.tasks.removeValue(forKey: id); self.taskVersions[id] = nil }
+                guard self.taskVersions[id] == version else { return }
+                self.tasks.removeValue(forKey: id); self.taskVersions[id] = nil
                 self.persist(); self.refresh(); self.pump()
             }
         }
@@ -620,10 +686,27 @@ final class DownloadStore {
                 self.activity(for: job.entry)?.update(received: received, total: total)
             }
         }
-        let restored = job.resolved != nil ? try await backend.restoreTransfer(id: job.runID, progress: progress) : nil
-        let payload = restored == nil ? try await backend.resolve(job.entry, quality: job.quality, youtubeFallback: job.youtubeFallback == true) : nil
+        let restored = try await backend.restoreTransfer(id: job.runID, progress: progress)
+        let payload: String?
+        if restored != nil {
+            // The bytes already exist; only recreate metadata if an older
+            // index did not save it with the job.
+            payload = job.resolved == nil ? try await backend.resolve(job.entry, quality: job.quality, youtubeFallback: job.youtubeFallback == true) : nil
+        } else {
+            // No completed file means a retry needs a fresh, unexpired URL.
+            payload = try await backend.resolve(job.entry, quality: job.quality, youtubeFallback: job.youtubeFallback == true)
+        }
         try Task.checkCancellation()
-        var hit = try payload.map { try JSONDecoder().decode(ResolvedDownload.self, from: Data($0.utf8)) } ?? job.resolved!
+        var hit: ResolvedDownload
+        if restored != nil, let saved = job.resolved {
+            hit = saved
+        } else if let payload {
+            hit = try JSONDecoder().decode(ResolvedDownload.self, from: Data(payload.utf8))
+        } else if let saved = job.resolved {
+            hit = saved
+        } else {
+            throw DownloadError("Download resolved without rendition metadata")
+        }
         if hit.provider.hasPrefix("custom:") { hit.provider = "custom:" + Self.digest(hit.provider) }
         var cached: String?
         if restored == nil, hit.provider == "youtube" {
@@ -645,8 +728,11 @@ final class DownloadStore {
                 try Task.checkCancellation()
                 existing.recordingVerified = true; index.assets[assetId] = existing
             }
-            finishJob(job, asset: existing); persist(); backend.finish(id: job.runID); return
+            guard finishJob(job, asset: existing) else { return }
+            persist(); backend.finish(id: job.runID); return
         }
+        let lyricLookup = beginLyricLookup(job: job, videoId: hit.youtubeVideoId ?? job.entry.videoId ?? job.entry.id)
+        defer { lyricLookup.cancel() }
         transferring.insert(assetId); defer { transferring.remove(assetId) }
         if let i = jobs.firstIndex(where: { $0.id == job.id && $0.runID == job.runID }) {
             var metadata = hit; metadata.url = ""; metadata.headers = nil
@@ -662,7 +748,10 @@ final class DownloadStore {
         }
         var retainDownloadedFile = false
         defer {
-            if path != index.assets[assetId]?.path && !retainDownloadedFile && !(Task.isCancelled && backend.hasCompletedTransfer(id: job.runID)) { discardTemporary(path) }
+            let current = jobs.first(where: { $0.id == job.id })
+            let keepForRecovery = current?.runID == job.runID && current?.cancelled == false &&
+                (retainDownloadedFile || (Task.isCancelled && backend.hasCompletedTransfer(id: job.runID)))
+            if path != index.assets[assetId]?.path && !keepForRecovery { discardTemporary(path) }
         }
         try Task.checkCancellation()
         guard jobs.contains(where: { $0.id == job.id && $0.runID == job.runID && $0.status == .running }) else { return }
@@ -681,9 +770,15 @@ final class DownloadStore {
         defer { if index.assets[assetId] == nil { try? FileManager.default.removeItem(at: destination); OfflineArtworkStore.remove(audioPath: destination.path) } }
         if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
         try FileManager.default.moveItem(atPath: path, toPath: destination.path)
+        copySidecarIfMissing(from: URL(fileURLWithPath: path), to: destination)
         DiskCache.allowLockedPlayback(destination)
+        let lyrics = await waitForLyrics(lyricLookup)
+        try Task.checkCancellation()
+        writeLyricsSidecar(at: destination, plain: lyrics.plain, synced: lyrics.synced)
         let hash = await Task.detached(priority: .utility) {
-            _ = writeTrackTags(path: destination.path, title: job.entry.title, artist: job.entry.artist, album: job.entry.albumName ?? "", artwork: artwork.flatMap(OfflineArtworkStore.normalized) ?? Data())
+            _ = writeTrackTagsWithLyrics(path: destination.path, title: job.entry.title, artist: job.entry.artist,
+                album: job.entry.albumName ?? "", artwork: artwork.flatMap(OfflineArtworkStore.normalized) ?? Data(),
+                plainLyrics: lyrics.plain, syncedLyrics: lyrics.synced)
             return Self.hashFile(destination.path)
         }.value
         try Task.checkCancellation()
@@ -700,23 +795,77 @@ final class DownloadStore {
         let asset = Asset(id: assetId, path: destination.path, provider: hit.provider, recordingIdentity: identity, codec: codec,
                           kbps: hit.kbps ?? 0, lossless: hit.lossless ?? false, youtubeVideoId: hit.youtubeVideoId,
                           bytes: bytes.int64Value, sha256: hash, entry: savedEntry, managed: true, sampleRate: hit.sampleRate, bitDepth: hit.bitDepth, quality: job.quality, recordingVerified: true)
-        index.assets[assetId] = asset; finishJob(job, asset: asset); persist()
+        index.assets[assetId] = asset
+        guard finishJob(job, asset: asset) else {
+            index.assets.removeValue(forKey: assetId)
+            return
+        }
+        persist()
         backend.finish(id: job.runID)
-        LyricsTagBridge.shared.embedSidecar(audioPath: destination.path, videoId: hit.youtubeVideoId ?? job.entry.id,
-            title: job.entry.title, artist: job.entry.artist, durationMs: Int64(job.entry.durationSeconds * 1000), album: job.entry.albumName,
-            callback: EmbedSidecarAdapter { _, _ in })
         if PlatformSettings.shared.getBoolean(key: "export_downloads", default: false) {
-            try FileManager.default.createDirectory(at: legacyFolder, withIntermediateDirectories: true)
-            let name = job.entry.title.replacingOccurrences(of: "/", with: "-")
-            let exported = legacyFolder.appendingPathComponent("\(name)-\(assetId.prefix(12))").appendingPathExtension(ext)
-            if !FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.copyItem(at: destination, to: exported) }
+            do {
+                try FileManager.default.createDirectory(at: legacyFolder, withIntermediateDirectories: true)
+                let name = job.entry.title.replacingOccurrences(of: "/", with: "-")
+                let exported = legacyFolder.appendingPathComponent("\(name)-\(assetId.prefix(12))").appendingPathExtension(ext)
+                if !FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.copyItem(at: destination, to: exported) }
+                copySidecarIfMissing(from: destination, to: exported)
+            } catch {
+                PlaybackDebugLog.shared.record("download export failed; private asset retained: \(error)", about: job.id)
+            }
         }
         PlaybackDebugLog.shared.record("download saved provider=\(hit.provider) codec=\(codec) bytes=\(bytes)", about: job.id)
     }
-    private func finishJob(_ job: Job, asset: Asset) {
-        guard let i = jobs.firstIndex(where: { $0.id == job.id && $0.runID == job.runID }) else { return }
-        index.bindings[job.id] = asset.id; jobs[i].status = .done; jobs[i].message = nil
+    private func beginLyricLookup(job: Job, videoId: String) -> LyricLookup {
+        let lookup = LyricLookup()
+        backend.lookupLyrics(for: job.entry, videoId: videoId) { plain, enhanced in
+            lookup.complete(plain: plain, synced: enhanced)
+        }
+        return lookup
+    }
+
+    private func waitForLyrics(_ lookup: LyricLookup) async -> DownloadLyrics {
+        return await withTaskCancellationHandler {
+            await lookup.wait()
+        } onCancel: {
+            lookup.cancel()
+        }
+    }
+
+    private func copySidecarIfMissing(from sourceAudio: URL, to destinationAudio: URL) {
+        let source = Self.sidecarURL(for: sourceAudio.path)
+        let destination = Self.sidecarURL(for: destinationAudio.path)
+        guard FileManager.default.fileExists(atPath: source.path),
+              !FileManager.default.fileExists(atPath: destination.path) else { return }
+        try? FileManager.default.copyItem(at: source, to: destination)
+    }
+
+    private func writeLyricsSidecar(at audio: URL, plain: String?, synced: String?) {
+        let sidecar = Self.sidecarURL(for: audio.path)
+        let enhanced = synced?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? synced : nil
+        if let enhanced {
+            try? enhanced.write(to: sidecar, atomically: true, encoding: .utf8)
+            return
+        }
+        guard let plain, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let existing = try? String(contentsOf: sidecar, encoding: .utf8), Self.containsWordTimings(existing) {
+            return
+        }
+        try? plain.write(to: sidecar, atomically: true, encoding: .utf8)
+    }
+
+    private static func containsWordTimings(_ text: String) -> Bool {
+        text.range(of: #"<\d{1,3}:\d{2}[.:]\d{1,3}>"#, options: .regularExpression) != nil
+    }
+
+    @discardableResult private func finishJob(_ job: Job, asset: Asset) -> Bool {
+        guard let i = jobs.firstIndex(where: {
+            $0.id == job.id && $0.runID == job.runID && $0.status == .running
+        }) else { return false }
+        index.bindings[job.id] = asset.id
+        jobs[i].status = .done; jobs[i].message = nil; jobs[i].cancelled = false
+        jobs[i].retryAt = nil; jobs[i].requiresNetwork = nil
         refreshDownloadedEntryKeys()
+        return true
     }
     private func discardTemporary(_ path: String) { for path in [path, path + ".len", path + ".grow", path + ".complete"] { try? FileManager.default.removeItem(atPath: path) } }
     struct ResolvedDownload: Codable {
@@ -726,8 +875,37 @@ final class DownloadStore {
     private struct DownloadError: LocalizedError { let message: String; init(_ message: String) { self.message = message }; var errorDescription: String? { message } }
 }
 private extension String { var downloadNonEmpty: String? { isEmpty ? nil : self } }
-private final class EmbedSidecarAdapter: LyricsTagBridgeEmbedCallback {
-    let handler: (String?, String?) -> Void
-    init(_ handler: @escaping (String?, String?) -> Void) { self.handler = handler }
-    func onResult(plain: String?, enhanced: String?) { handler(plain, enhanced) }
+
+private final class LyricLookup: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<DownloadLyrics, Never>?
+    private var result: DownloadLyrics?
+    private var completed = false
+
+    func wait() async -> DownloadLyrics {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let result {
+                lock.unlock()
+                continuation.resume(returning: result)
+            } else {
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
+    }
+
+    func complete(plain: String?, synced: String?) {
+        let result = DownloadLyrics(plain: plain, synced: synced)
+        lock.lock()
+        guard !completed else { lock.unlock(); return }
+        completed = true
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: result)
+    }
+
+    func cancel() { complete(plain: nil, synced: nil) }
 }

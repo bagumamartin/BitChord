@@ -651,6 +651,7 @@ struct ResolvedDashRepresentation: Sendable {
     let isDolbyAtmos: Bool // JOC declared
     let isDolbyDigitalPlus: Bool // ec-3 without JOC
     let isDolbyDigital: Bool // ac-3
+    let isDolbyAC4: Bool // ac-4 — recognised, but no Apple decoder exists
     let isLossless: Bool // flac, alac, etc.
     let baseURL: URL
     let initializationSegment: DashSegment?
@@ -662,6 +663,7 @@ struct ResolvedDashRepresentation: Sendable {
         if isDolbyAtmos { return "Dolby Atmos" }
         if isDolbyDigitalPlus { return "Dolby Digital Plus" }
         if isDolbyDigital { return "Dolby Digital" }
+        if isDolbyAC4 { return "Dolby AC-4" }
         if isLossless {
             let rate = audioSamplingRate.map { "\($0 / 1000) kHz" } ?? ""
             return "Lossless \(rate)".trimmingCharacters(in: .whitespaces)

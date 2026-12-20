@@ -7,19 +7,115 @@ import UIKit
 import AppKit
 #endif
 
+/// A settings row: glyph, title, optional subtitle, optional badge, trailing view.
+///
+/// The title and subtitle are `LocalizedStringKey`, not `String`: a call site
+/// passing a UI phrase as a literal should get the translation from the catalog,
+/// and a plain `String` parameter would render it verbatim. The
+/// `@_disfavoredOverload` initializers keep a verbatim path for runtime values
+/// (a username, a version string, a server's answer) — the same pattern
+/// `EmptyStateView` uses. Without `@_disfavoredOverload` a string literal would
+/// resolve to the `StringProtocol` initializer (a literal's default type is
+/// `String`) and every row would stop being localized.
 struct SettingsLine<Trailing: View>: View {
     var glyph: SettingsGlyph.Kind
-    var title: String
-    var subtitle: String? = nil
+    var title: LocalizedStringKey
+    var verbatimTitle: String?
+    var subtitle: LocalizedStringKey?
+    var verbatimSubtitle: String?
     var badge: String? = nil
     @ViewBuilder var trailing: () -> Trailing
+
+    init(
+        glyph: SettingsGlyph.Kind,
+        title: LocalizedStringKey,
+        subtitle: LocalizedStringKey? = nil,
+        badge: String? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.glyph = glyph
+        self.title = title
+        self.verbatimTitle = nil
+        self.subtitle = subtitle
+        self.verbatimSubtitle = nil
+        self.badge = badge
+        self.trailing = trailing
+    }
+
+    /// Dynamic title, catalog subtitle.
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: S,
+        subtitle: LocalizedStringKey? = nil,
+        badge: String? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.glyph = glyph
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self.subtitle = subtitle
+        self.verbatimSubtitle = nil
+        self.badge = badge
+        self.trailing = trailing
+    }
+
+    /// Catalog title, dynamic subtitle.
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: LocalizedStringKey,
+        subtitle: S,
+        badge: String? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.glyph = glyph
+        self.title = title
+        self.verbatimTitle = nil
+        self.subtitle = nil
+        self.verbatimSubtitle = String(subtitle)
+        self.badge = badge
+        self.trailing = trailing
+    }
+
+    /// Both dynamic.
+    @_disfavoredOverload
+    init<S1: StringProtocol, S2: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: S1,
+        subtitle: S2?,
+        badge: String? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.glyph = glyph
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self.subtitle = nil
+        self.verbatimSubtitle = subtitle.map { String($0) }
+        self.badge = badge
+        self.trailing = trailing
+    }
+
+    private var titleLabel: Text {
+        verbatimTitle.map { Text(verbatim: $0) } ?? Text(title)
+    }
+
+    private var subtitleLabel: Text? {
+        if let verbatimSubtitle, !verbatimSubtitle.isEmpty {
+            return Text(verbatim: verbatimSubtitle)
+        }
+        if let subtitle {
+            return Text(subtitle)
+        }
+        return nil
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             SettingsGlyph(kind: glyph)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text(title)
+                    titleLabel
                     if let badge {
                         Text(badge.uppercased())
                             .font(.caption2.weight(.semibold))
@@ -29,8 +125,8 @@ struct SettingsLine<Trailing: View>: View {
                             .background(Color.accentColor, in: Capsule())
                     }
                 }
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+                if let subtitleLabel {
+                    subtitleLabel
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -45,29 +141,127 @@ struct SettingsLine<Trailing: View>: View {
 
 struct SettingsToggleLine: View {
     var glyph: SettingsGlyph.Kind
-    var title: String
-    var subtitle: String? = nil
+    var title: LocalizedStringKey
+    var verbatimTitle: String?
+    var subtitle: LocalizedStringKey?
+    var verbatimSubtitle: String?
     @Binding var isOn: Bool
+
+    init(
+        glyph: SettingsGlyph.Kind,
+        title: LocalizedStringKey,
+        subtitle: LocalizedStringKey? = nil,
+        isOn: Binding<Bool>
+    ) {
+        self.glyph = glyph
+        self.title = title
+        self.verbatimTitle = nil
+        self.subtitle = subtitle
+        self.verbatimSubtitle = nil
+        self._isOn = isOn
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: S,
+        subtitle: LocalizedStringKey? = nil,
+        isOn: Binding<Bool>
+    ) {
+        self.glyph = glyph
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self.subtitle = subtitle
+        self.verbatimSubtitle = nil
+        self._isOn = isOn
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: LocalizedStringKey,
+        subtitle: S,
+        isOn: Binding<Bool>
+    ) {
+        self.glyph = glyph
+        self.title = title
+        self.verbatimTitle = nil
+        self.subtitle = nil
+        self.verbatimSubtitle = String(subtitle)
+        self._isOn = isOn
+    }
+
+    @_disfavoredOverload
+    init<S1: StringProtocol, S2: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: S1,
+        subtitle: S2,
+        isOn: Binding<Bool>
+    ) {
+        self.glyph = glyph
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self.subtitle = nil
+        self.verbatimSubtitle = String(subtitle)
+        self._isOn = isOn
+    }
+
+    /// Rebuilds the inner `SettingsLine` with the same localized/verbatim
+    /// split the initializer received, so the catalog lookup survives the
+    /// trip through this wrapper.
+    private var line: SettingsLine<EmptyView> {
+        if let verbatimTitle {
+            if let verbatimSubtitle {
+                return SettingsLine(glyph: glyph, title: verbatimTitle, subtitle: verbatimSubtitle) { EmptyView() }
+            } else if let subtitle {
+                return SettingsLine(glyph: glyph, title: verbatimTitle, subtitle: subtitle) { EmptyView() }
+            } else {
+                return SettingsLine(glyph: glyph, title: verbatimTitle) { EmptyView() }
+            }
+        } else if let verbatimSubtitle {
+            return SettingsLine(glyph: glyph, title: title, subtitle: verbatimSubtitle) { EmptyView() }
+        } else {
+            return SettingsLine(glyph: glyph, title: title, subtitle: subtitle) { EmptyView() }
+        }
+    }
 
     var body: some View {
         Toggle(isOn: $isOn) {
-            SettingsLine(glyph: glyph, title: title, subtitle: subtitle) {
-                EmptyView()
-            }
+            line
         }
         .padding(.vertical, 2)
     }
 }
 
 struct SettingsSubToggle: View {
-    var title: String
+    var title: LocalizedStringKey
+    var verbatimTitle: String?
     @Binding var isOn: Bool
     var badge: String? = nil
+
+    init(title: LocalizedStringKey, isOn: Binding<Bool>, badge: String? = nil) {
+        self.title = title
+        self.verbatimTitle = nil
+        self._isOn = isOn
+        self.badge = badge
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(title: S, isOn: Binding<Bool>, badge: String? = nil) {
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self._isOn = isOn
+        self.badge = badge
+    }
+
+    private var titleLabel: Text {
+        verbatimTitle.map { Text(verbatim: $0) } ?? Text(title)
+    }
 
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: 8) {
-                Text(title)
+                titleLabel
                 if let badge {
                     Text(badge.uppercased())
                         .font(.caption2.weight(.semibold))
@@ -85,20 +279,127 @@ struct SettingsSubToggle: View {
 
 struct SettingsSliderRow: View {
     var glyph: SettingsGlyph.Kind
-    var title: String
-    var subtitle: String
+    var title: LocalizedStringKey
+    var verbatimTitle: String?
+    var subtitle: LocalizedStringKey?
+    var verbatimSubtitle: String?
     var valueText: String
     @Binding var value: Double
     var range: ClosedRange<Double>
     var step: Double
 
+    init(
+        glyph: SettingsGlyph.Kind,
+        title: LocalizedStringKey,
+        subtitle: LocalizedStringKey? = nil,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) {
+        self.glyph = glyph
+        self.title = title
+        self.verbatimTitle = nil
+        self.subtitle = subtitle
+        self.verbatimSubtitle = nil
+        self.valueText = valueText
+        self._value = value
+        self.range = range
+        self.step = step
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: S,
+        subtitle: LocalizedStringKey? = nil,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) {
+        self.glyph = glyph
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self.subtitle = subtitle
+        self.verbatimSubtitle = nil
+        self.valueText = valueText
+        self._value = value
+        self.range = range
+        self.step = step
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: LocalizedStringKey,
+        subtitle: S,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) {
+        self.glyph = glyph
+        self.title = title
+        self.verbatimTitle = nil
+        self.subtitle = nil
+        self.verbatimSubtitle = String(subtitle)
+        self.valueText = valueText
+        self._value = value
+        self.range = range
+        self.step = step
+    }
+
+    @_disfavoredOverload
+    init<S1: StringProtocol, S2: StringProtocol>(
+        glyph: SettingsGlyph.Kind,
+        title: S1,
+        subtitle: S2,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) {
+        self.glyph = glyph
+        self.title = ""
+        self.verbatimTitle = String(title)
+        self.subtitle = nil
+        self.verbatimSubtitle = String(subtitle)
+        self.valueText = valueText
+        self._value = value
+        self.range = range
+        self.step = step
+    }
+
+    private var line: SettingsLine<Text> {
+        if let verbatimTitle {
+            if let verbatimSubtitle {
+                return SettingsLine(glyph: glyph, title: verbatimTitle, subtitle: verbatimSubtitle) {
+                    Text(valueText).foregroundStyle(.secondary).monospacedDigit()
+                }
+            } else if let subtitle {
+                return SettingsLine(glyph: glyph, title: verbatimTitle, subtitle: subtitle) {
+                    Text(valueText).foregroundStyle(.secondary).monospacedDigit()
+                }
+            } else {
+                return SettingsLine(glyph: glyph, title: verbatimTitle) {
+                    Text(valueText).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+        } else if let verbatimSubtitle {
+            return SettingsLine(glyph: glyph, title: title, subtitle: verbatimSubtitle) {
+                Text(valueText).foregroundStyle(.secondary).monospacedDigit()
+            }
+        } else {
+            return SettingsLine(glyph: glyph, title: title, subtitle: subtitle) {
+                Text(valueText).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsLine(glyph: glyph, title: title, subtitle: subtitle) {
-                Text(valueText)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
+            line
             Slider(value: $value, in: range, step: step)
                 .padding(.leading, 36)
         }

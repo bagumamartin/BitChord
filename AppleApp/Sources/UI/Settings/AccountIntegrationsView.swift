@@ -41,6 +41,10 @@ struct AccountIntegrationsView: View {
     @State private var scrobblePercent = Double(PlatformSettings.shared.getFloat(key: "scrobble_delay_percent", default: 0.5))
     @State private var scrobbleMax = Double(PlatformSettings.shared.getInt(key: "scrobble_delay_seconds", default: 180))
     @State private var scrobblePrimary = PlatformSettings.shared.getString(key: "scrobble_primary_artist", default: "track")
+    @State private var resonanceEnabled = PlatformSettings.shared.getBoolean(key: "resonance_enabled", default: false)
+    @State private var resonanceServer = PlatformSettings.shared.getString(key: "resonance_server", default: "")
+    @State private var resonanceUsername = PlatformSettings.shared.getString(key: "resonance_username", default: "")
+    @State private var resonanceApiKey = PlatformSettings.shared.getSecret(key: "resonance_api_key") ?? ""
 
     var body: some View {
         Form {
@@ -241,10 +245,24 @@ struct AccountIntegrationsView: View {
                         EmptyView()
                     }
                 }
+                // Resonance is self-hosted, so it pushes its own screen rather
+                // than taking inline fields here: the server, username and API
+                // key are the listener's to type, and nothing is filled in.
+                PushLink {
+                    ResonanceSettingsView()
+                } label: {
+                    SettingsLine(
+                        glyph: .listenBrainz,
+                        title: "Resonance",
+                        subtitle: resonanceSubtitle
+                    ) {
+                        EmptyView()
+                    }
+                }
             } header: {
                 Text("Scrobbling")
             } footer: {
-                Text("Scrobble your listens to Last.fm and ListenBrainz.")
+                Text("Scrobble your listens to Last.fm, ListenBrainz and your own Resonance server.")
             }
 
             Section {
@@ -323,7 +341,21 @@ struct AccountIntegrationsView: View {
             lastFmSession = PlatformSettings.shared.getSecret(key: "lastfm_session") ?? ""
             discordToken = PlatformSettings.shared.getSecret(key: "discord_token") ?? ""
             discordName = PlatformSettings.shared.getString(key: "discord_username", default: "")
+            resonanceEnabled = PlatformSettings.shared.getBoolean(key: "resonance_enabled", default: false)
+            resonanceServer = PlatformSettings.shared.getString(key: "resonance_server", default: "")
+            resonanceUsername = PlatformSettings.shared.getString(key: "resonance_username", default: "")
+            resonanceApiKey = PlatformSettings.shared.getSecret(key: "resonance_api_key") ?? ""
         }
+    }
+
+    private var resonanceSubtitle: String {
+        let configured =
+            !resonanceServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !resonanceUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !resonanceApiKey.isEmpty
+        if resonanceEnabled && configured { return "Signed in as \(resonanceUsername)" }
+        if configured { return "Configured, scrobbling off" }
+        return "Scrobble to your own server"
     }
 
     private var discordSubtitle: String {

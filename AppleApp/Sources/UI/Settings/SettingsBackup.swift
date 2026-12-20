@@ -1,43 +1,61 @@
-import SwiftUI
+import Foundation
 import BitChordShared
-import UniformTypeIdentifiers
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
 
-struct SettingsBackupFile: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-    var text: String
-    init(text: String) { self.text = text }
-    init(configuration: ReadConfiguration) throws {
-        text = String(data: configuration.file.regularFileContents ?? Data(), encoding: .utf8) ?? "{}"
-    }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(text.utf8))
-    }
-}
-
+/// The legacy backup codec and the preferences object every backup path
+/// shares.
+///
+/// `prefsObject()` and `applyPrefs(_:)` are the two halves of the settings
+/// side of a snapshot: the first is what `AppSettings.exportPrefsJson()`
+/// reads (which never includes the secret keys — see `BackupSecrets`), plus
+/// the `replay_genres` override the old export made because the switch's read
+/// side lives in `PlatformSettings` while `AppSettings` keeps its own copy.
+/// The second writes an object back through `importPrefsJson`, which ignores
+/// keys it does not know and refuses the secret ones, and mirrors
+/// `replay_genres` into `PlatformSettings` so the settings screen — whose
+/// state reads from there — shows the restored value.
+///
+/// `importText(_:)` is the v1 path, kept so files the old Export Data row
+/// wrote still restore: an envelope with `prefs` and `listening`, or a bare
+/// preferences object. New snapshots are written and read by
+/// `BackupSnapshotCodec`; this enum is what they and the v1 files share.
 @MainActor
 enum BitChordBackup {
-    static func suggestedName() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return "bitchord-backup-\(formatter.string(from: Date()))"
-    }
 
-    static func exportText() -> String {
-        var prefs = AppSettings.shared.exportPrefsJson()
+    /// The preferences object a snapshot carries: `exportPrefsJson()`'s flat
+    /// string map with `replay_genres` taken from the store the switch reads.
+    static func prefsObject() -> [String: Any] {
+        var prefs = (try? JSONSerialization.jsonObject(
+            with: Data(AppSettings.shared.exportPrefsJson().utf8)
+        )) as? [String: Any] ?? [:]
         let genres = PlatformSettings.shared.getBoolean(key: "replay_genres", default: true)
-        if prefs.hasSuffix("}") {
-            let insert = "\"replay_genres\":\"\(genres)\""
-            prefs = prefs == "{}" ? "{\(insert)}" : String(prefs.dropLast()) + ",\(insert)}"
-        }
-        let listening = ListeningStore.shared.exportJSON().flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        return "{\"app\":\"bitchord\",\"version\":1,\"prefs\":\(prefs),\"listening\":\(listening)}"
+        prefs["replay_genres"] = genres ? "true" : "false"
+        return prefs
     }
 
+    /// Applies a preferences object, dropping secret keys first so even a
+    /// hand-edited file cannot write one. Returns the keys that were dropped,
+    /// for the report the restore shows.
+    @discardableResult
+    static func applyPrefs(_ obj: [String: Any]) -> [String] {
+        let stripped = BackupSecrets.strip(obj)
+        guard let data = try? JSONSerialization.data(withJSONObject: stripped.kept),
+              let text = String(data: data, encoding: .utf8) else {
+            return stripped.removed
+        }
+        AppSettings.shared.importPrefsJson(raw: text)
+        // The switch's read side is PlatformSettings, so the restored value is
+        // mirrored there as well; importPrefsJson only writes AppSettings' own
+        // store.
+        let flag = (stripped.kept["replay_genres"] as? String)
+            ?? (stripped.kept["replay_genres"] as? Bool).map { $0 ? "true" : "false" }
+        if let flag {
+            PlatformSettings.shared.putBoolean(key: "replay_genres", value: flag == "true")
+        }
+        return stripped.removed
+    }
+
+    /// The v1 import: an envelope's `listening` and `prefs`, or a bare
+    /// preferences object, exactly as the old Import Data row applied it.
     static func importText(_ raw: String) {
         guard let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -48,14 +66,8 @@ enum BitChordBackup {
            let payload = try? JSONSerialization.data(withJSONObject: listening) {
             ListeningStore.shared.importJSON(payload)
         }
-        if let prefs = obj["prefs"],
-           let payload = try? JSONSerialization.data(withJSONObject: prefs),
-           let text = String(data: payload, encoding: .utf8) {
-            AppSettings.shared.importPrefsJson(raw: text)
-            if let map = prefs as? [String: Any] {
-                let flag = (map["replay_genres"] as? String) ?? (map["replay_genres"] as? Bool).map { $0 ? "true" : "false" }
-                if let flag { PlatformSettings.shared.putBoolean(key: "replay_genres", value: flag == "true") }
-            }
+        if let prefs = obj["prefs"] as? [String: Any] {
+            applyPrefs(prefs)
             return
         }
         AppSettings.shared.importPrefsJson(raw: raw)

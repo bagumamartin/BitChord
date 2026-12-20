@@ -32,6 +32,7 @@ struct SourcesView: View {
     /// where upstream raises it: this is the screen that says where audio is allowed
     /// to come from, and a personal library is exactly that.
     @State private var editingWebDav = false
+    @State private var editingGlobalProxy = false
     @State private var webDavStore = WebDavStore.shared
     @State private var upgradeLengthSlackSeconds = Int(
         PlatformSettings.shared.getInt(key: "upgrade_length_slack_seconds", default: 3)
@@ -122,6 +123,14 @@ struct SourcesView: View {
             } footer: {
                 Text("Plays your own hosted library separately from streaming sources.")
             }
+
+            Section {
+                globalProxyRow
+            } header: {
+                Text("Global Proxy")
+            } footer: {
+                Text("App-wide HTTP proxy for module fetches, addon calls, streams, artwork, lyrics, WebDAV, party sync, and the native decoder. WebSockets and background downloads are not proxied. SOCKS5 is unavailable on Apple platforms.")
+            }
         }
         .formStyle(.grouped)
         .tint(Color.accentColor)
@@ -147,6 +156,9 @@ struct SourcesView: View {
         }
         .sheet(isPresented: $editingWebDav) {
             WebDavSettingsSheet()
+        }
+        .sheet(isPresented: $editingGlobalProxy) {
+            GlobalProxySheet()
         }
         .alert(
             "Remove addon?",
@@ -196,6 +208,7 @@ struct SourcesView: View {
                 // switch off it would be a switch hiding itself — and
                 // `SourceRegistry.setEnabled` refuses it there for the same reason.
                 onToggle: toggle(for: config),
+                onShare: config.kind == "ADDON" ? { shareLink(config.id) } : nil,
                 // The grip is last in the row and deliberately outside the
                 // dimming: a source switched off still has a position worth
                 // setting for when it is switched back on.
@@ -267,6 +280,51 @@ struct SourcesView: View {
         var parts = ["WebDAV"]
         parts.append(webDavStore.isConfigured ? "Set up at \(webDavStore.url)" : "Not set up")
         return parts.joined(separator: ", ")
+    }
+
+    /// The app-wide proxy: whether it is on, where it points, and the action
+    /// that changes it.
+    ///
+    /// One row rather than a section of controls, matching the WebDAV row above:
+    /// there is exactly one global endpoint and the row answers the only
+    /// question that has an answer — *is it set, and where*. Everything else
+    /// belongs in the editor.
+    private var globalProxyRow: some View {
+        let config = AppSettings.shared.proxyConfig
+        let status: String = {
+            if !config.enabled { return "Off" }
+            if !config.isUsable { return "Setup needed" }
+            let proto = config.protocol.name.lowercased()
+            return "\(proto)://\(config.host):\(config.port)"
+        }()
+
+        return HStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.branch")
+                .scaledFont(size: 18, weight: .medium)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24, height: 24)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Global Proxy")
+                    .font(.body)
+                Text(status)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(config.enabled ? "Manage" : "Set Up") { editingGlobalProxy = true }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+        }
+        .padding(.vertical, 4)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .onTapGesture { editingGlobalProxy = true }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Global Proxy, \(status)")
     }
 
     /// Nil for a source that cannot be switched off, which the row renders as a
@@ -371,6 +429,13 @@ struct SourcesView: View {
                 return
             }
             accepted()
+            // A per-source route change invalidates every cached proxied
+            // session: a keep-alive socket opened through the old route must
+            // not carry the next request around the new one. The native
+            // decoder's ureq agent is re-pushed as well, since a source that
+            // now routes differently may also resolve stream hosts differently.
+            ProxyTransport.shared.invalidateProxiedSessions()
+            setHttpProxy(proxyUrl: SourceResolverBridge.shared.globalProxyUrl())
             await reload()
         }
     }
@@ -387,6 +452,24 @@ struct SourcesView: View {
         change(id, operation: { callback in
             SourceResolverBridge.shared.remove(configId: id, callback: callback)
         }, accepted: { sourceState.acceptRemoved(id) })
+    }
+
+    /// The addon's address as a share blob, on the pasteboard.
+    ///
+    /// The blob hides the host from a casual glance while it travels — chat,
+    /// screenshot, QR — and decodes back to the same address anywhere the app
+    /// accepts an addon URL. It is obfuscation, not encryption.
+    private func shareLink(_ id: String) {
+        SourceResolverBridge.shared.shareBlob(configId: id, callback: ShareBlobReader { blob in
+            Task { @MainActor in
+                guard let blob, !blob.isEmpty else {
+                    toast.show("Could not create a share link for this source", kind: .failure)
+                    return
+                }
+                PlayerParity.copyToPasteboard(blob)
+                toast.show("Share link copied", kind: .success)
+            }
+        })
     }
 
     // MARK: - Reordering
@@ -455,6 +538,8 @@ private struct SourceRow: View {
     let onClick: (() -> Void)?
     /// Nil for a source that cannot be switched off, which gets a label instead.
     let onToggle: ((Bool) -> Void)?
+    /// Nil for a kind that has no shareable address.
+    let onShare: (() -> Void)?
     let changing: Bool
     let onCheck: (() -> Void)?
     let handle: (() -> AnyView)?
@@ -507,9 +592,10 @@ private struct SourceRow: View {
                     .foregroundStyle(.secondary)
             }
 
-            if onClick != nil || onCheck != nil {
+            if onClick != nil || onCheck != nil || onShare != nil {
                 Menu {
                     if let onClick { Button("Edit source", action: onClick) }
+                    if let onShare { Button("Copy Share Link", action: onShare) }
                     if let onCheck { Button("Check again", action: onCheck).disabled(probing) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -610,6 +696,12 @@ private final class NoReply: SourceResolverBridgeActionCallback {
     private let handler: (Bool, String?) -> Void
     init(_ handler: @escaping (Bool, String?) -> Void) { self.handler = handler }
     func onResult(ok: Bool, message: String?) { handler(ok, message) }
+}
+
+private final class ShareBlobReader: SourceResolverBridgeTextCallback {
+    private let handler: (String?) -> Void
+    init(_ handler: @escaping (String?) -> Void) { self.handler = handler }
+    func onResult(text: String?) { handler(text) }
 }
 
 /// The shared kind's place in the walk, by name.

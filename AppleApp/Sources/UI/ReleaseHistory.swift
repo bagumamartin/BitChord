@@ -21,7 +21,8 @@ enum ReleaseHistory {
         var request = URLRequest(url: listURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("BitChord Apple updater", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let session = ProxyTransport.shared.session(for: listURL),
+              let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let payloads = try? JSONDecoder().decode([GitHubReleasePayload].self, from: data) else { return nil }
         let lower = ReleaseIdentity(version: installed, build: nil)

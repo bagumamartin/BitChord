@@ -107,6 +107,19 @@ struct BitChordApp: App {
                     ApplePoTokenWiring.install()
                     PlaybackCodecCapabilities.shared.setAppleDolbyAvailable(value: AppleDolbyRenderer.available)
                     SecretStoreWiring.install()
+                    // Wire the stored global proxy into the routing table
+                    // before any network call is planned.
+                    AppSettings.shared.wireProxyRouter()
+                    // Push the global proxy to the native decoder's ureq
+                    // agent, so the Rust streaming reader honours the same
+                    // proxy as every other network path.
+                    setHttpProxy(proxyUrl: SourceResolverBridge.shared.globalProxyUrl())
+                    // Listens queued before the app was killed go out now rather
+                    // than waiting for the next play to trigger a flush. Placed
+                    // after the secret store install: the flush reads the
+                    // scrobble accounts back off the Keychain to know which
+                    // queued rows are still deliverable.
+                    ScrobbleRetry.shared.flushAsync()
                     ModuleEngineWiring.install()
                     PartySocket.register()
                     // Update checks are launch-level behavior rather than an About
@@ -219,6 +232,10 @@ struct BitChordApp: App {
                     } else if phase == .active {
                         MusicUnderstandingAnalyzer.noteForeground()
                         controller.reactivateAudioSessionAfterForeground()
+                        // Every foreground is a chance to deliver: listens that
+                        // failed to send, or queued while the app was away, go
+                        // out as soon as there is a living process to send them.
+                        ScrobbleRetry.shared.flushAsync()
                     }
                 }
                 #if os(macOS)

@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
+import BitChordShared
 
 /// Feeds the picture player a googlevideo rendition in bounded byte ranges.
 ///
@@ -153,7 +154,13 @@ final class ChunkedVideoLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         var request = URLRequest(url: source)
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue(range, forHTTPHeaderField: "Range")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        // Route through ProxyTransport so a configured proxy is honoured on
+        // the video chunk path; a broken route fails here rather than
+        // connecting direct.
+        guard let session = ProxyTransport.shared.session(for: source) else {
+            throw URLError(.badServerResponse)
+        }
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 206 || http.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }

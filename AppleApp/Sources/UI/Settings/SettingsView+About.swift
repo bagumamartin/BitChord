@@ -34,33 +34,19 @@ extension SettingsView {
                 isOn: $replayGenres
             )
         }
-        rows.row("Export Data", "export", "backup", "json", "data", "history", "reset", "erase", "privacy") {
-            Button {
-                exportPresented = true
+        rows.row("Backup & Restore", "backup", "export", "import", "restore", "json", "data",
+                 "history", "snapshot", "icloud", "drive", "google", "reset", "erase", "privacy") {
+            PushLink {
+                BackupSettingsView()
             } label: {
                 SettingsLine(
                     glyph: .export,
-                    title: "Export Data",
-                    subtitle: backupNote ?? "Settings and history as one JSON file"
+                    title: "Backup & Restore",
+                    subtitle: "Device snapshots to iCloud Drive, Google Drive or any folder"
                 ) {
                     EmptyView()
                 }
             }
-            .buttonStyle(.plain)
-        }
-        rows.row("Import Data", "import", "backup", "restore", "data", "reset", "erase") {
-            Button {
-                confirmImport = true
-            } label: {
-                SettingsLine(
-                    glyph: .importData,
-                    title: "Import Data",
-                    subtitle: "Restores non-secret preferences"
-                ) {
-                    EmptyView()
-                }
-            }
-            .buttonStyle(.plain)
         }
     }
 

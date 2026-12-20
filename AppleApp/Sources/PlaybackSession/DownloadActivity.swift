@@ -42,6 +42,7 @@ final class DownloadActivity {
 typealias DownloadProgressHandler = @Sendable (Int64, Int64?) -> Void
 
 protocol DownloadBackend: Sendable {
+    func lookupLyrics(for entry: QueueEntry, videoId: String, completion: @escaping @Sendable (String?, String?) -> Void)
     func resolve(_ entry: QueueEntry, quality: String) async throws -> String
     func resolve(_ entry: QueueEntry, quality: String, youtubeFallback: Bool) async throws -> String
     func transfer(id: String, url: String, headers: [String: String], progress: @escaping DownloadProgressHandler) async throws -> String
@@ -54,6 +55,7 @@ protocol DownloadBackend: Sendable {
     func artwork(for entry: QueueEntry) async -> Data?
 }
 extension DownloadBackend {
+    func lookupLyrics(for entry: QueueEntry, videoId: String, completion: @escaping @Sendable (String?, String?) -> Void) { completion(nil, nil) }
     func resolve(_ entry: QueueEntry, quality: String, youtubeFallback: Bool) async throws -> String { try await resolve(entry, quality: quality) }
     func restoreTransfer(id: String, progress: @escaping DownloadProgressHandler) async throws -> String? { nil }
     func hasCompletedTransfer(id: String) -> Bool { false }

@@ -24,7 +24,9 @@ enum JioSaavn {
         var req = URLRequest(url: url)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
+        guard let endpoint = req.url,
+              let session = ProxyTransport.shared.session(for: endpoint),
+              let (data, _) = try? await session.data(for: req),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]] else { return [] }
         return results.compactMap { raw in
@@ -74,7 +76,9 @@ enum JioSaavn {
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
+        guard let endpoint = req.url,
+              let session = ProxyTransport.shared.session(for: endpoint),
+              let (data, _) = try? await session.data(for: req),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let song: [String: Any]?
         if let songs = root["songs"] as? [[String: Any]] {

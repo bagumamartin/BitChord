@@ -18,11 +18,11 @@ import BitChordShared
 ///
 /// # What this does not do
 ///
-/// It does not parse frames, apply them, know what a party is, or decide when to
-/// give up. All of that is policy and lives in `PartySession` above this line,
-/// where it can be tested without a socket. The one thing decided here is the one
-/// only here can: a `bye` frame means the server ended the session *on purpose*,
-/// and that is the single fact that stops the reconnect loop.
+/// It does not parse frames, apply them, or know what a party is. Those decisions
+/// live in `PartySession` above this line, where they can be tested without a
+/// socket. The transport reports raw frames, unexpected drops, and terminal
+/// handshake statuses; a `bye` or a terminal refusal stops the reconnect loop,
+/// while an ordinary dropped connection is retried after backoff.
 ///
 /// # Why the loop is written with `async` rather than a callback chain
 ///
@@ -150,12 +150,24 @@ final class PartySocket: NSObject, PartySocketBridgeImpl, @unchecked Sendable {
             // `keepGoing` is "this is still a socket we want", which is the negation
             // of `isStopped` — and also false once `self` has gone, because a loop
             // with nobody to report to has nothing left to do.
-            await withTaskGroup(of: Void.self) { group in
+            let terminal = await withTaskGroup(of: Bool.self, returning: Bool.self) { group in
                 let keepGoing: @Sendable () -> Bool = { [weak self] in self.map { !$0.isStopped } ?? false }
                 group.addTask { await Self.read(task: task, onFrame: callback, keepGoing: keepGoing) }
-                group.addTask { await Self.ping(task: task, keepGoing: keepGoing) }
-                await group.next()
+                group.addTask {
+                    await Self.ping(task: task, keepGoing: keepGoing)
+                    return false
+                }
+                let terminal = await group.next() ?? false
                 group.cancelAll()
+                return terminal
+            }
+
+            // A bye or a terminal handshake refusal is a decision, not a dropped
+            // connection. In particular, do not sleep and dial the same credential
+            // again after the coordinator has forgotten the membership.
+            if terminal {
+                stop()
+                return
             }
 
             task.cancel(with: .goingAway, reason: nil)
@@ -183,24 +195,32 @@ final class PartySocket: NSObject, PartySocketBridgeImpl, @unchecked Sendable {
 
     /// Read until the socket ends, reporting each frame.
     ///
-    /// A `bye` is a decision, not a disconnection, and stopping here is the whole
-    /// point of noticing it: a removed listener watching a reconnect refused every
-    /// time reads, to everyone in the party, as a network problem rather than as the
-    /// decision it was.
+    /// Returns true only for a terminal decision: a `bye`, or an HTTP refusal that
+    /// says the credential or party no longer exists. An ordinary receive failure
+    /// reports a null frame so the portable session can invalidate its clock before
+    /// the reconnect backoff. Intentional cancellation reports nothing.
     private static func read(
         task: URLSessionWebSocketTask,
         onFrame: PartySocketBridgeFrameCallback,
         keepGoing: @Sendable () -> Bool,
-    ) async {
+    ) async -> Bool {
         while keepGoing() && !Task.isCancelled {
             let message: URLSessionWebSocketTask.Message
             do {
                 message = try await task.receive()
             } catch {
-                // The socket ended. Whether it ended politely does not change what to
-                // do, which is reconnect; the one close that *does* change it arrived
-                // as a `bye` frame first.
-                return
+                guard keepGoing() else { return false }
+                switch (task.response as? HTTPURLResponse)?.statusCode {
+                case 401:
+                    onFrame.onTerminal(error: "bad_token")
+                    return true
+                case 404:
+                    onFrame.onTerminal(error: "no_such_party")
+                    return true
+                default:
+                    onFrame.onFrame(json: nil)
+                    return false
+                }
             }
             let text: String?
             switch message {
@@ -210,8 +230,9 @@ final class PartySocket: NSObject, PartySocketBridgeImpl, @unchecked Sendable {
             }
             guard let text, !text.isEmpty else { continue }
             onFrame.onFrame(json: text)
-            if isBye(text) { return }
+            if isBye(text) { return true }
         }
+        return false
     }
 
     /// Keep the connection measured at both layers.

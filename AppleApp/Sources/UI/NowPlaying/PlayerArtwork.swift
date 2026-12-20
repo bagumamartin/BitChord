@@ -11,6 +11,31 @@ import AVFAudio
 import AppKit
 #endif
 
+/// Case, accents and punctuation all differ between YouTube Music, Apple and
+/// Tidal for the same release — "Beyoncé - CRAZY IN LOVE (feat. JAY-Z)"
+/// against "Beyonce Crazy in Love feat Jay Z". Fold all three away before
+/// comparing, so a canvas resolved for one formatting of a track's metadata
+/// still answers to another formatting of the same track. Mirrors upstream's
+/// `CanvasArtwork.normalizeForMatch`.
+private func normalizedForMatch(_ raw: String) -> String {
+    raw
+        .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        .replacingOccurrences(of: "[^a-z0-9\\s]", with: " ", options: .regularExpression)
+        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+        .lowercased()
+}
+
+/// Track identity token for the canvas handover guard: a clip resolved for
+/// one track is never shown for another. Built from normalized title and
+/// artist rather than raw strings so a metadata refresh that reformats the
+/// same track (a featured-artist credit gaining parentheses, an accent
+/// folded) does not tear down a playing canvas and restart it — upstream
+/// keys the canvas on title and artist for exactly this reason.
+private func canvasIdentityToken(for entry: QueueEntry?) -> String? {
+    entry.map { "\($0.id)|\(normalizedForMatch($0.title))|\(normalizedForMatch($0.artist))" }
+}
+
 /// Square sleeve: still art, motion canvas cropped to fill, Apple Music pause
 /// shrink inside a fixed slot so the column does not reflow. Used when the
 /// full-bleed banner is off. Prefers the independent square motion cover
@@ -23,6 +48,7 @@ struct SleeveArt: View {
     var isPlaying: Bool
     var canvasActive = true
     var side: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The square header shows the square motion cover when the provider
     /// supplied one; otherwise it falls back to the fullscreen canvas.
@@ -31,7 +57,7 @@ struct SleeveArt: View {
     /// Track identity token for the canvas handover guard: a clip resolved
     /// for one track is never shown for another.
     private var canvasToken: String? {
-        entry.map { "\($0.id)|\($0.title)|\($0.artist)" }
+        canvasIdentityToken(for: entry)
     }
 
     var body: some View {
@@ -50,7 +76,10 @@ struct SleeveArt: View {
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
         .scaleEffect(isPlaying ? 1 : 0.86)
-        .animation(.spring(response: 0.85, dampingFraction: 0.75), value: isPlaying)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.85, dampingFraction: 0.75),
+            value: isPlaying
+        )
         .frame(width: side, height: side)
     }
 }
@@ -95,7 +124,7 @@ struct HeroArtwork: View {
     private let fadeFraction: CGFloat = 0.42
 
     private var canvasToken: String? {
-        entry.map { "\($0.id)|\($0.title)|\($0.artist)" }
+        canvasIdentityToken(for: entry)
     }
 
     var body: some View {
@@ -266,6 +295,7 @@ struct ArtworkContinuation: View {
 struct FullArtworkBlurBackdrop: View {
     let entry: QueueEntry?
     @State private var image: PlatformImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var cacheKey: String? {
         guard let entry else { return nil }
@@ -301,7 +331,7 @@ struct FullArtworkBlurBackdrop: View {
                 }
             }
             .opacity(image == nil ? 0 : 1)
-            .animation(.easeInOut(duration: 0.32), value: image != nil)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: image != nil)
         }
         .task(id: cacheKey) {
             guard let entry, let cacheKey else {
@@ -344,7 +374,7 @@ struct CanvasBackdrop: View {
     }
 
     private var canvasToken: String? {
-        entry.map { "\($0.id)|\($0.title)|\($0.artist)" }
+        canvasIdentityToken(for: entry)
     }
 
     var body: some View {

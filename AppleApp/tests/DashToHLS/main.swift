@@ -25,6 +25,9 @@ enum DashToHLSTests {
         try testMultiLevelBaseURL()
         try testJOCDetectionVsPlainEC3()
         try testPlainAC3IsNotAtmos()
+        try testAC4Recognition()
+        try testAC4IsNotAtmos()
+        try testAC4ExcludedFromRenditionSelection()
         try testRenditionSelectionAtmosFirst()
         try testRenditionSelectionLosslessFirst()
         try testHLSMasterPlaylistGeneration()
@@ -405,6 +408,140 @@ enum DashToHLSTests {
         try expect(!renditions[0].isDolbyDigitalPlus, "ac-3 should NOT be Digital Plus")
         try expect(!renditions[0].isDolbyAtmos, "ac-3 must NOT be Atmos")
         try expect(renditions[0].displayLabel == "Dolby Digital", "Label should be 'Dolby Digital'")
+    }
+
+    // MARK: - AC-4 Recognition
+
+    /// AC-4 must be recognised as a distinct Dolby codec — labelled "Dolby
+    /// AC-4" — but never as Atmos and never as a playable rendition.
+    static func testAC4Recognition() throws {
+        let mpd = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+          <Period>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="ac-4">
+              <Representation id="ac4" bandwidth="256000" audioSamplingRate="48000">
+                <BaseURL>ac4.mp4</BaseURL>
+                <SegmentBase indexRange="0-1000"/>
+                <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+
+        let manifest = try DashManifest.parse(mpd)
+        let docURL = URL(string: "https://example.com/manifest.mpd")!
+        let renditions = try DashToHLS.resolveRenditions(manifest: manifest, documentURL: docURL)
+
+        try expect(renditions.count == 1, "Should have 1 rendition")
+        try expect(renditions[0].isDolbyAC4, "ac-4 should be detected as AC-4")
+        try expect(!renditions[0].isDolbyAtmos, "ac-4 must NOT be labelled Atmos")
+        try expect(!renditions[0].isDolbyDigitalPlus, "ac-4 must NOT be labelled Digital Plus")
+        try expect(!renditions[0].isDolbyDigital, "ac-4 must NOT be labelled Digital (ac-3)")
+        try expect(renditions[0].displayLabel == "Dolby AC-4", "Label should be 'Dolby AC-4', got '\(renditions[0].displayLabel)'")
+
+        // Also test the "ac4" variant without hyphen
+        let mpdNoHyphen = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+          <Period>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="ac4">
+              <Representation id="ac4b" bandwidth="256000">
+                <BaseURL>ac4b.mp4</BaseURL>
+                <SegmentBase indexRange="0-1000"/>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+
+        let manifest2 = try DashManifest.parse(mpdNoHyphen)
+        let renditions2 = try DashToHLS.resolveRenditions(manifest: manifest2, documentURL: docURL)
+        try expect(renditions2[0].isDolbyAC4, "ac4 (no hyphen) should also be detected as AC-4")
+    }
+
+    /// AC-4 must never be labelled Atmos, even when Dolby descriptors are
+    /// present — AVFoundation has no AC-4 decoder and Atmos over AC-4 cannot
+    /// be honoured.
+    static func testAC4IsNotAtmos() throws {
+        let mpd = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+          <Period>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="ac-4">
+              <Representation id="ac4-atmos" bandwidth="256000">
+                <BaseURL>ac4-atmos.mp4</BaseURL>
+                <SegmentBase indexRange="0-1000"/>
+                <SupplementalProperty schemeIdUri="urn:dolby:das:2018:complexity_index" value="16"/>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+
+        let manifest = try DashManifest.parse(mpd)
+        let docURL = URL(string: "https://example.com/manifest.mpd")!
+        let renditions = try DashToHLS.resolveRenditions(manifest: manifest, documentURL: docURL)
+
+        try expect(renditions[0].isDolbyAC4, "Should still be detected as AC-4")
+        try expect(!renditions[0].isDolbyAtmos, "AC-4 with Dolby descriptors must NOT be labelled Atmos — no decoder exists")
+    }
+
+    /// AC-4 renditions must be excluded from selection so the renderer never
+    /// receives a stream it cannot decode. When a playable alternative exists
+    /// it wins; when AC-4 is the only option the selection falls back so the
+    /// caller can surface an error.
+    static func testAC4ExcludedFromRenditionSelection() throws {
+        let mpd = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+          <Period>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4">
+              <Representation id="ac4" bandwidth="256000" codecs="ac-4">
+                <BaseURL>ac4.mp4</BaseURL><SegmentBase indexRange="0-100"/>
+              </Representation>
+              <Representation id="aac" bandwidth="128000" codecs="mp4a.40.2">
+                <BaseURL>aac.mp4</BaseURL><SegmentBase indexRange="0-100"/>
+              </Representation>
+              <Representation id="eac3" bandwidth="768000" codecs="ec-3">
+                <BaseURL>eac3.mp4</BaseURL><SegmentBase indexRange="0-100"/>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+
+        let manifest = try DashManifest.parse(mpd)
+        let docURL = URL(string: "https://example.com/manifest.mpd")!
+
+        // atmosFirst: AC-4 must not win even though it appears first
+        let resultAtmos = try DashToHLS.convert(manifest: manifest, documentURL: docURL, preference: .atmosFirst)
+        try expect(!resultAtmos.selectedRendition.isDolbyAC4, "atmosFirst must not select AC-4")
+        try expect(resultAtmos.selectedRendition.id == "eac3", "atmosFirst should select ec-3 over AC-4, got \(resultAtmos.selectedRendition.id)")
+
+        // bandwidthFirst: AC-4 has lower bandwidth than ec-3 here, but even
+        // if it had the highest bandwidth it must still be excluded.
+        let resultBW = try DashToHLS.convert(manifest: manifest, documentURL: docURL, preference: .bandwidthFirst)
+        try expect(!resultBW.selectedRendition.isDolbyAC4, "bandwidthFirst must not select AC-4")
+
+        // When AC-4 is the ONLY rendition, selection still returns something
+        // (so the caller can throw a clear error) but it is flagged as AC-4.
+        let onlyAC4 = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+          <Period>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="ac-4">
+              <Representation id="ac4-only" bandwidth="256000">
+                <BaseURL>ac4.mp4</BaseURL><SegmentBase indexRange="0-100"/>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+        let manifestOnly = try DashManifest.parse(onlyAC4)
+        let resultOnly = try DashToHLS.convert(manifest: manifestOnly, documentURL: docURL)
+        try expect(resultOnly.selectedRendition.isDolbyAC4, "When AC-4 is the only rendition it is returned so the caller can reject it")
     }
 
     // MARK: - Rendition Selection

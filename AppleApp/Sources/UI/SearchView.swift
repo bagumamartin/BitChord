@@ -389,6 +389,11 @@ struct SearchView: View {
     @State private var libraryLoading = false
     @State private var librarySongsError: String?
     @State private var libraryShelvesError: String?
+    /// Which of the Library source's catalogues the field answers. Upstream's
+    /// Library is one folder and needs no filter; ours holds the signed-in
+    /// library's songs, albums, artists and playlists plus the device's files,
+    /// so a scope is the way to narrow them.
+    @State private var libraryScope: LibraryScope = .all
     @State private var local = LocalLibrary.shared
     /// The iPad pill's two steps; see `setIPadSearchExpanded`.
     @State private var pillRoomy = false
@@ -430,7 +435,7 @@ struct SearchView: View {
     enum SearchSource: String, CaseIterable, Identifiable, Codable {
         case youtube, library, addons
         var id: String { rawValue }
-        var label: String {
+        var label: LocalizedStringKey {
             switch self {
             case .youtube: return "YouTube"
             case .library: return "Library"
@@ -461,10 +466,28 @@ struct SearchView: View {
         var showsTopResult: Bool { self == .all }
     }
 
+    /// Which of the Library source's catalogues a search narrows to. The
+    /// device's scanned files answer under Songs, with the signed-in library's
+    /// songs.
+    enum LibraryScope: String, CaseIterable, Identifiable {
+        case all, songs, albums, artists, playlists
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .all: return "All"
+            default: return rawValue.capitalized
+            }
+        }
+    }
+
     var body: some View {
         PageStack {
             resultsColumn
                 .navigationTitle("Search")
+                // Song menus are ephemeral, so the song-info sheet they raise
+                // is hosted here rather than off a menu item.
                 .toolbar {
                     #if os(iOS)
                     TopBarLeadingItems()
@@ -1023,77 +1046,134 @@ struct SearchView: View {
     /// submitted term, no suggestions and no history of its own.
     @ViewBuilder
     private var libraryResultsColumn: some View {
+        let matches = scopedLibraryMatches
+        VStack(spacing: 0) {
+            // The scope pills stay up whenever the field holds a term — an
+            // empty scoped result is exactly when they are the only way back
+            // to a catalogue that has matches.
+            if !term.isEmpty {
+                libraryScopeChips
+                    .padding(.bottom, 6)
+            }
+            if !auth.signedIn && !local.scanned {
+                EmptyStateView(
+                    icon: Image(.bchLibrary),
+                    title: "Search your library",
+                    subtitle: "Sign in, or scan a folder on this device, to search the songs, albums, artists and playlists you keep.",
+                    buttonTitle: "Sign In"
+                ) { auth.loginPresented = true }
+            } else if term.isEmpty {
+                EmptyStateView(
+                    icon: Image(.bchLibrary),
+                    title: "Search your library",
+                    subtitle: "Songs, albums, artists and playlists you saved, and the music on this device.",
+                    buttonTitle: nil,
+                    action: nil
+                )
+            } else if matches.isEmpty && libraryLoading {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(0..<8, id: \.self) { _ in SkeletonBlock(height: 52) }
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 12)
+                }
+            } else if matches.isEmpty && librarySongsError == nil && libraryShelvesError == nil {
+                EmptyStateView(icon: Image(.bchSearch), title: "No results", subtitle: "Nothing in your library for “\(term)”.", buttonTitle: nil, action: nil)
+            } else {
+                List {
+                    if let librarySongsError {
+                        LibraryPartialFailureRow(category: "Songs", message: librarySongsError) {
+                            Task { await retryLibrarySongs() }
+                        }
+                    }
+                    if let libraryShelvesError {
+                        LibraryPartialFailureRow(category: "Albums, artists and playlists", message: libraryShelvesError) {
+                            Task { await retryLibraryShelves() }
+                        }
+                    }
+                    if !matches.songs.isEmpty {
+                        librarySection("Songs") {
+                            let entries = matches.songs.map(Self.libraryEntry)
+                            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                                librarySongRow(entry) {
+                                    controller.play(entries, at: index, context: "Library", contextID: "library:songs")
+                                }
+                            }
+                        }
+                    }
+                    if !matches.device.isEmpty {
+                        librarySection("On This Device") {
+                            let entries = matches.device.map(QueueEntry.from)
+                            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                                librarySongRow(entry) {
+                                    controller.play(entries, at: index, context: "On Device", contextID: "local:songs")
+                                }
+                            }
+                        }
+                    }
+                    if !matches.artists.isEmpty {
+                        librarySection("Artists") { ForEach(matches.artists) { searchHitRow($0) } }
+                    }
+                    if !matches.albums.isEmpty {
+                        librarySection("Albums") { ForEach(matches.albums) { searchHitRow($0) } }
+                    }
+                    if !matches.playlists.isEmpty {
+                        librarySection("Playlists") { ForEach(matches.playlists) { searchHitRow($0) } }
+                    }
+                }
+                .listStyle(.plain)
+                .listSectionSeparator(.hidden)
+                .scrollContentBackground(.hidden)
+            }
+        }
+    }
+
+    /// The library matches narrowed to the picked scope.
+    private var scopedLibraryMatches: LibraryMatches {
         let matches = libraryMatches
-        if !auth.signedIn && !local.scanned {
-            EmptyStateView(
-                icon: Image(.bchLibrary),
-                title: "Search your library",
-                subtitle: "Sign in, or scan a folder on this device, to search the songs, albums, artists and playlists you keep.",
-                buttonTitle: "Sign In"
-            ) { auth.loginPresented = true }
-        } else if term.isEmpty {
-            EmptyStateView(
-                icon: Image(.bchLibrary),
-                title: "Search your library",
-                subtitle: "Songs, albums, artists and playlists you saved, and the music on this device.",
-                buttonTitle: nil,
-                action: nil
-            )
-        } else if matches.isEmpty && libraryLoading {
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(0..<8, id: \.self) { _ in SkeletonBlock(height: 52) }
-                }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 12)
-            }
-        } else if matches.isEmpty && librarySongsError == nil && libraryShelvesError == nil {
-            EmptyStateView(icon: Image(.bchSearch), title: "No results", subtitle: "Nothing in your library for “\(term)”.", buttonTitle: nil, action: nil)
-        } else {
-            List {
-                if let librarySongsError {
-                    LibraryPartialFailureRow(category: "Songs", message: librarySongsError) {
-                        Task { await retryLibrarySongs() }
-                    }
-                }
-                if let libraryShelvesError {
-                    LibraryPartialFailureRow(category: "Albums, artists and playlists", message: libraryShelvesError) {
-                        Task { await retryLibraryShelves() }
-                    }
-                }
-                if !matches.songs.isEmpty {
-                    librarySection("Songs") {
-                        let entries = matches.songs.map(Self.libraryEntry)
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            librarySongRow(entry) {
-                                controller.play(entries, at: index, context: "Library", contextID: "library:songs")
+        switch libraryScope {
+        case .all: return matches
+        case .songs: return LibraryMatches(songs: matches.songs, device: matches.device)
+        case .albums: return LibraryMatches(albums: matches.albums)
+        case .artists: return LibraryMatches(artists: matches.artists)
+        case .playlists: return LibraryMatches(playlists: matches.playlists)
+        }
+    }
+
+    /// The Library source's filter pills, drawn as the YouTube scope chips are.
+    private var libraryScopeChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(LibraryScope.allCases) { entry in
+                    let selected = entry == libraryScope
+                    Button {
+                        if !selected {
+                            #if os(iOS)
+                            let generator = UISelectionFeedbackGenerator()
+                            generator.prepare()
+                            generator.selectionChanged()
+                            #endif
+                            withAnimation(.snappy(duration: 0.25)) {
+                                libraryScope = entry
                             }
                         }
+                    } label: {
+                        Text(entry.label)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                selected ? Color.primary : Color.secondary.opacity(0.12),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(selected ? pillSelectedTextColor : Color.primary)
                     }
-                }
-                if !matches.device.isEmpty {
-                    librarySection("On This Device") {
-                        let entries = matches.device.map(QueueEntry.from)
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            librarySongRow(entry) {
-                                controller.play(entries, at: index, context: "On Device", contextID: "local:songs")
-                            }
-                        }
-                    }
-                }
-                if !matches.artists.isEmpty {
-                    librarySection("Artists") { ForEach(matches.artists) { searchHitRow($0) } }
-                }
-                if !matches.albums.isEmpty {
-                    librarySection("Albums") { ForEach(matches.albums) { searchHitRow($0) } }
-                }
-                if !matches.playlists.isEmpty {
-                    librarySection("Playlists") { ForEach(matches.playlists) { searchHitRow($0) } }
+                    .buttonStyle(.plain)
                 }
             }
-            .listStyle(.plain)
-            .listSectionSeparator(.hidden)
-            .scrollContentBackground(.hidden)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
         }
     }
 
@@ -1429,11 +1509,14 @@ struct SearchView: View {
 
     private var suggestionList: some View {
         List {
-            if !suggestions.isEmpty {
-                Section("Suggestions") {
-                    ForEach(suggestions, id: \.self) { term in
-                        suggestionRow(term)
-                    }
+            Section("Suggestions") {
+                // The first row is the text as typed, named as the action it
+                // is, so running exactly what was asked is always the nearest
+                // row to the keyboard rather than something to aim past —
+                // upstream puts this row above the server's completions.
+                suggestionRow(term, isQueryAction: true)
+                ForEach(completions, id: \.self) { completion in
+                    suggestionRow(completion)
                 }
             }
             // Upstream's `searchTypeaheadDropdown`: live media rows while the
@@ -1478,10 +1561,20 @@ struct SearchView: View {
         return Array((matching.isEmpty ? all : matching).prefix(3))
     }
 
+    /// The server's completions minus its echo of the typed text. The echo is
+    /// already the field's own content, and the query-action row above the
+    /// list says it as an action — upstream drops the same first element.
+    private var completions: [String] {
+        suggestions.filter { suggestion in
+            suggestion.trimmingCharacters(in: .whitespacesAndNewlines)
+                .compare(term, options: .caseInsensitive) != .orderedSame
+        }
+    }
+
     /// One typeahead row: tapping the text searches it, tapping the arrow
     /// fills the field and carries on typing — the pair YouTube, Google and
     /// every mobile keyboard's suggestion strip use.
-    private func suggestionRow(_ term: String) -> some View {
+    private func suggestionRow(_ term: String, isQueryAction: Bool = false) -> some View {
         HStack(spacing: 0) {
             Button {
                 query = term
@@ -1490,26 +1583,34 @@ struct SearchView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    Text(term)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    if isQueryAction {
+                        Text("Search “\(term)”")
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text(term)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            Button {
-                // Fill without searching: the completions update for the
-                // longer text and the results stay for what was searched.
-                query = term
-            } label: {
-                Image(systemName: "arrow.up.left")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 40, height: 32)
-                    .contentShape(.rect)
+            if !isQueryAction {
+                Button {
+                    // Fill without searching: the completions update for the
+                    // longer text and the results stay for what was searched.
+                    query = term
+                } label: {
+                    Image(systemName: "arrow.up.left")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 40, height: 32)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Fill search with \(term)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Fill search with \(term)")
         }
         .padding(.vertical, 4)
         .searchRowChrome()
@@ -1633,7 +1734,7 @@ struct SearchView: View {
     private func recentSearchCard(_ entity: RecentSearchEntity) -> some View {
         let isArtist = entity.entityType.uppercased() == "ARTIST"
         let isQuery = entity.entityType.uppercased() == "QUERY" || entity.id.hasPrefix("q:")
-        return HStack(spacing: 12) {
+        let card = HStack(spacing: 12) {
             Button { openHistoryEntity(entity) } label: {
                 HStack(spacing: 12) {
                     Group {
@@ -1689,6 +1790,20 @@ struct SearchView: View {
         .padding(.vertical, 10)
         .frame(width: recentCardWidth, alignment: .leading)
         .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+        // A recent track gets the same menu as a result row, so it can be
+        // queued or filed without interrupting what is playing — upstream's
+        // RecentSearchEntityRow long-press. A raw query has no song behind it.
+        return Group {
+            if !isQuery, entity.entityType.uppercased() == "TRACK" {
+                card.songContextMenu(QueueEntry.youtube(
+                    videoId: entity.id, title: entity.title,
+                    artist: entity.subtitle, thumbnailUrl: entity.artworkUrl
+                ))
+            } else {
+                card
+            }
+        }
     }
 
     private var browseCategories: some View {

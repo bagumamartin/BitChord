@@ -25,6 +25,13 @@ struct SourceEditorSheet: View {
     @State private var saving = false
     @State private var autoRefresh = false
     @State private var refreshUrl = ""
+    @State private var proxyMode = "INHERIT"
+    @State private var proxyProtocol = "HTTP"
+    @State private var proxyHost = ""
+    @State private var proxyPort = ""
+    @State private var proxyUsername = ""
+    @State private var proxyPassword = ""
+    @State private var localNetworkOptIn = false
 
     struct TestOutcome {
         var name: String
@@ -32,6 +39,18 @@ struct SourceEditorSheet: View {
     }
 
     private var isNew: Bool { config.id.isEmpty }
+
+    /// The kinds a person configured themselves — the only ones with a proxy
+    /// route of their own. Built-in sources follow the app-wide setting.
+    private var isUserAdded: Bool {
+        config.kind == "ADDON" || config.kind == "MODULE" || config.kind == "CUSTOM_MODULE"
+    }
+
+    /// Whether the address as typed is plain HTTP, where the local-network
+    /// rules apply.
+    private var isCleartext: Bool {
+        normalised.lowercased().hasPrefix("http://")
+    }
 
     /// The kind's name, passed to the registry as a string.
     ///
@@ -80,6 +99,71 @@ struct SourceEditorSheet: View {
                     }
                 }
 
+                if isCleartext {
+                    Section {
+                        Toggle("Allow local network sources", isOn: $localNetworkOptIn)
+                            .onChange(of: localNetworkOptIn) { _, value in
+                                SourceResolverBridge.shared.setLocalNetworkOptIn(
+                                    enabled: value,
+                                    callback: NoReply { _, _ in }
+                                )
+                            }
+                    } header: {
+                        Text("Local network")
+                    } footer: {
+                        Text("Plain http is only used for addresses on this device or the local network — never a public host, where the token in an addon's URL path would travel in the clear. Link-local addresses (169.254.x.x, fe80::) are never contacted.")
+                    }
+                }
+
+                if isUserAdded {
+                    Section {
+                        Picker("Route", selection: $proxyMode) {
+                            Text("Use app proxy").tag("INHERIT")
+                            Text("Direct connection").tag("DIRECT")
+                            Text("Custom proxy").tag("CUSTOM")
+                        }
+                        if proxyMode == "CUSTOM" {
+                            Picker("Protocol", selection: $proxyProtocol) {
+                                Text("HTTP").tag("HTTP")
+                                Text("SOCKS5 (not supported on Apple)").tag("SOCKS5")
+                            }
+                            TextField("Proxy host", text: $proxyHost)
+                                #if os(iOS)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                #endif
+                            TextField("Port", text: $proxyPort)
+                                #if os(iOS)
+                                .keyboardType(.numberPad)
+                                #endif
+                            TextField("Username (optional)", text: $proxyUsername)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                #endif
+                            SecureField(
+                                config.proxyPasswordSet == true ? "Password (saved — leave blank to keep)" : "Password (optional)",
+                                text: $proxyPassword
+                            )
+                            if config.proxyPasswordUnavailable == true {
+                                Text("The saved password is temporarily unavailable. Unlock your device or Keychain, then reopen this editor to change it.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("Proxy")
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Direct connection bypasses any app-wide proxy for this source. A custom route that is enabled but unusable fails the request rather than silently connecting direct.")
+                            Text("HTTP proxies are routed for module script fetches, addon calls, stream downloads, artwork, lyrics, WebDAV, party sync, and the native decoder. SOCKS5 is not supported by URLSession on Apple platforms — a SOCKS5 route fails closed rather than connecting direct. WebSocket connections (party socket, Discord gateway) and background file downloads use the platform's own networking and cannot honor per-request proxy routes.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section {
                     Button {
                         test()
@@ -125,6 +209,12 @@ struct SourceEditorSheet: View {
             name = config.label
             autoRefresh = config.refreshEnabled ?? false
             refreshUrl = config.refreshUrl ?? ""
+            proxyMode = config.proxyMode ?? "INHERIT"
+            proxyProtocol = config.proxyProtocol ?? "HTTP"
+            proxyHost = config.proxyHost ?? ""
+            proxyPort = config.proxyPort.map(String.init) ?? ""
+            proxyUsername = config.proxyUsername ?? ""
+            localNetworkOptIn = SourceResolverBridge.shared.localNetworkOptIn()
         }
     }
 
@@ -139,7 +229,24 @@ struct SourceEditorSheet: View {
     }
 
     private var validConfiguration: Bool {
-        !normalised.isEmpty && (!autoRefresh || !refreshUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || config.refreshUrlUnavailable == true)
+        guard !normalised.isEmpty else { return false }
+        if autoRefresh && refreshUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && config.refreshUrlUnavailable != true {
+            return false
+        }
+        // A cleartext address on the local network needs the opt-in first; the
+        // shared policy refuses the save either way, and the toggle says why.
+        if isCleartext && !localNetworkOptIn,
+           let verdict = SourceResolverBridge.shared.sourceUrlVerdict(url: normalised),
+           !verdict.isEmpty {
+            return false
+        }
+        if proxyMode == "CUSTOM" {
+            let host = proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let port = Int(proxyPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            if host.isEmpty || port <= 0 || port > 65535 { return false }
+        }
+        return true
     }
 
     /// What the kind actually needs, said before the field rather than after a
@@ -151,7 +258,7 @@ struct SourceEditorSheet: View {
         case "CUSTOM_MODULE":
             return "A module index configured by an earlier build. Still works, but new sources should be addons."
         default:
-            return "Paste the addon's URL — either its root or its manifest.json. BitChord reads what it can search and stream, then asks it for tracks over plain HTTP."
+            return "Paste the addon's URL — its root, its manifest.json, or a share blob. BitChord reads what it can search and stream, then asks it for tracks."
         }
     }
 
@@ -185,6 +292,10 @@ struct SourceEditorSheet: View {
         SourceResolverBridge.shared.probeCandidateWithRefresh(
             kind: kindName, baseUrl: normalised, label: name,
             refreshEnabled: autoRefresh, refreshUrl: refreshUrl,
+            proxyMode: proxyMode, proxyProtocol: proxyProtocol,
+            proxyHost: proxyHost,
+            proxyPort: Int32(proxyPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
+            proxyUsername: proxyUsername, proxyPassword: proxyPassword,
             callback: Verdict { ok, message in
                 Task { @MainActor in
                     testing = false
@@ -227,6 +338,12 @@ struct SourceEditorSheet: View {
             refreshEnabled: autoRefresh,
             refreshUrl: refreshUrl,
             preserveUnavailableRefreshUrl: config.refreshUrlUnavailable == true && refreshUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            proxyMode: proxyMode,
+            proxyProtocol: proxyProtocol,
+            proxyHost: proxyHost,
+            proxyPort: Int32(proxyPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
+            proxyUsername: proxyUsername,
+            proxyPassword: proxyPassword,
             callback: Saved { ok, message in
                 Task { @MainActor in
                     saving = false
@@ -234,6 +351,13 @@ struct SourceEditorSheet: View {
                         toast.show(message ?? "Could not save this source", kind: .failure)
                         return
                     }
+                    // The source's proxy route may have changed. Drop every
+                    // cached proxied session so a keep-alive socket opened
+                    // through the old route cannot carry the next request
+                    // around the new one, and re-push the global endpoint to
+                    // the native decoder's ureq agent.
+                    ProxyTransport.shared.invalidateProxiedSessions()
+                    setHttpProxy(proxyUrl: SourceResolverBridge.shared.globalProxyUrl())
                     await onSaved()
                     dismiss()
                 }
@@ -260,6 +384,12 @@ private final class Verdict: SourceResolverBridgeActionCallback {
 }
 
 private final class Saved: SourceResolverBridgeActionCallback {
+    private let handler: (Bool, String?) -> Void
+    init(_ handler: @escaping (Bool, String?) -> Void) { self.handler = handler }
+    func onResult(ok: Bool, message: String?) { handler(ok, message) }
+}
+
+private final class NoReply: SourceResolverBridgeActionCallback {
     private let handler: (Bool, String?) -> Void
     init(_ handler: @escaping (Bool, String?) -> Void) { self.handler = handler }
     func onResult(ok: Bool, message: String?) { handler(ok, message) }
