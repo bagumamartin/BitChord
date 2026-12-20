@@ -69,6 +69,7 @@ struct NowPlayingView: View {
     @State var showLyricsTools = false
     @State var lyricsToolDestination: LyricsToolDestination?
     @State var showSpeedPitch = false
+    @State var showMorePopover = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.

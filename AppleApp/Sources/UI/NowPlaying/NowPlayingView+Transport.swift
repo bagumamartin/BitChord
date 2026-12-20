@@ -236,7 +236,35 @@ extension NowPlayingView {
         }
     }
 
+    @ViewBuilder
     var moreMenu: some View {
+        #if os(macOS)
+        Button {
+            showMorePopover.toggle()
+        } label: {
+            Image(systemName: "ellipsis")
+                .scaledFont(size: 15, weight: .semibold)
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.white.opacity(0.18), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showMorePopover, arrowEdge: .bottom) {
+            if let current = controller.current {
+                NowPlayingMorePopover(
+                    entry: current,
+                    isPresented: $showMorePopover,
+                    showSpeedPitch: $showSpeedPitch,
+                    showLyricsOffset: $showLyricsOffset,
+                    showPipeline: $showPipeline,
+                    showOutputDevice: $showOutputDevice
+                )
+            }
+        }
+        .help("More")
+        .accessibilityLabel("More")
+        #else
         Menu {
             if let current = controller.current {
                 NowPlayingMoreMenuContent(
@@ -259,10 +287,8 @@ extension NowPlayingView {
         // upward from the lower half of the screen; the default .priority
         // flips the entire menu upside-down in that case.
         .menuOrder(.fixed)
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
         .help("More")
+        #endif
     }
 
     static func timestamp(_ seconds: Double) -> String {

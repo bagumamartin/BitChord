@@ -189,6 +189,341 @@ struct SongActionButtons: View {
     }
 }
 
+#if os(macOS)
+/// macOS popover counterpart to `NowPlayingMoreMenuContent`. AppKit's `NSMenu`
+/// strips `ControlGroup` and `systemImage` icons on borderless menus, so macOS
+/// presents a compact SwiftUI popover with the same top Like / Dislike / Share
+/// symbol bar and crisp SF Symbol icons on every row.
+struct NowPlayingMorePopover: View {
+    let entry: QueueEntry
+    @Binding var isPresented: Bool
+    @Binding var showSpeedPitch: Bool
+    @Binding var showLyricsOffset: Bool
+    @Binding var showPipeline: Bool
+    @Binding var showOutputDevice: Bool
+
+    @Environment(PlaybackController.self) private var controller
+    @Environment(AuthController.self) private var auth
+    @Environment(AppModel.self) private var appModel
+    @Environment(ToastCenter.self) private var toast
+
+    @State private var sleepExpanded = false
+
+    var body: some View {
+        let _ = LikeStore.shared.epoch
+        let vid = entry.videoId
+        let liked = vid.map { LibraryActions.cachedLike($0) == "LIKE" } ?? false
+        let disliked = vid.map { LibraryActions.cachedLike($0) == "DISLIKE" } ?? false
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                // Top 3-symbol action bar: Like, Dislike, Share.
+                if auth.signedIn, let vid {
+                    HStack(spacing: 6) {
+                        popoverTopIcon(
+                            systemImage: liked ? "star.fill" : "star",
+                            label: liked ? "Remove Like" : "Like",
+                            active: liked
+                        ) {
+                            isPresented = false
+                            Task { await SongRatingActions.toggleLike(videoId: vid, controller: controller, toast: toast) }
+                        }
+
+                        popoverTopIcon(
+                            systemImage: disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                            label: disliked ? "Undo Dislike" : "Dislike",
+                            active: disliked
+                        ) {
+                            isPresented = false
+                            Task { await SongRatingActions.toggleDislike(videoId: vid, controller: controller, toast: toast) }
+                        }
+
+                        ShareLink(item: shareURL) {
+                            Image(systemName: "square.and.arrow.up")
+                                .scaledFont(size: 14, weight: .semibold)
+                                .foregroundStyle(.primary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 34)
+                                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Share")
+                        .accessibilityLabel("Share")
+                    }
+                    .padding(.bottom, 4)
+                } else {
+                    ShareLink(item: shareURL) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "square.and.arrow.up")
+                                .scaledFont(size: 13, weight: .medium)
+                                .frame(width: 18)
+                            Text("Share")
+                                .font(.system(size: 13))
+                            Spacer()
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Divider().padding(.vertical, 4)
+
+                // Quality / format.
+                if entry.id == controller.current?.id {
+                    if controller.canUpgradeQuality {
+                        popoverRow("Upgrade Quality", systemImage: "sparkles") {
+                            controller.upgradeQuality()
+                        }
+                    }
+                    if controller.songVersions[entry.id] != nil {
+                        popoverRow("Convert to Audio", systemImage: "music.note") {
+                            controller.playSongVersion()
+                        }
+                    }
+                    if controller.canRevertToOriginal {
+                        popoverRow("Revert to Original", systemImage: "arrow.uturn.backward") {
+                            controller.revertToOriginal()
+                        }
+                    }
+                    if controller.canUpgradeQuality || controller.songVersions[entry.id] != nil || controller.canRevertToOriginal {
+                        Divider().padding(.vertical, 4)
+                    }
+                }
+
+                // Library & queue.
+                popoverRow("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                    controller.playNext(entry)
+                    toast.queueNotice("Playing next: \(entry.title)")
+                }
+                popoverRow("Add to Queue", systemImage: "text.badge.plus") {
+                    controller.addToQueue(entry)
+                    toast.queueNotice("Added to queue: \(entry.title)")
+                }
+                popoverRow("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
+                    controller.playRadio(entry)
+                }
+                if auth.signedIn, let vid {
+                    popoverRow("Add to Playlist…", systemImage: "music.note.list") {
+                        appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title)
+                    }
+                }
+                if !entry.isLocal {
+                    popoverDownloadRow
+                }
+                if let vid, StreamFileCache.shared.path(for: vid) != nil {
+                    popoverRow("Remove from Cache", systemImage: "trash", destructive: true) {
+                        Task { await StreamFileCache.shared.remove(vid) }
+                        toast.show("Removed from cache")
+                    }
+                }
+
+                // Navigation.
+                if entry.albumId != nil || entry.artistId != nil {
+                    Divider().padding(.vertical, 4)
+                    if let albumId = entry.albumId {
+                        popoverRow("Open Album", systemImage: "square.stack") {
+                            appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
+                        }
+                    }
+                    if let artistId = entry.artistId {
+                        popoverRow("Open Artist", systemImage: "person.crop.circle") {
+                            appModel.pendingDetail = .detail(browseId: artistId, title: entry.artist)
+                        }
+                    }
+                }
+
+                Divider().padding(.vertical, 4)
+
+                // Player tools.
+                if controller.bestPartMs != nil, entry.id == controller.current?.id {
+                    popoverRow("Skip to Best Part", systemImage: "forward.end") {
+                        controller.skipToBestPart()
+                    }
+                }
+                popoverRow("Track Log…", systemImage: "info.circle") {
+                    toast.showTrackLog(entry)
+                }
+
+                // Inline expandable Sleep Timer.
+                PopoverMenuRow(
+                    title: controller.sleepTimerStatus.map { "Sleep timer · \($0)" } ?? "Sleep timer",
+                    systemImage: "moon.zzz",
+                    trailingSystemImage: sleepExpanded ? "chevron.down" : "chevron.right"
+                ) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sleepExpanded.toggle()
+                    }
+                }
+                if sleepExpanded {
+                    VStack(alignment: .leading, spacing: 2) {
+                        popoverRow("Sleep 15 min", systemImage: "clock") { controller.startSleep(minutes: 15) }
+                        popoverRow("Sleep 30 min", systemImage: "clock") { controller.startSleep(minutes: 30) }
+                        popoverRow("Sleep 45 min", systemImage: "clock") { controller.startSleep(minutes: 45) }
+                        popoverRow("Sleep 60 min", systemImage: "clock") { controller.startSleep(minutes: 60) }
+                        popoverRow("Stop after this track", systemImage: "stop.circle") { controller.startSleepAfterTrack() }
+                        if controller.sleepTimerStatus != nil {
+                            popoverRow("Cancel timer", systemImage: "xmark.circle", destructive: true) {
+                                controller.cancelSleep()
+                            }
+                        }
+                    }
+                    .padding(.leading, 14)
+                }
+
+                popoverRow("Speed & Pitch…", systemImage: "gauge.with.needle") {
+                    DispatchQueue.main.async { showSpeedPitch = true }
+                }
+                if !controller.displayedLyrics.isEmpty {
+                    popoverRow("Lyrics Offset…", systemImage: "text.quote") {
+                        DispatchQueue.main.async { showLyricsOffset = true }
+                    }
+                }
+                popoverRow("Audio Output…", systemImage: "headphones") {
+                    DispatchQueue.main.async { showOutputDevice = true }
+                }
+                popoverRow("Audio Pipeline…", systemImage: "waveform.path.ecg") {
+                    DispatchQueue.main.async { showPipeline = true }
+                }
+            }
+            .padding(8)
+        }
+        .frame(width: 244)
+        .frame(maxHeight: 480)
+    }
+
+    private var shareURL: URL {
+        if let vid = entry.videoId {
+            return URL(string: "https://music.youtube.com/watch?v=\(vid)")!
+        }
+        return URL(string: "https://music.youtube.com")!
+    }
+
+    private func popoverTopIcon(
+        systemImage: String,
+        label: String,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .scaledFont(size: 14, weight: .semibold)
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background(Color.primary.opacity(active ? 0.14 : 0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func popoverRow(
+        _ title: String,
+        systemImage: String,
+        destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        PopoverMenuRow(title: title, systemImage: systemImage, destructive: destructive) {
+            isPresented = false
+            action()
+        }
+    }
+
+    @ViewBuilder
+    private var popoverDownloadRow: some View {
+        let store = DownloadStore.shared
+        let asset = store.asset(for: entry)
+        let activeJob = store.jobs.first { job in
+            job.entry.source == entry.source && job.entry.id == entry.id
+                && (job.status == .queued || job.status == .running)
+        }
+        let failedJob = store.jobs.first { job in
+            job.entry.source == entry.source && job.entry.id == entry.id && job.status == .failed
+        }
+        if let activeJob {
+            popoverRow("Cancel Download", systemImage: "xmark.circle") {
+                store.cancel(activeJob.id)
+                toast.show("Cancelled \(entry.title)")
+            }
+        } else if let failedJob {
+            popoverRow("Retry Download", systemImage: "arrow.clockwise") {
+                switch store.download(entry) {
+                case .started:
+                    toast.show("Retrying \(entry.title)")
+                case .blockedByWifiOnly:
+                    toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                case .alreadyExists:
+                    toast.show("\(entry.title) is already downloading or downloaded", kind: .info)
+                case .ignoredLocalTrack:
+                    break
+                }
+            }
+        } else if let asset {
+            popoverRow("Delete Download", systemImage: "trash", destructive: true) {
+                let title = entry.title
+                toast.requestConfirmation(ConfirmationRequest(
+                    title: "Delete the download?",
+                    message: "“\(title)” will be removed from this device. It will download again when played.",
+                    confirm: "Delete Download"
+                ) {
+                    DownloadStore.shared.delete(asset.path)
+                    toast.show("Deleted \(title)")
+                })
+            }
+        } else {
+            popoverRow("Download", systemImage: "arrow.down.to.line") {
+                SongRatingActions.startDownload(entry, toast: toast)
+            }
+        }
+    }
+}
+
+private struct PopoverMenuRow: View {
+    let title: String
+    let systemImage: String
+    var destructive: Bool = false
+    var trailingSystemImage: String? = nil
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .scaledFont(size: 13, weight: .medium)
+                    .foregroundStyle(destructive ? Color.red : Color.primary.opacity(0.85))
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(destructive ? Color.red : Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let trailingSystemImage {
+                    Image(systemName: trailingSystemImage)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovering ? Color.primary.opacity(0.10) : Color.clear)
+            )
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+#endif
+
 /// The Now Playing `...` floating menu's content: a compact popover with a
 /// horizontal `ControlGroup` of the three thumb-actions on top, then grouped
 /// sections for everything else. Presented inside a SwiftUI `Menu`, which gives
