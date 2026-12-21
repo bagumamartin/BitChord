@@ -10,19 +10,39 @@ struct FeedShelf: Codable, Identifiable, Hashable {
     let subtitle: String?
 
     let layout: String?
-    var id: String { title }
+    /// The browse target behind the shelf's "More"/"Show all" control, when
+    /// YouTube supplied one. Carried separately from the id because YouTube's
+    /// browse endpoint takes the id and params as two fields.
+    let moreBrowseId: String?
+    let moreParams: String?
+    var id: String {
+        let target = moreBrowseId.flatMap { $0.isEmpty ? nil : $0 }
+        return [title, target ?? items.prefix(3).map(\.id).joined(separator: ","), moreParams ?? ""]
+            .joined(separator: "|")
+    }
 
-    enum CodingKeys: String, CodingKey { case title, items, subtitle, layout }
+    enum CodingKeys: String, CodingKey { case title, items, subtitle, layout, moreBrowseId, moreParams }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         items = try c.decodeIfPresent([ShelfCard].self, forKey: .items) ?? []
         subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
         layout = try c.decodeIfPresent(String.self, forKey: .layout)
+        moreBrowseId = try c.decodeIfPresent(String.self, forKey: .moreBrowseId)
+        moreParams = try c.decodeIfPresent(String.self, forKey: .moreParams)
     }
-    init(title: String, items: [ShelfCard], subtitle: String? = nil, layout: String? = nil) {
+    init(
+        title: String,
+        items: [ShelfCard],
+        subtitle: String? = nil,
+        layout: String? = nil,
+        moreBrowseId: String? = nil,
+        moreParams: String? = nil
+    ) {
         self.layout = layout
         self.title = title; self.items = items; self.subtitle = subtitle
+        self.moreBrowseId = moreBrowseId
+        self.moreParams = moreParams
     }
 }
 
@@ -85,10 +105,71 @@ struct HomeChip: Codable, Hashable, Identifiable, Sendable {
     var id: String { params }
 }
 
+/// One editorial panel in YouTube Music's real "Your Recap" header.
+struct RecapPanel: Codable, Hashable, Identifiable {
+    let title: String
+    let strapline: String
+    let description: String
+    let thumbnailUrl: String?
+    let backgroundUrl: String?
+    let browseId: String?
+    let params: String?
+    let videoId: String?
+    let ctaTitle: String?
+    var id: String { [browseId, videoId, title].compactMap { $0 }.joined(separator: "|") }
+
+    enum CodingKeys: String, CodingKey {
+        case title, strapline, description, thumbnailUrl, backgroundUrl, browseId, params, videoId, ctaTitle
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        strapline = try c.decodeIfPresent(String.self, forKey: .strapline) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        thumbnailUrl = try c.decodeIfPresent(String.self, forKey: .thumbnailUrl)
+        backgroundUrl = try c.decodeIfPresent(String.self, forKey: .backgroundUrl)
+        browseId = try c.decodeIfPresent(String.self, forKey: .browseId)
+        params = try c.decodeIfPresent(String.self, forKey: .params)
+        videoId = try c.decodeIfPresent(String.self, forKey: .videoId)
+        ctaTitle = try c.decodeIfPresent(String.self, forKey: .ctaTitle)
+    }
+}
+
+/// YouTube Music's real "Your Recap" page (`FEmusic_listening_review`).
+/// Multiple recaps and the current year's recap arrive in the panels and
+/// shelves exactly as the service sent them — nothing is synthesized locally.
+struct RecapPage: Codable, Hashable {
+    let title: String
+    let subtitle: String
+    let description: String
+    let coverUrl: String?
+    let panels: [RecapPanel]
+    let shelves: [FeedShelf]
+
+    var isEmpty: Bool {
+        title.isEmpty && subtitle.isEmpty && description.isEmpty &&
+            coverUrl == nil && panels.isEmpty && shelves.isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, subtitle, description, coverUrl, panels, shelves
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl)
+        panels = try c.decodeIfPresent([RecapPanel].self, forKey: .panels) ?? []
+        shelves = try c.decodeIfPresent([FeedShelf].self, forKey: .shelves) ?? []
+    }
+}
+
 struct FeedResult: Codable, Sendable {
     var chips: [HomeChip]? = nil
     let shelves: [FeedShelf]
     let continuation: String?
+    var recap: RecapPage? = nil
 }
 
 /// A grid of mood/genre buttons, as YouTube Music groups them. Decoded from the
@@ -151,6 +232,19 @@ final class InnertubeFeed: Sendable {
 
     func moreHome(token: String) async throws -> FeedResult {
         try await fetch { HomeBridge.shared.moreHome(token: token, callback: $0) }
+    }
+
+    /// Only the dedicated Recents shelf, for the in-place refresh.
+    func recents() async throws -> FeedResult {
+        try await fetch { HomeBridge.shared.recents(callback: $0) }
+    }
+
+    /// YouTube Music's real "Your Recap" page (empty when there is none).
+    @MainActor
+    func recap(force: Bool = false) async throws -> RecapPage? {
+        try await PageRequests.load("recap", force: force) {
+            try await self.fetch { HomeBridge.shared.recap(callback: $0) }.recap
+        }
     }
 
     func explore() async throws -> FeedResult {

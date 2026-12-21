@@ -48,6 +48,131 @@ class ProgressiveFeedTest {
             browse = { id -> delay(if (id == "FEmusic_explore") 50 else 300); page(id) })
         assertEquals(listOf(50L, 300L), times)
     }
+
+    private fun recapPage(): kotlinx.serialization.json.JsonObject = Json.parseToJsonElement("""
+{
+        "header": {
+                "musicElementHeaderRenderer": {
+                        "elementRenderer": {
+                                "newElement": {
+                                        "type": {
+                                                "componentType": {
+                                                        "model": {
+                                                                "highlightsCarouselRenderer": {
+                                                                        "panels": [
+                                                                                {
+                                                                                        "title": "Your Recap",
+                                                                                        "strapline": "Your 2026 Recap",
+                                                                                        "description": "The music that shaped your year.",
+                                                                                        "thumbnail": {
+                                                                                                "image": {
+                                                                                                        "thumbnails": [
+                                                                                                                {
+                                                                                                                        "url": "https://img.example.com/recap.jpg"
+                                                                                                                }
+                                                                                                        ]
+                                                                                                }
+                                                                                        },
+                                                                                        "textOnTap": {
+                                                                                                "browseEndpoint": {
+                                                                                                        "browseId": "VLRLRYR2026"
+                                                                                                }
+                                                                                        }
+                                                                                }
+                                                                        ]
+                                                                }
+                                                        }
+                                                }
+                                        }
+                                }
+                        }
+                }
+        },
+        "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                        "tabs": [
+                                {
+                                        "tabRenderer": {
+                                                "content": {
+                                                        "sectionListRenderer": {
+                                                                "contents": [
+                                                                        {
+                                                                                "musicCarouselShelfRenderer": {
+                                                                                        "header": {
+                                                                                                "musicCarouselShelfBasicHeaderRenderer": {
+                                                                                                        "title": {
+                                                                                                                "runs": [
+                                                                                                                        {
+                                                                                                                                "text": "Your Recaps"
+                                                                                                                        }
+                                                                                                                ]
+                                                                                                        }
+                                                                                                }
+                                                                                        },
+                                                                                        "contents": [
+                                                                                                {
+                                                                                                        "musicTwoRowItemRenderer": {
+                                                                                                                "title": {
+                                                                                                                        "runs": [
+                                                                                                                                {
+                                                                                                                                        "text": "Your Recap 2026"
+                                                                                                                                }
+                                                                                                                        ]
+                                                                                                                },
+                                                                                                                "subtitle": {
+                                                                                                                        "runs": [
+                                                                                                                                {
+                                                                                                                                        "text": "Recap"
+                                                                                                                                }
+                                                                                                                        ]
+                                                                                                                },
+                                                                                                                "navigationEndpoint": {
+                                                                                                                        "browseEndpoint": {
+                                                                                                                                "browseId": "VLRLRYR2026"
+                                                                                                                        }
+                                                                                                                }
+                                                                                                        }
+                                                                                                }
+                                                                                        ]
+                                                                                }
+                                                                        }
+                                                                ]
+                                                        }
+                                                }
+                                        }
+                                }
+                        ]
+                }
+        }
+}
+    """.trimIndent()) as kotlinx.serialization.json.JsonObject
+
+    @Test fun homePublishesRealRecapAlongsideShelves() = runTest {
+        val previous = Innertube.cookie
+        Innertube.cookie = "SAPISID=recap-test"
+        try {
+            val generation = Innertube.sessionGeneration
+            var published: com.music.bitchord.data.model.HomeFeed? = null
+            HomeBridge.progressiveFeed(true, generation, publish = { feed, complete ->
+                if (complete) published = feed
+            }, browse = { id ->
+                if (id == "FEmusic_listening_review") recapPage() else page("Shelf $id")
+            })
+            val feed = assertNotNull(published)
+            val recap = assertNotNull(feed.recap)
+            assertEquals("Your Recap", recap.title)
+            assertEquals("Your 2026 Recap", recap.subtitle)
+            assertEquals("https://img.example.com/recap.jpg", recap.coverUrl)
+            assertEquals(1, recap.panels.size)
+            assertEquals("VLRLRYR2026", recap.panels[0].browseId)
+            assertEquals(1, recap.shelves.size)
+            assertEquals("Your Recaps", recap.shelves[0].title)
+            assertTrue(feed.shelves.any { it.title == "Shelf FEmusic_home" })
+        } finally {
+            Innertube.cookie = previous
+        }
+    }
+
     @Test fun supplementalFailureRetainsPrimaryFeed() = runTest {
         Innertube.cookie = null
         val results = mutableListOf<Pair<List<String>, Boolean>>()

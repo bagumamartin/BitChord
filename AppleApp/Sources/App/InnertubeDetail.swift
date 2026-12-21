@@ -211,13 +211,15 @@ final class InnertubeDetail: Sendable {
     static let shared = InnertubeDetail()
 
     @MainActor
-    func browse(browseId: String, force: Bool = false) async throws -> DetailPageModel {
-        try await PageRequests.load("detail:browse:\(browseId)", force: force) { try await self.raw_browse(browseId: browseId) }
+    func browse(browseId: String, params: String? = nil, force: Bool = false) async throws -> DetailPageModel {
+        try await PageRequests.load("detail:browse:\(browseId):\(params ?? "")", force: force) {
+            try await self.raw_browse(browseId: browseId, params: params)
+        }
     }
 
-    private func raw_browse(browseId: String) async throws -> DetailPageModel {
+    private func raw_browse(browseId: String, params: String? = nil) async throws -> DetailPageModel {
         try await withCheckedThrowingContinuation { cont in
-            DetailBridge.shared.browse(browseId: browseId, callback: DetailCallback { json, msg in
+            DetailBridge.shared.browse(browseId: browseId, params: params, callback: DetailCallback { json, msg in
                 if let json {
                     do {
                         // Log JSON for diagnostics then decode leniently

@@ -195,12 +195,58 @@ fun shelfLayoutFor(title: String, items: List<ShelfItem>, fromList: Boolean): St
 @Serializable
 data class HomeChip(val title: String, val params: String)
 
+/**
+ * One panel of YouTube Music's real "Your Recap" header (`HighlightsCarousel`
+ * inside `FEmusic_listening_review`).
+ *
+ * Everything comes from the response, never from local listening stats: the
+ * artwork, the editorial copy and the endpoint the panel opens. [browseId] and
+ * [videoId] are the two kinds of destination a panel's `textOnTap` carries —
+ * a recap playlist and a playable story video respectively.
+ */
+@Serializable
+data class RecapPanel(
+    val title: String,
+    val strapline: String = "",
+    val description: String = "",
+    val thumbnailUrl: String? = null,
+    val backgroundUrl: String? = null,
+    val browseId: String? = null,
+    val params: String? = null,
+    val videoId: String? = null,
+    val ctaTitle: String? = null,
+)
+
+/**
+ * A parsed `FEmusic_listening_review` page.
+ *
+ * The page carries a header (a `HighlightsCarousel` with one or more story
+ * panels, or a `MusicHeader`) and a section list of recap shelves — the recap
+ * playlist, past years' recaps and highlight collections. Multiple recaps are
+ * kept in the order the service returns them; none is synthesized locally.
+ */
+@Serializable
+data class RecapPage(
+    val title: String = "",
+    val subtitle: String = "",
+    val description: String = "",
+    val coverUrl: String? = null,
+    val panels: List<RecapPanel> = emptyList(),
+    val shelves: List<HomeShelf> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = title.isBlank() && subtitle.isBlank() && description.isBlank() &&
+            coverUrl.isNullOrBlank() && panels.isEmpty() && shelves.isEmpty()
+}
+
 /** A page of the Home feed, plus the token for the next one — null once exhausted. */
 @Serializable
 data class HomeFeed(
     val shelves: List<HomeShelf>,
     val continuation: String? = null,
     val chips: List<HomeChip> = emptyList(),
+    /** YouTube's real "Your Recap", when this page fetched `FEmusic_listening_review`. */
+    val recap: RecapPage? = null,
 )
 
 /** A grid of mood/genre buttons on the Explore page, as YouTube Music groups them. */

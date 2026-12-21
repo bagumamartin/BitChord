@@ -33,6 +33,8 @@ final class FeedLoader {
     static let explore = FeedLoader(.explore)
     private(set) var phase: Phase = .loading
     private(set) var chips: [HomeChip] = []
+    /// YouTube Music's real "Your Recap" for Home, when the account has one.
+    private(set) var recap: RecapPage?
     private(set) var loadingMore = false
     private(set) var refreshError: String?
     private(set) var paginationError: String?
@@ -47,6 +49,7 @@ final class FeedLoader {
     private var seenPages = Set<String>()
     private var loadedEpoch: Int?
     private var context: PageContext?
+    var loadingShelves: Bool { loadTask != nil }
     private var loadTask: Task<Void, Never>?
     private(set) var requestID = UUID()
     private let source: Source
@@ -66,7 +69,7 @@ final class FeedLoader {
         if !force, context == current, loadedEpoch == epoch, case .loaded = phase { return }
         if context != current {
             loadTask?.cancel(); loadTask = nil
-            phase = .loading; continuation = nil; chips = []
+            phase = .loading; continuation = nil; chips = []; recap = nil
         }
         context = current
         let id = UUID(); requestID = id
@@ -82,6 +85,12 @@ final class FeedLoader {
         refreshError = nil
         paginationError = nil
         continuation = nil
+        // Each full fetch builds its own ordered snapshot. Progressive batches
+        // update it in place rather than replacing the whole page, so rows
+        // already on screen keep their identity and position as supplements
+        // arrive; the history shelf is the one intentional prepend.
+        var snapshot: [FeedShelf] = []
+        var sawRecap = false
         do {
             let started = ContinuousClock.now
             var first = true
@@ -89,8 +98,13 @@ final class FeedLoader {
             for try await result in InnertubeFeed.shared.progressive(home: source == .home) {
                 guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
                 if source == .home { chips = result.chips ?? [] }
+                if let recap = result.recap, !recap.isEmpty {
+                    self.recap = recap
+                    sawRecap = true
+                }
                 if !result.shelves.isEmpty {
-                    phase = .loaded(source == .home ? result.shelves.homeUnique() : result.shelves)
+                    mergeProgressive(result.shelves, into: &snapshot)
+                    phase = .loaded(snapshot)
                     Task { await LaunchReadiness.shared.contentAppeared() }
                     if first {
                         PlaybackDebugLog.shared.record("\(pageName) first content: \(started.duration(to: .now))")
@@ -100,20 +114,13 @@ final class FeedLoader {
                 nextPage = result.continuation
                 loadedEpoch = epoch
             }
-            // Progressive snapshots replace the entire first page. Wait for
-            // the final snapshot before allowing a continuation to append.
             guard requestID == id, PageSession.generation() == context.generation else { return }
             continuation = nextPage
+            if source == .home && !sawRecap { recap = nil }
             if source == .home {
-                // Fetch deeper recommendations independently of Top Picks.
-                // Further pages are triggered by the end-of-feed sentinel.
-                Task {
-                    for _ in 0..<4 {
-                        guard requestID == id, hasMore, !loadingMore, paginationError == nil else { break }
-                        await loadMore()
-                    }
-                    if requestID == id { await supplementMixesIfNeeded() }
-                }
+                // Fetch the fallback mixes independently of Top Picks and of
+                // continuation paging; the end-of-feed sentinel drives paging.
+                Task { await supplementMixesIfNeeded() }
             }
         } catch {
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
@@ -126,19 +133,88 @@ final class FeedLoader {
         }
     }
 
+    /// Folds one progressive snapshot into the page under construction.
+    ///
+    /// Existing rows are kept in place and updated when the snapshot carries
+    /// the same row; new rows are appended (except Recents, which leads). Home
+    /// also suppresses an overlapping album/playlist shelf the way upstream's
+    /// `withoutRepeatsOf` does, while leaving track-only shelves untouched.
+    private func mergeProgressive(_ incoming: [FeedShelf], into current: inout [FeedShelf]) {
+        let byKey = Dictionary(incoming.map { (key(for: $0), $0) }, uniquingKeysWith: { _, latest in latest })
+        var merged: [FeedShelf] = []
+        var consumed = Set<String>()
+        for shelf in current {
+            let shelfKey = key(for: shelf)
+            if consumed.contains(shelfKey) { continue }
+            if let updated = byKey[shelfKey] {
+                consumed.insert(shelfKey)
+                merged.append(updated)
+            } else {
+                merged.append(shelf)
+            }
+        }
+        for shelf in incoming {
+            let shelfKey = key(for: shelf)
+            guard !consumed.contains(shelfKey) else { continue }
+            consumed.insert(shelfKey)
+            if source == .home {
+                guard ![shelf].withoutRepeats(of: merged).isEmpty else { continue }
+                if shelfKey == HomeLayout.recents {
+                    merged.insert(shelf, at: 0)
+                } else {
+                    merged.append(shelf)
+                }
+            } else {
+                merged.append(shelf)
+            }
+        }
+        current = merged
+    }
+
+    private func key(for shelf: FeedShelf) -> String {
+        guard source == .home else { return shelf.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        return HomeLayout.keyForShelf(title: shelf.title) == HomeLayout.recents ? HomeLayout.recents : shelf.id
+    }
+
     private func supplementMixesIfNeeded() async {
         let id = requestID
-        guard source == .home, !hasMore, let context,
+        guard source == .home, let context,
               PageSession.generation() == context.generation,
               case .loaded(let current) = phase,
               !current.contains(where: { $0.title.lowercased() == "mixed for you" }),
               let mixes = try? await InnertubeFeed.shared.madeForYou(),
               requestID == id, PageSession.generation() == context.generation,
-              case .loaded(let latest) = phase else { return }
+              case .loaded(let latest) = phase,
+              !latest.contains(where: { $0.title.lowercased() == "mixed for you" }) else { return }
         let cards = mixes.flatMap(\.items)
-        if !cards.isEmpty {
-            phase = .loaded((latest + [FeedShelf(title: "Mixed for you", items: cards)]).homeUnique())
+        guard !cards.isEmpty else { return }
+        let shelf = FeedShelf(title: "Mixed for you", items: cards)
+        let added = [shelf].withoutRepeats(of: latest)
+        if !added.isEmpty { phase = .loaded(latest + added) }
+    }
+
+    /// Replaces only the Recents shelf after a play was registered since the
+    /// feed loaded, leaving every other row untouched (upstream's
+    /// `refreshHomeRecents`). Returns whether a fresh Recents shelf was applied.
+    @discardableResult
+    func refreshRecents() async -> Bool {
+        if let loadTask { await loadTask.value }
+        guard source == .home, let context, PageSession.generation() == context.generation,
+              case .loaded = phase else { return false }
+        let id = requestID
+        guard let result = try? await InnertubeFeed.shared.recents(),
+              requestID == id, PageSession.generation() == context.generation, !Task.isCancelled,
+              let recents = result.shelves.first else { return false }
+        guard case .loaded(let latest) = phase else { return false }
+        var updated = latest
+        if let index = updated.firstIndex(where: { key(for: $0) == HomeLayout.recents }) {
+            updated[index] = recents
+        } else {
+            updated.removeAll { key(for: $0) == HomeLayout.recents }
+            updated.insert(recents, at: 0)
         }
+        phase = .loaded(updated)
+        return true
     }
 
     func loadMore() async {
@@ -152,15 +228,22 @@ final class FeedLoader {
                 : try await InnertubeFeed.shared.moreExplore(token: token)
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
             seenPages.insert(token)
-            continuation = result.continuation.flatMap { seenPages.contains($0) ? nil : $0 }
+            let nextToken = result.continuation.flatMap { next -> String? in
+                guard !next.isEmpty, next != token, !seenPages.contains(next) else { return nil }
+                return next
+            }
             refreshError = nil
             paginationError = nil
             if case .loaded(let existing) = phase {
-                var seen = Set(existing.map { HomeLayout.keyForShelf(title: $0.title) })
-                let candidates = source == .home ? result.shelves.homeUnique(after: existing) : result.shelves
-                let added = candidates.filter { seen.insert(HomeLayout.keyForShelf(title: $0.title)).inserted }
-                if added.isEmpty && source == .explore { continuation = nil }
+                var seen = Set(existing.map { key(for: $0) })
+                let candidates = source == .home ? result.shelves.withoutRepeats(of: existing) : result.shelves
+                let added = candidates.filter { seen.insert(key(for: $0)).inserted }
+                // A page that adds nothing new means the feed has looped back
+                // on itself: drop the token so the sentinel cannot spin.
+                continuation = added.isEmpty ? nil : nextToken
                 if !added.isEmpty { phase = .loaded(existing + added) }
+            } else {
+                continuation = nextToken
             }
         } catch {
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
@@ -170,19 +253,21 @@ final class FeedLoader {
     }
 }
 
-// Android suppresses overlapping album/playlist shelves, but preserves
-// intentionally overlapping track rankings such as Recents and Listen again.
+// Upstream's `withoutRepeatsOf`: an album/playlist shelf is a repeat when at
+// least 60% of the smaller shelf's items share a browse id with a shelf already
+// shown. Track-only shelves have no browse ids and are intentionally kept.
 private extension Array where Element == FeedShelf {
-    func homeUnique(after previous: [FeedShelf] = []) -> [FeedShelf] {
-        var shown = previous
+    func withoutRepeats(of existing: [FeedShelf]) -> [FeedShelf] {
+        var shown = existing
         return filter { shelf in
             let keys = Set(shelf.items.compactMap(\.browseId))
-            if !keys.isEmpty && shown.contains(where: { other in
-                let common = other.items.compactMap(\.browseId).filter(keys.contains).count
-                return common > 0 && common * 5 >= 3 * Swift.min(shelf.items.count, other.items.count)
-            }) { return false }
-            shown.append(shelf)
-            return true
+            let repeated = !keys.isEmpty && shown.contains { other in
+                let otherKeys = Set(other.items.compactMap(\.browseId))
+                let shared = otherKeys.filter(keys.contains).count
+                return shared > 0 && shared * 5 >= 3 * Swift.min(shelf.items.count, other.items.count)
+            }
+            if !repeated { shown.append(shelf) }
+            return !repeated
         }
     }
 }
@@ -196,6 +281,19 @@ struct FeedSectionHeader: View {
     let title: String
     var subtitle: String? = nil
     var onShowAll: (() -> Void)? = nil
+    /// The shelf's own "More" destination when the caller has no local
+    /// Show-all page to present. YouTube's browse link is a browse id plus
+    /// params; both travel to [DetailView].
+    var moreBrowseId: String? = nil
+    var moreParams: String? = nil
+
+    private var moreTarget: (browseId: String, params: String?)? {
+        guard onShowAll == nil, let browseId = moreBrowseId, !browseId.isEmpty else { return nil }
+        // The Home Recaps shelf's "More" points at the listener's own channel
+        // rather than a list of recaps, so it is not offered as a link.
+        if browseId.hasPrefix("UC"), title.lowercased().contains("recap") { return nil }
+        return (browseId, moreParams)
+    }
 
     var body: some View {
         HStack(alignment: .center) {
@@ -213,6 +311,22 @@ struct FeedSectionHeader: View {
             Spacer(minLength: 8)
             if let onShowAll {
                 Button(action: onShowAll) {
+                    HStack(spacing: 2) {
+                        Text("Show all")
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .font(.callout)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .accessibilityLabel("Show all \(title)")
+            } else if let moreTarget {
+                PushLink(destination: DetailView(
+                    browseId: moreTarget.browseId,
+                    initialTitle: title,
+                    params: moreTarget.params
+                )) {
                     HStack(spacing: 2) {
                         Text("Show all")
                         Image(systemName: "chevron.right")
@@ -276,7 +390,13 @@ struct ShelfCarousel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FeedSectionHeader(title: shelf.title, subtitle: shelf.subtitle, onShowAll: onShowAll)
+            FeedSectionHeader(
+                title: shelf.title,
+                subtitle: shelf.subtitle,
+                onShowAll: onShowAll,
+                moreBrowseId: onShowAll == nil ? shelf.moreBrowseId : nil,
+                moreParams: onShowAll == nil ? shelf.moreParams : nil
+            )
             switch layout {
             case .cards: cardRow
             case .list: listPager
@@ -1008,8 +1128,30 @@ struct HeroShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(shelf.title)
-                .font(.title2.weight(.bold))
+            HStack(alignment: .center) {
+                Text(shelf.title)
+                    .font(.title2.weight(.bold))
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                if let browseId = shelf.moreBrowseId, !browseId.isEmpty,
+                   !(browseId.hasPrefix("UC") && shelf.title.lowercased().contains("recap")) {
+                    PushLink(destination: DetailView(
+                        browseId: browseId,
+                        initialTitle: shelf.title,
+                        params: shelf.moreParams
+                    )) {
+                        HStack(spacing: 2) {
+                            Text("Show all")
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .font(.callout)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Show all \(shelf.title)")
+                }
+            }
             ShelfScroller(inset: inset) {
                 LazyHStack(spacing: 16) {
                     ForEach(shelf.items) { card in
@@ -1043,6 +1185,8 @@ struct HomeFeedContent: View {
     let topPicks: [TopPick]
     let topPicksLoading: Bool
     let listenerName: String?
+    /// YouTube Music's real "Your Recap", when the account has one.
+    var recap: RecapPage? = nil
     var inset: CGFloat = 24
 
     @Environment(PlaybackController.self) private var controller
@@ -1060,6 +1204,9 @@ struct HomeFeedContent: View {
         )
 
         VStack(alignment: .leading, spacing: 28) {
+            if let recap, !recap.isEmpty {
+                HomeRecapFeature(recap: recap)
+            }
             ForEach(arranged) { section in
                 sectionView(for: section, speedDialKey: speedDialKey)
             }
@@ -1086,7 +1233,7 @@ struct HomeFeedContent: View {
         guard let shelf = shelves.first(where: { isSpeedDialSource(title: $0.title) && !$0.items.isEmpty }) else {
             return nil
         }
-        return HomeLayout.keyForShelf(title: shelf.title, recentTitle: recentsTitle)
+        return layoutKeys.first { $0.shelf.id == shelf.id }?.key
     }
 
     @ViewBuilder
@@ -1108,6 +1255,8 @@ struct HomeFeedContent: View {
                     SpeedDialShelf(shelf: shelf, inset: inset)
                 } else if section.key == HomeLayout.recents {
                     RecentShelf(shelf: shelf)
+                } else if section.key == leadHeroKey && shelf.layout?.uppercased() != "LIST" {
+                    HeroShelf(shelf: shelf, preferTrack: true, inset: inset)
                 } else {
                     ShelfCarousel(shelf: shelf, preferTrack: true, inset: inset)
                 }
@@ -1115,9 +1264,19 @@ struct HomeFeedContent: View {
         }
     }
 
+    /// The lead shelf gets the larger hero pager, unless it is Recents —
+    /// which has its own dedicated list/grid treatment.
+    private var leadHeroKey: String? {
+        layoutKeys.first { $0.key != HomeLayout.recents }?.key
+    }
+
+    private var layoutKeys: [(key: String, shelf: FeedShelf)] {
+        HomeLayout.keyedShelves(shelves, recentsTitle: recentsTitle)
+    }
+
     /// The feed shelf a section key names, when the feed still carries it.
     private func shelf(for key: String) -> FeedShelf? {
-        shelves.first { HomeLayout.keyForShelf(title: $0.title, recentTitle: recentsTitle) == key }
+        layoutKeys.first { $0.key == key }?.shelf
     }
 }
 

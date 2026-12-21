@@ -12,6 +12,8 @@ import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.MoodGenre
 import com.music.bitchord.data.model.MoodGenreSection
+import com.music.bitchord.data.model.RecapPage
+import com.music.bitchord.data.model.RecapPanel
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
@@ -376,6 +378,195 @@ object InnertubeParser {
     }
 
     /**
+     * YouTube Music's real "Your Recap" page (`FEmusic_listening_review`).
+     *
+     * The endpoint's header is either a `HighlightsCarousel` (one or more story
+     * panels, reached through a `musicElementHeaderRenderer`/`elementRenderer`
+     * chain) or a plain `MusicHeader`; the sections are ordinary carousel/plain
+     * shelves, sometimes wrapped in `itemSectionRenderer`s. Both shapes are read
+     * here so a signed-in account sees whatever recaps YouTube actually
+     * published — current year, older years, several highlight collections —
+     * without any locally generated substitute.
+     */
+    fun parseRecap(response: JsonObject): RecapPage {
+        val header = response["header"]
+        val panels = recapPanels(header)
+        // Walk the page body in document order rather than only the tab's
+        // direct children: recap sections can sit inside itemSectionRenderer
+        // wrappers, and the header must not contribute shelves.
+        val body = response["contents"] ?: response
+        val shelves = parseHomeContinuation(body)
+            .distinctBy { it.title.trim().lowercase() }
+
+        var title = panels.firstOrNull { it.title.isNotBlank() }?.title.orEmpty()
+        var subtitle = panels.firstOrNull { it.strapline.isNotBlank() }?.strapline.orEmpty()
+        var description = panels.firstOrNull { it.description.isNotBlank() }?.description.orEmpty()
+        var coverUrl = panels.firstNotNullOfOrNull { it.thumbnailUrl ?: it.backgroundUrl }
+
+        if (header != null) {
+            val musicHeader = collectRenderers(header, "musicHeaderRenderer").firstOrNull()
+            if (musicHeader != null) {
+                if (title.isBlank()) title = textValue(musicHeader["title"])
+                if (subtitle.isBlank()) {
+                    subtitle = textValue(musicHeader["subtitle"])
+                        .ifBlank { textValue(musicHeader["strapline"]) }
+                }
+                if (description.isBlank()) description = textValue(musicHeader["description"])
+                if (coverUrl == null) {
+                    coverUrl = imageUrl(musicHeader.o("thumbnail")?.get("image"))
+                        ?: imageUrl(musicHeader["thumbnail"])
+                }
+            }
+        }
+
+        return RecapPage(
+            title = title,
+            subtitle = subtitle,
+            description = description,
+            coverUrl = coverUrl,
+            panels = panels,
+            shelves = shelves,
+        )
+    }
+
+    private fun recapPanels(root: JsonElement?): List<RecapPanel> {
+        if (root == null) return emptyList()
+        val out = mutableListOf<RecapPanel>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonObject -> {
+                    val panels = node["panels"] as? JsonArray
+                    if (panels != null) {
+                        val parsed = panels.mapNotNull(::recapPanel)
+                        // `panels` arrays elsewhere (e.g. a shelf's column layout)
+                        // are not story panels; a story panel carries at least one
+                        // of the editorial fields or a destination.
+                        if (parsed.isNotEmpty() && parsed.any {
+                                it.title.isNotBlank() || it.strapline.isNotBlank() ||
+                                    it.description.isNotBlank() || it.thumbnailUrl != null ||
+                                    it.backgroundUrl != null || it.browseId != null ||
+                                    it.videoId != null
+                            }) {
+                            out.addAll(parsed)
+                        }
+                    }
+                    node.values.forEach(::walk)
+                }
+                is JsonArray -> node.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return out.distinctBy { listOf(it.title, it.strapline, it.browseId, it.videoId, it.thumbnailUrl).joinToString("|") }
+    }
+
+    private fun recapPanel(element: JsonElement): RecapPanel? {
+        val panel = element as? JsonObject ?: return null
+        val thumbnailUrl = imageUrl(panel.o("thumbnail")?.get("image"))
+            ?: imageUrl(panel["thumbnail"])
+            ?: imageUrl(panel["image"])
+        val background = panel.o("backgroundImage")
+        val backgroundUrl = imageUrl(background?.get("image"))
+            ?: imageUrl(background?.get("gradientImage"))
+        val endpoint = recapPanelEndpoint(panel)
+        val cta = panel.o("cta")
+        val ctaTitle = textValue(cta?.get("title")).ifBlank { null }
+        val title = textValue(panel["title"]).ifBlank { textValue(panel["caption"]) }
+        val strapline = textValue(panel["strapline"])
+        val description = textValue(panel["description"]).ifBlank { textValue(panel["bodyText"]) }
+        if (title.isBlank() && strapline.isBlank() && description.isBlank() &&
+            thumbnailUrl == null && backgroundUrl == null &&
+            endpoint.browseId == null && endpoint.videoId == null
+        ) return null
+        return RecapPanel(
+            title = title,
+            strapline = strapline,
+            description = description,
+            thumbnailUrl = thumbnailUrl,
+            backgroundUrl = backgroundUrl,
+            browseId = endpoint.browseId,
+            params = endpoint.params,
+            videoId = endpoint.videoId,
+            ctaTitle = ctaTitle,
+        )
+    }
+
+    private data class Endpoint(
+        val browseId: String? = null,
+        val params: String? = null,
+        val videoId: String? = null,
+    ) {
+        val isEmpty: Boolean get() = browseId == null && videoId == null
+    }
+
+    private fun recapPanelEndpoint(panel: JsonObject): Endpoint {
+        val candidates: List<JsonElement?> = listOf(
+            panel["textOnTap"],
+            panel.o("cta")?.get("onTap"),
+            panel.o("cta")?.get("endpoint"),
+            panel.o("cta"),
+            panel.o("thumbnail")?.get("onTap"),
+            panel.o("thumbnail")?.get("onLongPress"),
+            panel.o("backgroundImage")?.get("endpoint"),
+            (panel["actionButtons"] as? JsonArray)?.firstOrNull()?.o("onTap"),
+        )
+        candidates.forEach { candidate ->
+            val endpoint = endpointOf(candidate)
+            if (!endpoint.isEmpty) return endpoint
+        }
+        return Endpoint()
+    }
+
+    private fun endpointOf(node: JsonElement?): Endpoint {
+        val obj = node as? JsonObject ?: return Endpoint()
+        obj.o("browseEndpoint")?.let { browse ->
+            val id = browse.s("browseId")?.takeIf { it.isNotBlank() } ?: return@let
+            return Endpoint(browseId = id, params = browse.s("params")?.takeIf { it.isNotBlank() })
+        }
+        sequenceOf("watchEndpoint", "reelWatchEndpoint", "playerEndpoint").forEach { key ->
+            obj.o(key)?.let { watch ->
+                val id = watch.s("videoId")?.takeIf { it.isNotBlank() } ?: return@let
+                return Endpoint(videoId = id)
+            }
+        }
+        sequenceOf("navigationEndpoint", "clickCommand", "onTap", "onLongPress").forEach { key ->
+            val nested = endpointOf(obj[key])
+            if (!nested.isEmpty) return nested
+        }
+        obj.o("commandExecutorCommand").a("commands")?.forEach { command ->
+            val nested = endpointOf(command)
+            if (!nested.isEmpty) return nested
+        }
+        obj.s("browseId")?.takeIf { it.isNotBlank() }?.let {
+            return Endpoint(browseId = it, params = obj.s("params")?.takeIf { p -> p.isNotBlank() })
+        }
+        obj.s("videoId")?.takeIf { it.isNotBlank() }?.let { return Endpoint(videoId = it) }
+        return Endpoint()
+    }
+
+    private fun textValue(element: JsonElement?): String = when (element) {
+        is JsonPrimitive -> element.contentOrNull.orEmpty()
+        is JsonObject -> element.runs()
+            .ifBlank { element.s("simpleText").orEmpty() }
+            .ifBlank { element.s("text").orEmpty() }
+        else -> ""
+    }
+
+    private fun imageUrl(element: JsonElement?): String? {
+        if (element == null) return null
+        return when (element) {
+            is JsonObject -> element.a("thumbnails").best()
+                ?: element.a("sources").best()
+                ?: element.s("url")
+                ?: element.o("image")?.let(::imageUrl)
+                ?: element.o("musicThumbnailRenderer")?.let(::imageUrl)
+                ?: element.o("thumbnail")?.let(::imageUrl)
+            is JsonArray -> element.best()
+            else -> null
+        }
+    }
+
+    /**
      * The server-defined mood and genre categories behind Explore.
      *
      * A fixed path rather than a walk, because these are `gridRenderer`
@@ -473,18 +664,7 @@ object InnertubeParser {
         val shelfTitle = title.ifBlank { "For you" }
         val fromList = contents.firstOrNull().o("musicResponsiveListItemRenderer") != null
         // The "More" button's browse target, when the header carries one.
-        val moreEndpoint = header.o("title").a("runs")?.firstNotNullOfOrNull {
-            it.o("navigationEndpoint").o("browseEndpoint")
-        }
-            ?: header.o("moreContentButton").o("buttonRenderer")
-                .o("navigationEndpoint").o("browseEndpoint")
-            ?: header.o("moreContentButton").o("musicMoreContentButtonRenderer")
-                .o("navigationEndpoint").o("browseEndpoint")
-            ?: header.a("endIcons")?.firstNotNullOfOrNull {
-                it.o("musicNavigationButtonRenderer").o("clickCommand").o("browseEndpoint")
-                    ?: it.o("musicNavigationButtonRenderer").o("navigationEndpoint").o("browseEndpoint")
-            }
-            ?: header.o("navigationEndpoint").o("browseEndpoint")
+        val moreEndpoint = shelfMoreEndpoint(header)
         val moreBrowseId = moreEndpoint?.s("browseId")
         val moreParams = moreEndpoint?.s("params")
         return HomeShelf(
@@ -497,6 +677,33 @@ object InnertubeParser {
         )
     }
 
+    /**
+     * The endpoint behind a shelf's "More"/"Show all" control. Carousel headers
+     * and plain shelves carry it in slightly different places; all of them are
+     * checked here so the Swift layer gets one contract for both.
+     */
+    private fun shelfMoreEndpoint(vararg nodes: JsonObject?): JsonObject? {
+        nodes.forEach { node ->
+            if (node == null) return@forEach
+            node.o("title").a("runs")?.firstNotNullOfOrNull {
+                it.o("navigationEndpoint").o("browseEndpoint")
+            }?.let { return it }
+            node.o("moreContentButton")?.let { more ->
+                more.o("buttonRenderer").o("navigationEndpoint").o("browseEndpoint")?.let { return it }
+                more.o("musicMoreContentButtonRenderer").o("navigationEndpoint").o("browseEndpoint")?.let { return it }
+                more.o("navigationEndpoint").o("browseEndpoint")?.let { return it }
+            }
+            node.a("endIcons")?.firstNotNullOfOrNull {
+                it.o("musicNavigationButtonRenderer").o("clickCommand").o("browseEndpoint")
+                    ?: it.o("musicNavigationButtonRenderer").o("navigationEndpoint").o("browseEndpoint")
+            }?.let { return it }
+            node.o("navigationEndpoint").o("browseEndpoint")?.let { return it }
+            node.o("moreEndpoint").o("browseEndpoint")?.let { return it }
+            node.o("moreButton").o("buttonRenderer").o("navigationEndpoint").o("browseEndpoint")?.let { return it }
+        }
+        return null
+    }
+
     private fun plainShelf(shelf: JsonObject): HomeShelf? {
         val title = shelf.o("title").runs()
         val items = shelf.a("contents").orEmpty().mapNotNull {
@@ -504,10 +711,13 @@ object InnertubeParser {
         }.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit, it.isVideo) }
         if (items.isEmpty()) return null
         val shelfTitle = title.ifBlank { "For you" }
+        val moreEndpoint = shelfMoreEndpoint(shelf, shelf.o("header"))
         return HomeShelf(
             title = shelfTitle,
             items = items,
             layout = shelfLayoutFor(shelfTitle, items, fromList = true),
+            moreBrowseId = moreEndpoint?.s("browseId"),
+            moreParams = moreEndpoint?.s("params"),
         )
     }
 

@@ -13,6 +13,9 @@ import BitChordShared
 struct DetailView: View {
     let browseId: String
     let initialTitle: String
+    /// The second half of YouTube's browse target, when the shelf that opened
+    /// this page carried one (e.g. a category or "More" link).
+    var params: String? = nil
     @Environment(PlaybackController.self) private var controller
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
@@ -1455,12 +1458,12 @@ struct DetailView: View {
                 guard generation == PageSession.generation(), pageRequestID == request, !Task.isCancelled else { return }
                 page = result
                 if page?.songs.isEmpty == true {
-                    let result = try await InnertubeDetail.shared.browse(browseId: browseId, force: force)
+                    let result = try await InnertubeDetail.shared.browse(browseId: browseId, params: params, force: force)
                 guard generation == PageSession.generation(), pageRequestID == request, !Task.isCancelled else { return }
                 page = result
                 }
             } else {
-                let result = try await InnertubeDetail.shared.browse(browseId: browseId, force: force)
+                let result = try await InnertubeDetail.shared.browse(browseId: browseId, params: params, force: force)
                 guard generation == PageSession.generation(), pageRequestID == request, !Task.isCancelled else { return }
                 page = result
             }

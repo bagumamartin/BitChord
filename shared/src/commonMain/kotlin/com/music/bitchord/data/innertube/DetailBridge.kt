@@ -23,12 +23,12 @@ object DetailBridge {
         fun onResult(json: String?, message: String?)
     }
 
-    fun browse(browseId: String, callback: DetailCallback) {
+    fun browse(browseId: String, params: String?, callback: DetailCallback) {
         val generation = Innertube.sessionGeneration
         bridgeScope.launch {
             try {
                 Innertube.checkSession(generation)
-                val response = Innertube.browse(browseId)
+                val response = Innertube.browse(browseId, params)
                 val header = InnertubeParser.parseBrowseHeader(response)
                 val songs = InnertubeParser.collectSongsDeep(response)
                 val description = InnertubeParser.parseDescription(response)

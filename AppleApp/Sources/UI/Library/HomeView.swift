@@ -31,6 +31,16 @@ struct HomeView: View {
             content
                 .navigationTitle(greetingTitle)
                 .toolbar {
+                    if !appModel.nowPlayingPresented && Calendar.current.component(.month, from: Date()) >= 11 {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button {
+                                appModel.replayPresented = true
+                            } label: {
+                                Text("Replay \(String(Calendar.current.component(.year, from: Date())))")
+                                    .font(.caption.bold())
+                            }
+                        }
+                    }
                     #if os(iOS)
                     // Upstream FrostedTopBar's root-page leading BitChord logo.
                     TopBarLeadingItems()
@@ -65,16 +75,21 @@ struct HomeView: View {
                 }
                 .task(id: auth.sessionEpoch) { await loadFeed(force: false) }
                 .onAppear {
-                    // Upstream's onHomeShown refetches only when a play has
-                    // been registered since the feed was fetched
-                    // (MainViewModel.kt:1478-1494): re-fetching otherwise
-                    // would rearrange the page under whoever is reading it,
-                    // and a NavigationStack root's onAppear fires on every
-                    // pop back as well. "A play since" reads here as "the
-                    // current track is not the one the feed loaded under".
-                    if case .loaded = feed.phase,
-                       feed.loadedDuringTrackId != controller.current?.id {
-                        Task { await loadFeed(force: true) }
+                    // Upstream's onHomeShown refreshes only when a play has
+                    // been registered since the feed was fetched, and then
+                    // swaps just the Recents shelf in place so nothing else
+                    // moves under whoever is reading Home.
+                    guard case .loaded = feed.phase,
+                          feed.loadedDuringTrackId != controller.current?.id else { return }
+                    let trackId = controller.current?.id
+                    if auth.signedIn {
+                        Task {
+                            if await feed.refreshRecents() {
+                                feed.noteLoaded(duringTrackId: trackId)
+                            }
+                        }
+                    } else {
+                        feed.noteLoaded(duringTrackId: trackId)
                     }
                 }
                 .onChange(of: feed.refreshError) { _, message in
@@ -85,10 +100,19 @@ struct HomeView: View {
                     if let message { toast.show(message) }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    // Back from the background: Top Picks rebuilds when the
+                    // Back from the background: Recents catches up with plays
+                    // that happened since, and Top Picks rebuilds when the
                     // hour has turned since the row on screen was built.
                     guard phase == .active, case .loaded(let shelves) = feed.phase else { return }
-                    Task { await loadTopPicks(shelves: shelves, force: false) }
+                    Task {
+                        if auth.signedIn, feed.loadedDuringTrackId != controller.current?.id {
+                            let trackId = controller.current?.id
+                            if await feed.refreshRecents() {
+                                feed.noteLoaded(duringTrackId: trackId)
+                            }
+                        }
+                        await loadTopPicks(shelves: shelves, force: false)
+                    }
                 }
         }
     }
@@ -178,7 +202,8 @@ struct HomeView: View {
                             shelves: shelves,
                             topPicks: TopPicksStore.shared.picks,
                             topPicksLoading: TopPicksStore.shared.isLoading,
-                            listenerName: listenerName
+                            listenerName: listenerName,
+                            recap: feed.recap
                         )
                         // Re-arm at each new page boundary, including after a refresh.
                         if let token = feed.continuation, !token.isEmpty, feed.paginationError == nil {
@@ -188,10 +213,9 @@ struct HomeView: View {
                                 .id(token)
                                 .onAppear { Task { await feed.loadMore() } }
                         }
-                        if feed.loadingMore {
-                            ProgressView("Loading more")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                        if feed.loadingMore || feed.loadingShelves {
+                            SkeletonShelf(titleWidth: 140, adaptive: true)
+                                .accessibilityLabel("Loading more shelves")
                         } else if let message = feed.paginationError {
                             HStack(spacing: 12) {
                                 Label("More items couldn't load", systemImage: "exclamationmark.circle")

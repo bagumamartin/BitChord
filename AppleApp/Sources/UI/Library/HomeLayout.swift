@@ -120,6 +120,17 @@ extension HomeLayout {
         return saved + rows.filter { !savedKeys.contains($0.key) }
     }
 
+    // Keep saved title keys for the first occurrence. Give additional rows
+    // with the same heading their own server target or content identity.
+    static func keyedShelves(_ shelves: [FeedShelf], recentsTitle: String) -> [(key: String, shelf: FeedShelf)] {
+        var seen = Set<String>()
+        return shelves.map { shelf in
+            let base = keyForShelf(title: shelf.title, recentTitle: recentsTitle)
+            let key = seen.insert(base).inserted || base == recents ? base : base + "|" + shelf.id
+            return (key, shelf)
+        }
+    }
+
     /// Home's rows in the feed's own order, every row visible: Top Picks
     /// first when the row has content or is still building, then each shelf
     /// in the order the feed handed them over, with Find Your Mood following
@@ -143,8 +154,8 @@ extension HomeLayout {
             result.append(HomeSectionPref(key: topPicks, title: "Top Picks"))
         }
         var seen = Set<String>()
-        for (index, shelf) in shelves.enumerated() {
-            let key = keyForShelf(title: shelf.title, recentTitle: recentsTitle)
+        for (index, pair) in keyedShelves(shelves, recentsTitle: recentsTitle).enumerated() {
+            let (key, shelf) = pair
             guard seen.insert(key).inserted else { continue }
             result.append(HomeSectionPref(key: key, title: shelf.title))
             // Find Your Mood follows the lead shelf, as on Apple Music's Home.

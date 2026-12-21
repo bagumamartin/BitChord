@@ -5,6 +5,7 @@ import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.model.HomeFeed
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.MoodGenreSection
+import com.music.bitchord.data.model.RecapPage
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.ShelfLayout
 import com.music.bitchord.data.model.Song
@@ -40,8 +41,17 @@ object HomeBridge {
     private val json = Json { ignoreUnknownKeys = true }
 
     private const val HISTORY = "FEmusic_history"
+    private const val LISTENING_REVIEW = "FEmusic_listening_review"
+    private const val RECAP_REQUEST = "\u0000recap"
     private const val RECENT_TITLE = "Recents"
     private const val RECENT_LIMIT = 20
+
+    private data class FeedBatch(
+        val index: Int,
+        val shelves: List<HomeShelf> = emptyList(),
+        val recap: RecapPage? = null,
+        val isRecap: Boolean = false,
+    )
 
     fun interface FeedCallback {
         fun onResult(json: String?, message: String?)
@@ -104,32 +114,46 @@ object HomeBridge {
     ) = coroutineScope {
         // Supplements are independent and never hold the primary feed off screen.
         val parts = mutableListOf<List<HomeShelf>>()
-        val extras = if (home) listOf("FEmusic_history", "FEmusic_new_releases", "FEmusic_explore")
+        val extras = if (home) listOf(HISTORY, "FEmusic_new_releases", "FEmusic_explore", RECAP_REQUEST)
             else listOf("FEmusic_charts")
-        val completed = kotlinx.coroutines.channels.Channel<Pair<Int, List<HomeShelf>>>(extras.size + 1)
+        val completed = kotlinx.coroutines.channels.Channel<FeedBatch>(extras.size + 1)
         val primary = async {
             val response = browse(if (home) "FEmusic_home" else "FEmusic_explore")
-            completed.send(-1 to InnertubeParser.parseHome(response))
+            completed.send(FeedBatch(-1, InnertubeParser.parseHome(response)))
             response
         }
         val extraJobs = extras.mapIndexed { index, name ->
             launch {
-                val shelves = try {
-                    if (name == HISTORY) {
-                        if (Innertube.cookie == null) emptyList() else {
-                            val songs = InnertubeParser.collectSongsDeep(browse(name)).distinctBy { it.videoId }.take(RECENT_LIMIT)
-                            if (songs.isEmpty()) emptyList() else listOf(HomeShelf(
-                                title = RECENT_TITLE,
-                                items = songs.map {
-                                    ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit, it.isVideo)
-                                },
-                                layout = ShelfLayout.LIST,
-                            ))
+                val batch = try {
+                    when (name) {
+                        RECAP_REQUEST -> {
+                            if (Innertube.cookie == null) FeedBatch(index, isRecap = true)
+                            else {
+                                val recap = try {
+                                    InnertubeParser.parseRecap(browse(LISTENING_REVIEW)).takeUnless { it.isEmpty }
+                                } catch (e: CancellationException) { throw e }
+                                  catch (_: Exception) { null }
+                                FeedBatch(index, recap = recap, isRecap = true)
+                            }
                         }
-                    } else InnertubeParser.parseHome(browse(name))
+                        HISTORY -> {
+                            val shelves = if (Innertube.cookie == null) emptyList() else {
+                                val songs = InnertubeParser.collectSongsDeep(browse(name)).distinctBy { it.videoId }.take(RECENT_LIMIT)
+                                if (songs.isEmpty()) emptyList() else listOf(HomeShelf(
+                                    title = RECENT_TITLE,
+                                    items = songs.map {
+                                        ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit, it.isVideo)
+                                    },
+                                    layout = ShelfLayout.LIST,
+                                ))
+                            }
+                            FeedBatch(index, shelves)
+                        }
+                        else -> FeedBatch(index, InnertubeParser.parseHome(browse(name)))
+                    }
                 } catch (e: CancellationException) { throw e }
-                  catch (_: Exception) { emptyList() }
-                completed.send(index to shelves)
+                  catch (_: Exception) { FeedBatch(index) }
+                completed.send(batch)
             }
         }
         try {
@@ -137,20 +161,24 @@ object HomeBridge {
             // ahead of existing shelves. Explore keeps its charts at the end.
             var token: String? = null
             var chips = emptyList<com.music.bitchord.data.model.HomeChip>()
+            var recap: RecapPage? = null
             repeat(extras.size + 1) { count ->
-                val (index, batch) = completed.receive()
-                if (index == -1) {
+                val batch = completed.receive()
+                if (batch.isRecap) recap = batch.recap
+                if (batch.index == -1) {
                     val response = primary.await()
                     token = InnertubeParser.continuationToken(response)
                     if (home) chips = InnertubeParser.parseHomeChips(response)
                 }
-                if ((home && index == 0) || (!home && index == -1)) parts.add(0, batch)
-                else parts.add(batch)
+                if (batch.shelves.isNotEmpty()) {
+                    if ((home && batch.index == 0) || (!home && batch.index == -1)) parts.add(0, batch.shelves)
+                    else parts.add(batch.shelves)
+                }
                 Innertube.checkSession(generation)
-                val shelves = parts.flatten().distinctBy { it.title.lowercase() }
+                val shelves = if (home) parts.flatten() else parts.flatten().distinctBy { it.title.lowercase() }
                 val complete = count == extras.size
                 if (complete) check(shelves.isNotEmpty()) { "No results from YouTube Music" }
-                if (shelves.isNotEmpty()) publish(HomeFeed(shelves, token, chips), complete)
+                if (shelves.isNotEmpty()) publish(HomeFeed(shelves, token, chips, recap), complete)
             }
         } finally { extraJobs.forEach { it.cancel() }; completed.close() }
     }
@@ -310,6 +338,56 @@ object HomeBridge {
                 callback.onResult(json.encodeToString(ListSerializer(Song.serializer()), songs), null)
             } catch (e: Throwable) {
                 callback.onResult(null, e.message ?: e.toString())
+            }
+        }
+    }
+
+    /**
+     * YouTube Music's real "Your Recap" page. Empty pages (a signed-out
+     * session, or an account with no recap yet) come back as an empty
+     * [RecapPage] rather than an error, so Home can simply show nothing.
+     */
+    fun recap(callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.ensureSessionScope()
+                Innertube.checkSession(generation)
+                if (Innertube.cookie == null) {
+                    callback.onResult(json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves = emptyList())), null)
+                    return@launch
+                }
+                val page = InnertubeParser.parseRecap(Innertube.browse(LISTENING_REVIEW))
+                Innertube.checkSession(generation)
+                callback.onResult(
+                    json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves = emptyList(), recap = page.takeUnless { it.isEmpty })),
+                    null,
+                )
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: "Recap unavailable")
+            }
+        }
+    }
+
+    /**
+     * The dedicated Recents shelf alone, for swapping in place when a play has
+     * been registered and Home becomes visible again (upstream's
+     * `refreshHomeRecents`). Never touches the rest of the Home feed.
+     */
+    fun recents(callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.ensureSessionScope()
+                Innertube.checkSession(generation)
+                val shelf = if (Innertube.cookie == null) null else recentlyPlayed()
+                Innertube.checkSession(generation)
+                callback.onResult(
+                    json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves = listOfNotNull(shelf))),
+                    null,
+                )
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: "Recents unavailable")
             }
         }
     }
