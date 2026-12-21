@@ -20,9 +20,17 @@ details{margin-top:20px}summary{cursor:pointer;font-weight:600}footer,details p,
 <p>For iPhone and iPad · iOS @os@+<br><a href="@release@">Version @version@ · Build @build@</a></p>
 <section>
 <h2>Install or update</h2>
+<p>First time? An IPA is an iPhone app file. You need a signing app to authorize it on your device. <a href="#setup">Start without a signer</a>.</p>
 <a class="action" id="reborn" href="esignreborn://install?url=@encoded@">Open IPA in ESign Reborn</a>
 <a class="action" id="classic" href="esign://install?url=@encoded@">Open IPA in ESign</a>
-<p>Confirm the GitHub download, then sign and install. For updates, keep the same team and bundle ID. If neither button opens your signer, use the source below or download the IPA.</p>
+<p>In Reborn, check for github.com, choose <strong>Download &amp; Sign</strong> and confirm installation. For updates, keep the same team and bundle ID. If neither button opens your signer, use the source below or download the IPA.</p>
+<h2 id="setup">No signing app yet?</h2>
+<ol>
+<li>On a computer, follow the <a href="https://docs.sidestore.io/docs/installation/install">SideStore setup guide</a>, including its prerequisites and first refresh. You can use a free Apple account.</li>
+<li>On your iPhone or iPad, <a href="@ipa@">download BitChord</a>. Save the IPA in Files.</li>
+<li>In SideStore, open <strong>My Apps</strong>, tap <strong>+</strong> and choose BitChord from Downloads. Follow the prompts.</li>
+<li>With a free account, check My Apps and refresh before seven days expire.</li>
+</ol>
 <h2>Subscribe for updates</h2>
 <p>Choose your signing app. Add the source once, then find BitChord in the app to sign, install and check for updates.</p>
 <select aria-label="Signing app" id="signer"><option value="">ESign Reborn</option><option value="esign://addsource?url=">ESign</option><option value="altstore://source?url=">AltStore Classic</option><option value="sidestore://source?url=">SideStore</option><option value="feather://source/">Feather</option></select>

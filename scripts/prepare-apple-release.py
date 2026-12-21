@@ -55,7 +55,8 @@ def prepare(ipa, dmg, ios, mac, output):
 
 This release contains one iOS IPA and one Apple Silicon Mac DMG, built from revision {revision}.
 
-- **iPhone/iPad:** download `{ipa.name}`, then sign and install it with the same signing app and identity used for the installed BitChord. Keep the existing bundle identity to retain local data.
+- **First iPhone/iPad install:** follow https://bagumamartin.github.io/BitChord/ for signing app setup and installation.
+- **iPhone/iPad update:** download `{ipa.name}`, then sign and install it with the same signing app and identity used for the installed BitChord. Keep the existing bundle identity to retain local data.
 - **Mac update:** use Version & Updates in BitChord and open the Mac updater. The signed Sparkle feed must name this exact build and DMG.
 - **First Mac install/manual recovery:** open `{dmg.name}` and move BitChord to Applications, replacing the installed app. Do not uninstall the app or delete its data first.
 

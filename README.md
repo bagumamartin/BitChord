@@ -92,11 +92,9 @@ Later versions arrive through **Settings → Version & Updates**, with no need t
 
 [Install with ESign Reborn or another signer](https://bagumamartin.github.io/BitChord/) · [Official source](https://bagumamartin.github.io/BitChord/source.json)
 
-For manual installation,
-
-1. Download the IPA from the [latest release](https://github.com/bagumamartin/BitChord/releases/latest).
-2. Sign and install it with [AltStore](https://altstore.io), [SideStore](https://sidestore.io) or [Sideloadly](https://sideloadly.io), using your Apple account or developer team.
-3. Trust the developer profile if iOS asks.
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release’s Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
 
 To update, sign and install the new IPA over the old one with the same tool and identity. That keeps your data; don't delete the app first.
 
