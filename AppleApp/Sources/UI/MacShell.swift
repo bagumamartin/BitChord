@@ -90,6 +90,7 @@ private struct MacCompactNavigationBar: View {
     private let tabs: [(AppModel.Tab, String, String)] = [
         (.home, "Home", "house"),
         (.explore, "Explore", "safari"),
+        (.radio, "Radio", "dot.radiowaves.left.and.right"),
         (.library, "Library", "music.note.list"),
         (.search, "Search", "magnifyingglass")
     ]
@@ -118,7 +119,7 @@ private struct MacCompactNavigationBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .frame(maxWidth: 260)
+        .frame(maxWidth: 325)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.primary.opacity(0.08), lineWidth: 1))
     }

@@ -43,6 +43,7 @@ struct HomeLayout: Codable, Hashable {
     static let findYourMood = "find_your_mood"
 
     /// The dedicated Recently played shelf, which has its own switch too.
+    static let listenTogether = "listen_together"
     static let recents = "recents"
 
     private static let shelfPrefix = "shelf:"
@@ -122,14 +123,20 @@ extension HomeLayout {
 
     /// Home's rows in the feed's own order, every row visible: Top Picks
     /// first when the row has content or is still building, then each shelf
-    /// in the order the feed handed them over, deduped by key.
+    /// in the order the feed handed them over, with Find Your Mood following
+    /// the lead shelf, deduped by key.
     ///
     /// Both the Home feed (`arrange(natural:)`) and the Customize Home sheet
     /// build their rows from here, so the editor can never list a row Home
     /// would not draw, or miss one it would.
+    ///
+    /// Port of upstream `homeRows`' natural-order build (HomeScreen.kt): Find
+    /// Your Mood follows the lead shelf, as on Apple Music's Home, and stands
+    /// alone when the feed carries no shelves.
     static func naturalSections(
         shelves: [FeedShelf],
         showsTopPicks: Bool,
+        showsFindYourMood: Bool = true,
         recentsTitle: String = "Recents"
     ) -> [HomeSectionPref] {
         var result: [HomeSectionPref] = []
@@ -137,10 +144,21 @@ extension HomeLayout {
             result.append(HomeSectionPref(key: topPicks, title: "Top Picks"))
         }
         var seen = Set<String>()
-        for shelf in shelves {
+        for (index, shelf) in shelves.enumerated() {
             let key = keyForShelf(title: shelf.title, recentTitle: recentsTitle)
             guard seen.insert(key).inserted else { continue }
             result.append(HomeSectionPref(key: key, title: shelf.title))
+            // Find Your Mood follows the lead shelf, as on Apple Music's Home.
+            if index == 0 && showsFindYourMood {
+                result.append(HomeSectionPref(key: findYourMood, title: "Find Your Mood"))
+            }
+        }
+        if shelves.isEmpty && showsFindYourMood {
+            result.append(HomeSectionPref(key: findYourMood, title: "Find Your Mood"))
+        }
+        if !seen.contains(shelfKey(title: "Listen together")) {
+            result.insert(HomeSectionPref(key: listenTogether, title: "Listen together"),
+                          at: min(result.count, 5))
         }
         return result
     }

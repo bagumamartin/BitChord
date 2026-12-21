@@ -32,6 +32,7 @@ final class FeedLoader {
     static let home = FeedLoader(.home)
     static let explore = FeedLoader(.explore)
     private(set) var phase: Phase = .loading
+    private(set) var chips: [HomeChip] = []
     private(set) var loadingMore = false
     private(set) var refreshError: String?
     private(set) var paginationError: String?
@@ -42,7 +43,7 @@ final class FeedLoader {
     /// nothing else does, because re-fetching otherwise would rearrange the
     /// page under whoever is reading it.
     private(set) var loadedDuringTrackId: String?
-    private var continuation: String?
+    private(set) var continuation: String?
     private var loadedEpoch: Int?
     private var context: PageContext?
     private var loadTask: Task<Void, Never>?
@@ -64,7 +65,7 @@ final class FeedLoader {
         if !force, context == current, loadedEpoch == epoch, case .loaded = phase { return }
         if context != current {
             loadTask?.cancel(); loadTask = nil
-            phase = .loading; continuation = nil
+            phase = .loading; continuation = nil; chips = []
         }
         context = current
         let id = UUID(); requestID = id
@@ -81,19 +82,36 @@ final class FeedLoader {
         do {
             let started = ContinuousClock.now
             var first = true
+            var nextPage: String?
             for try await result in InnertubeFeed.shared.progressive(home: source == .home) {
                 guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
+                if source == .home { chips = result.chips ?? [] }
                 if !result.shelves.isEmpty {
-                    phase = .loaded(result.shelves)
+                    phase = .loaded(source == .home ? result.shelves.homeUnique() : result.shelves)
                     Task { await LaunchReadiness.shared.contentAppeared() }
                     if first {
                         PlaybackDebugLog.shared.record("\(pageName) first content: \(started.duration(to: .now))")
                         first = false
                     }
                 }
-                continuation = result.continuation
+                nextPage = result.continuation
                 loadedEpoch = epoch
-
+            }
+            // Progressive snapshots replace the entire first page. Wait for
+            // the final snapshot before allowing a continuation to append.
+            guard requestID == id, PageSession.generation() == context.generation else { return }
+            continuation = nextPage
+            if source == .home {
+                await loadMore()
+                guard requestID == id, case .loaded(let current) = phase,
+                      !current.contains(where: { $0.title.lowercased() == "mixed for you" }),
+                      let mixes = try? await InnertubeFeed.shared.madeForYou(),
+                      requestID == id, PageSession.generation() == context.generation,
+                      case .loaded(let latest) = phase else { return }
+                let cards = mixes.flatMap(\.items)
+                if !cards.isEmpty {
+                    phase = .loaded((latest + [FeedShelf(title: "Mixed for you", items: cards)]).homeUnique())
+                }
             }
         } catch {
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
@@ -120,13 +138,33 @@ final class FeedLoader {
             refreshError = nil
             paginationError = nil
             if case .loaded(let existing) = phase {
-                let seen = Set(existing.map(\.title))
-                phase = .loaded(existing + result.shelves.filter { !seen.contains($0.title) })
+                var seen = Set(existing.map { HomeLayout.keyForShelf(title: $0.title) })
+                let candidates = source == .home ? result.shelves.homeUnique(after: existing) : result.shelves
+                let added = candidates.filter { seen.insert(HomeLayout.keyForShelf(title: $0.title)).inserted }
+                if added.isEmpty || continuation == token { continuation = nil }
+                if !added.isEmpty { phase = .loaded(existing + added) }
             }
         } catch {
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
             AuthController.reportIfSessionExpired(error)
             paginationError = error.localizedDescription
+        }
+    }
+}
+
+// Android suppresses overlapping album/playlist shelves, but preserves
+// intentionally overlapping track rankings such as Recents and Listen again.
+private extension Array where Element == FeedShelf {
+    func homeUnique(after previous: [FeedShelf] = []) -> [FeedShelf] {
+        var shown = previous
+        return filter { shelf in
+            let keys = Set(shelf.items.compactMap(\.browseId))
+            if !keys.isEmpty && shown.contains(where: { other in
+                let common = other.items.compactMap(\.browseId).filter(keys.contains).count
+                return common > 0 && common * 5 >= 3 * Swift.min(shelf.items.count, other.items.count)
+            }) { return false }
+            shown.append(shelf)
+            return true
         }
     }
 }
@@ -172,9 +210,21 @@ struct FeedSectionHeader: View {
     }
 }
 
-/// Upstream's shelf carousel: bold heading over a horizontal run of cards.
-/// Cards are tappable — a track card plays immediately, an album/playlist/artist
-/// card navigates to its detail page (spec parity with upstream's two-row cards).
+/// Upstream's shelf row, in the layout the feed declares for the shelf —
+/// upstream's `ShelfLayout` (HomeScreen.kt's `Shelf` and `RecentShelf`):
+///
+/// - **LIST** — Listen again, Quick picks, Top songs, Trending: track rows
+///   four to a column, paging sideways a column at a time.
+/// - **VIDEO** — music video shelves: every card widescreen at 16:9.
+/// - **CARDS** (the default, and any layout the feed does not name): square
+///   cards in one scrolling row, with a card the feed marks as a music video
+///   drawn widescreen among them — the mixed treatment the Android detail
+///   page gives an artist's shelf (DetailScreen.kt's `SectionCard`).
+///
+/// Cards are tappable in every layout — a track card plays immediately, an
+/// album/playlist/artist card navigates to its detail page — and every
+/// renderer keeps the shared context menu, so playback and navigation behave
+/// the same wherever a card is drawn.
 struct ShelfCarousel: View {
     let shelf: FeedShelf
     /// The cards to draw, when the caller has already taken some of them for
@@ -192,19 +242,92 @@ struct ShelfCarousel: View {
     /// without changing the window.
     @State private var width: CGFloat = 0
 
+    /// The cards to draw, whichever the caller passed.
+    private var cards: [ShelfCard] { items ?? shelf.items }
+
+    /// Upstream's `ShelfLayout`, read off the feed's `layout` string; a shelf
+    /// that names none — or names one this port does not know — is CARDS.
+    private enum Layout { case cards, list, video }
+    private var layout: Layout {
+        switch shelf.layout?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "LIST": .list
+        case "VIDEO": .video
+        default: .cards
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             FeedSectionHeader(title: shelf.title, subtitle: shelf.subtitle, onShowAll: onShowAll)
-            ShelfScroller(inset: inset) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(items ?? shelf.items) { card in
-                        ShelfCardView(card: card, artworkSide: cardSide, preferTrack: preferTrack)
-                    }
-                }
-                .padding(.vertical, 2)
+            switch layout {
+            case .cards: cardRow
+            case .list: listPager
+            case .video: videoRow
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    /// CARDS: square sleeves in one run, upstream's `Shelf` row. A card the
+    /// feed marks as a music video keeps its neighbours' width but draws its
+    /// picture at 16:9, so a mixed shelf stays even.
+    private var cardRow: some View {
+        ShelfScroller(inset: inset) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(cards) { card in
+                    if card.isVideo == true {
+                        ShelfVideoCard(card: card, preferTrack: preferTrack, width: cardSide)
+                    } else {
+                        ShelfCardView(card: card, artworkSide: cardSide, preferTrack: preferTrack)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    /// VIDEO: every card widescreen, upstream's `VideoShelfCard` row — a shelf
+    /// the feed declares as videos draws them all at 16:9, even a card the
+    /// feed did not mark as one.
+    private var videoRow: some View {
+        ShelfScroller(inset: inset) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(cards) { card in
+                    ShelfVideoCard(card: card, preferTrack: preferTrack, width: cardSide * Self.videoCardWidthRatio)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    /// LIST: track rows four to a column, the columns paging sideways —
+    /// upstream's `RecentShelf`, which draws Listen again, Quick picks,
+    /// Trending and an artist's Top songs the same way. The pager bleeds to
+    /// the window's edges and back in by `inset`, as `ShelfScroller` does, and
+    /// each column takes 88% of the row so the next page peeks in past it.
+    private var listPager: some View {
+        let columns = cards.chunked(Self.tracksPerColumn)
+        let rows = max(1, columns.map(\.count).max() ?? 0)
+        return GeometryReader { geometry in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: Self.columnSpacing) {
+                    ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                        VStack(spacing: 0) {
+                            ForEach(column) { card in
+                                ShelfTrackRow(card: card, preferTrack: preferTrack, context: shelf.title)
+                            }
+                        }
+                        .frame(width: Self.trackColumnWidth(viewportWidth: geometry.size.width), alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, inset)
+                .padding(.vertical, 2)
+            }
+        }
+        // One row is 48pt of sleeve plus 4pt above and below; the frame keeps
+        // the GeometryReader from claiming the page's whole height.
+        .frame(height: CGFloat(rows * Self.trackRowHeight) + 4)
+        .padding(.horizontal, -inset)
     }
 
     /// A wide shelf shows four sleeves across, sized to the room it has rather
@@ -219,6 +342,24 @@ struct ShelfCarousel: View {
         guard sizeClass == .regular, width > 0 else { return Theme.Metrics.shelfCard }
         let quarter = (width - 3 * 14) / 4
         return min(240, max(Theme.Metrics.shelfCard, quarter.rounded(.down)))
+    }
+
+    /// Upstream's `RECENT_TRACKS_PER_COLUMN`: the rows in one LIST page.
+    private static let tracksPerColumn = 4
+    /// Upstream's `CompactTrackRow` height: 48pt of sleeve, 4pt above and below.
+    private static let trackRowHeight = 56
+    /// The air between LIST pages — upstream's `Arrangement.spacedBy(12.dp)`.
+    private static let columnSpacing: CGFloat = 12
+    /// Upstream's `VIDEO_CARD_WIDTH` over `SHELF_CARD_WIDTH` (248/150): how
+    /// much wider a VIDEO shelf's widescreen card is than a square one. Scaled
+    /// to whatever side the square cards got, its picture stands about as tall
+    /// as theirs, as upstream's does.
+    private static let videoCardWidthRatio: CGFloat = 248.0 / 150.0
+
+    /// Upstream's `trackColumnWidth`: 88% of the row so the next page peeks in
+    /// past it, capped at 400 so a tablet's columns stay near a phone's width.
+    static func trackColumnWidth(viewportWidth: CGFloat) -> CGFloat {
+        min(viewportWidth * 0.88, 400)
     }
 }
 
@@ -374,6 +515,10 @@ struct ShelfScroller<Content: View>: View {
 struct ShelfCardTap<Content: View>: View {
     let card: ShelfCard
     var preferTrack: Bool = false
+    /// The shelf's title, handed to the play as its context — upstream passes
+    /// the shelf title to `onItemClick` alongside the item. Nil where the
+    /// caller has no shelf to name.
+    var playContext: String? = nil
     @ViewBuilder var content: Content
     @Environment(PlaybackController.self) private var controller
 
@@ -399,7 +544,7 @@ struct ShelfCardTap<Content: View>: View {
             controller.playRadio(QueueEntry.youtube(
                 videoId: videoId, title: card.title, artist: card.subtitle ?? "",
                 thumbnailUrl: card.thumbnailUrl, isExplicit: card.isExplicit
-            ))
+            ), context: playContext)
         } label: {
             content
                 .overlay(alignment: .topLeading) {
@@ -523,6 +668,153 @@ struct ShelfCardView: View {
     private var isCurrentTrack: Bool {
         guard let videoId = card.videoId, !videoId.isEmpty else { return false }
         return controller.current?.id == videoId
+    }
+}
+
+/// One row of a LIST shelf's four-to-a-column pager: 48pt sleeve, title and
+/// subtitle, and the overflow menu — upstream's `CompactTrackRow`. A music
+/// video's sleeve is 16:9 at the same height rather than cropped square
+/// (upstream's `trackArtSize`), which is how a mixed Listen again or Quick
+/// picks page draws its videos among the songs. Tap plays the track or opens
+/// a collection card's page, and the row keeps the shared shelf-card menu.
+struct ShelfTrackRow: View {
+    let card: ShelfCard
+    var preferTrack: Bool = true
+    /// The shelf's title, handed to the play as its context — upstream passes
+    /// the shelf title to `onItemClick` alongside the item.
+    var context: String? = nil
+    @Environment(PlaybackController.self) private var controller
+
+    /// A music video: its sleeve at 16:9 rather than squared off.
+    private var isVideo: Bool { card.isVideo == true }
+
+    /// The sleeve's width: square for a song, 16:9 at the same 48pt height
+    /// for a video.
+    private var artWidth: CGFloat { isVideo ? 48 * 16 / 9 : 48 }
+
+    /// Whether this row is the track loaded in the player right now.
+    private var isCurrentTrack: Bool {
+        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
+        return controller.current?.id == videoId
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ShelfCardTap(card: card, preferTrack: preferTrack, playContext: context) {
+                HStack(spacing: 12) {
+                    ArtworkView(url: card.thumbnailUrl, data: nil, side: 48, fill: isVideo)
+                        .frame(width: artWidth, height: 48)
+                        .clipShape(.rect(cornerRadius: 7, style: .continuous))
+                        .modifier(NowPlayingCardAccent(
+                            isCurrent: isCurrentTrack,
+                            isPlaying: controller.isPlaying
+                        ))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(card.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
+                                .lineLimit(1)
+                            if card.isExplicit == true {
+                                ExplicitMark(color: .secondary, size: 12)
+                            }
+                        }
+                        if let subtitle = card.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(.rect)
+            }
+
+            Menu { ShelfCardActionButtons(card: card) } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Circle())
+            }
+            #if os(macOS)
+            // Without this the Mac draws a boxed pop-up button with a chevron.
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            #endif
+            .tint(.gray)
+            .accessibilityLabel("More actions for \(card.title)")
+        }
+        .padding(.vertical, 4)
+        .shelfCardContextMenu(card)
+    }
+}
+
+/// Upstream's `VideoShelfCard`: a music video drawn at its own 16:9 rather
+/// than cropped into a square, the title and credit under it. [width] is the
+/// card's width and the picture fills it at 16:9 — a VIDEO shelf passes the
+/// wide card upstream uses, a mixed CARDS row passes its square neighbours'
+/// width so the row stays even. Tap, now-playing accent and context menu are
+/// the shared shelf-card ones.
+struct ShelfVideoCard: View {
+    let card: ShelfCard
+    var preferTrack: Bool = false
+    let width: CGFloat
+    @Environment(PlaybackController.self) private var controller
+    /// Whether the pointer is over the card; see [ShelfCardView].
+    @State private var hovering = false
+
+    /// The picture's height at 16:9.
+    private var artHeight: CGFloat { width * 9 / 16 }
+
+    /// Whether this card is the track loaded in the player right now.
+    private var isCurrentTrack: Bool {
+        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
+        return controller.current?.id == videoId
+    }
+
+    var body: some View {
+        ShelfCardTap(card: card, preferTrack: preferTrack) {
+            VStack(alignment: .leading, spacing: 8) {
+                ArtworkView(url: card.thumbnailUrl, data: nil, side: width, fill: true)
+                    .frame(width: width, height: artHeight)
+                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+                    .modifier(NowPlayingCardAccent(
+                        isCurrent: isCurrentTrack,
+                        isPlaying: controller.isPlaying
+                    ))
+                HStack(spacing: 4) {
+                    Text(card.title)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
+                        .lineLimit(1)
+                    if card.isExplicit == true {
+                        ExplicitMark(color: .secondary, size: 11)
+                    }
+                }
+                if let subtitle = card.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            // The highlight reaches past the card's own bounds so the sleeve
+            // and the two lines under it read as one target, as on ShelfCardView.
+            .background {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(hovering ? Color.primary.opacity(0.06) : .clear)
+                    .padding(-6)
+            }
+            .contentShape(.rect)
+            .onHover { hovering = $0 }
+            .modifier(MacCardHoverLift())
+            .shelfCardContextMenu(card)
+        }
     }
 }
 
@@ -719,6 +1011,7 @@ struct HeroShelf: View {
 /// leads when there are picks to show, and Speed Dial leads them both unless
 /// the listener has placed its shelf in the Home editor.
 struct HomeFeedContent: View {
+    @Environment(AppModel.self) private var appModel
     let shelves: [FeedShelf]
     let topPicks: [TopPick]
     let topPicksLoading: Bool
@@ -748,21 +1041,15 @@ struct HomeFeedContent: View {
 
     /// The feed's own order, with every row visible, as Home would have drawn
     /// it without any layout at all: Top Picks first, then each shelf in the
-    /// order the feed handed them over.
+    /// order the feed handed them over, with Find Your Mood following the
+    /// lead shelf.
     private func naturalSections() -> [HomeSectionPref] {
         HomeLayout.naturalSections(
             shelves: shelves,
             showsTopPicks: !topPicks.isEmpty || topPicksLoading,
+            showsFindYourMood: true,
             recentsTitle: recentsTitle
         )
-    }
-
-    /// The key of the feed's lead shelf, which keeps the hero treatment Home
-    /// has always given its first shelf, wherever the listener's layout
-    /// moves it.
-    private var leadShelfKey: String? {
-        guard let first = shelves.first else { return nil }
-        return HomeLayout.keyForShelf(title: first.title, recentTitle: recentsTitle)
     }
 
     /// The key of the shelf Speed Dial is drawn from, when the setting is on
@@ -785,16 +1072,25 @@ struct HomeFeedContent: View {
                 TopPicksSkeleton(inset: inset)
             }
 
+        case HomeLayout.listenTogether:
+            Button { appModel.listenTogetherPresented = true } label: {
+                Label("Listen together", systemImage: "person.2.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(.tint.opacity(0.1), in: .rect(cornerRadius: 16))
+                    .overlay(alignment: .trailing) { Image(systemName: "chevron.right").padding() }
+            }
+            .buttonStyle(.plain)
+        case HomeLayout.findYourMood:
+            FindYourMoodShelf(inset: inset)
+
         default:
             if let shelf = shelf(for: section.key) {
                 if section.key == speedDialKey {
                     SpeedDialShelf(shelf: shelf, inset: inset)
                 } else if section.key == HomeLayout.recents {
                     RecentShelf(shelf: shelf)
-                } else if section.key == leadShelfKey {
-                    // The lead shelf keeps the hero pager Home gave its first
-                    // shelf before the layout editor existed.
-                    HeroShelf(shelf: shelf, preferTrack: true, inset: inset)
                 } else {
                     ShelfCarousel(shelf: shelf, preferTrack: true, inset: inset)
                 }
@@ -805,5 +1101,21 @@ struct HomeFeedContent: View {
     /// The feed shelf a section key names, when the feed still carries it.
     private func shelf(for key: String) -> FeedShelf? {
         shelves.first { HomeLayout.keyForShelf(title: $0.title, recentTitle: recentsTitle) == key }
+    }
+}
+
+private extension Array {
+    /// Splits into consecutive runs of `size`, like Kotlin's `chunked` — the
+    /// LIST pager's columns of four rows.
+    func chunked(_ size: Int) -> [[Element]] {
+        guard size > 0 else { return [self] }
+        var out: [[Element]] = []
+        var index = startIndex
+        while index < endIndex {
+            let end = self.index(index, offsetBy: size, limitedBy: endIndex) ?? endIndex
+            out.append(Array(self[index..<end]))
+            index = end
+        }
+        return out
     }
 }

@@ -23,6 +23,7 @@ struct HomeView: View {
     /// `homeListState` outside its tab switch for the same reason).
     var scrollPosition: Binding<ScrollPosition>? = nil
 
+    @State private var chipState = HomeChipState()
     @State private var homeEditorPresented = false
 
     var body: some View {
@@ -54,7 +55,14 @@ struct HomeView: View {
                         isPresented: $homeEditorPresented
                     )
                 }
-                .refreshable { await loadFeed(force: true) }
+                .refreshable {
+                    if chipState.selected != nil { await chipState.refresh() }
+                    else { await loadFeed(force: true) }
+                }
+                .onChange(of: auth.sessionEpoch) { chipState.clear() }
+                .onChange(of: feed.chips) { _, chips in
+                    if let selected = chipState.selected, !chips.contains(selected) { chipState.clear() }
+                }
                 .task(id: auth.sessionEpoch) { await loadFeed(force: false) }
                 .onAppear {
                     // Upstream's onHomeShown refetches only when a play has
@@ -115,7 +123,8 @@ struct HomeView: View {
         let store = TopPicksStore.shared
         return HomeLayout.naturalSections(
             shelves: shelves,
-            showsTopPicks: !store.picks.isEmpty || store.isLoading
+            showsTopPicks: !store.picks.isEmpty || store.isLoading,
+            showsFindYourMood: true
         )
     }
 
@@ -154,44 +163,51 @@ struct HomeView: View {
             ) { Task { await feed.load() } }
         case .loaded(let shelves):
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if !auth.signedIn {
-                        SignInBanner { auth.loginPresented = true }
-                    }
-                    HomeFeedContent(
-                        shelves: shelves,
-                        topPicks: TopPicksStore.shared.picks,
-                        topPicksLoading: TopPicksStore.shared.isLoading,
-                        listenerName: listenerName
-                    )
-                    // Pagination: where the last shelf's onAppear trigger used
-                    // to sit, a sentinel now asks for the next page as it
-                    // scrolls into view; loadMore itself guards on the feed
-                    // having a continuation to spend.
-                    Color.clear
-                        .frame(height: 1)
-                        .accessibilityHidden(true)
-                        .onAppear { Task { await feed.loadMore() } }
-                    if feed.loadingMore {
-                        ProgressView("Loading more")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                    } else if let message = feed.paginationError {
-                        HStack(spacing: 12) {
-                            Label("More items couldn't load", systemImage: "exclamationmark.circle")
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 8)
-                            Button("Retry") { Task { await feed.loadMore() } }
-                        }
-                        .font(.subheadline)
-                        .padding(14)
-                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
-                        .accessibilityElement(children: .contain)
-                        .accessibilityHint(message)
-                    }
+                if !feed.chips.isEmpty {
+                    HomeChipBar(chips: feed.chips, state: chipState).padding(.top, 12)
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 20)
+                if chipState.selected != nil {
+                    HomeChipContent(state: chipState)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 28) {
+                        if !auth.signedIn {
+                            SignInBanner { auth.loginPresented = true }
+                        }
+                        HomeFeedContent(
+                            shelves: shelves,
+                            topPicks: TopPicksStore.shared.picks,
+                            topPicksLoading: TopPicksStore.shared.isLoading,
+                            listenerName: listenerName
+                        )
+                        // Re-arm at each new page boundary, including after a refresh.
+                        if let token = feed.continuation, !token.isEmpty, feed.paginationError == nil {
+                            Color.clear
+                                .frame(height: 1)
+                                .accessibilityHidden(true)
+                                .id(token)
+                                .onAppear { Task { await feed.loadMore() } }
+                        }
+                        if feed.loadingMore {
+                            ProgressView("Loading more")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        } else if let message = feed.paginationError {
+                            HStack(spacing: 12) {
+                                Label("More items couldn't load", systemImage: "exclamationmark.circle")
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 8)
+                                Button("Retry") { Task { await feed.loadMore() } }
+                            }
+                            .font(.subheadline)
+                            .padding(14)
+                            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityElement(children: .contain)
+                            .accessibilityHint(message)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 20)
+                }
             }
             .modifier(ExternalScrollPosition(position: scrollPosition))
         }

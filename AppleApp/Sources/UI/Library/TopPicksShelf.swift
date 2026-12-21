@@ -17,6 +17,10 @@ enum TopPickKind: String, Codable, Hashable {
     case personalStation
     /// A mood station, chosen for the time of day.
     case mood
+    /// An artist's Mix: the artist and the people their fans also play.
+    case artistAndSimilar
+    /// One artist on their own, their catalogue shuffled.
+    case featuredArtist
     /// YouTube's New Release Mix, billed by the artists in it.
     case newReleaseMix
     /// Music the listener hasn't played yet — YouTube's Discover Mix.
@@ -38,9 +42,9 @@ struct TopPick: Codable, Hashable, Identifiable {
     var eyebrow: String = ""
     /// The artwork URL for photo cards.
     var imageUrl: String?
-    /// The page a tap opens, for a card that is a release or mix rather than a station.
+    /// The page a tap opens or fetches for a release, mix, or artist card.
     var browseId: String?
-    /// The seed track a station card starts its radio from.
+    /// The real track a station or artist card starts its radio from.
     var seedVideoId: String?
     /// The seed track's title and artist, for the queue entry.
     var seedTitle: String = ""
@@ -49,6 +53,15 @@ struct TopPick: Codable, Hashable, Identifiable {
     var moodParams: String?
     /// The mood's display name.
     var moodName: String = ""
+    /// The artist a release or artist card is billed under.
+    /// Optional so rows written by the previous port remain decodable.
+    var artistName: String? = nil
+    /// The artist's channel, for fetching the catalogue when a card is tapped.
+    var artistBrowseId: String? = nil
+    /// Related artists' artwork for an artist-and-similar collage.
+    var relatedImageUrls: [String]? = nil
+    /// History to leave out of a discovery station's queue.
+    var excludeVideoIds: [String]? = nil
 
     var id: String {
         "\(kind.rawValue):\(browseId ?? seedVideoId ?? moodParams ?? title)"
@@ -150,118 +163,122 @@ func moodForToday(now: Date = Date(), random: inout some RandomNumberGenerator) 
 
 // MARK: - Builder
 
-/// Builds Home's "Top Picks for You" row out of what the home feed and the
-/// account's history already tell us.
+/// Builds Home's "Top Picks for You" row out of the home feed, the account's
+/// history, and real artist landing pages.
 ///
-/// Simplified port of upstream `TopPicks.build` (TopPicks.kt). The upstream
-/// builder fetches artist landing pages, Apple Music artist photos and the
-/// local Replay chart — none of which the Apple shared module exposes as
-/// bridges. This builder works from what the feed already carries: the
-/// "Mixed for you" shelf for the station cards, the history for the personal
-/// station's seed, and a fixed mood category id for the mood card. A card with
-/// nothing behind it is left out rather than filled with a placeholder.
+/// Port of upstream `TopPicks.build` (TopPicks.kt), using the bridges available
+/// to the Apple app: artist pages supply releases, artwork, related artists,
+/// stats and top-song seeds; Home or Mixed for You supplies the stations; the
+/// local Replay chart supplies taste when signed out; and a fixed mood category
+/// id costs nothing until tapped. Apple Music photo lookups are not invented
+/// here — a card with no real action behind it is left out rather than filled
+/// with a placeholder.
 @MainActor
 enum TopPicksBuilder {
 
     /// How many picks the row carries at most.
     private static let maxPicks = 6
+    /// How many artist pages get fetched — and so can supply a card.
+    private static let artistCount = 3
+    /// How far down the listener's chart those artists are drawn from.
+    private static let artistPool = 10
 
-    /// Builds the row from the home feed shelves and the account's history.
+    private struct ArtistCandidate: Hashable {
+        let name: String
+        let browseId: String
+        let thumbnailUrl: String?
+    }
+
+    private struct ArtistCard {
+        let candidate: ArtistCandidate
+        let page: DetailPageModel
+
+        var name: String { page.title.isEmpty ? candidate.name : page.title }
+        var imageUrl: String? { page.thumbnailUrl ?? candidate.thumbnailUrl }
+        var topSong: DetailPageModel.SongPayload? { page.songs.first }
+
+        /// "Fans might also like" is a shelf of UC pages on the artist landing
+        /// page. Keep the names distinct so a Topic channel cannot become a
+        /// second face for the same artist.
+        var related: [ShelfCard] {
+            var seen = Set<String>([normalizedArtistName(name)])
+            let items = page.sections.flatMap { $0.items }.filter { item in
+                guard let browseId = item.browseId,
+                      browseId.hasPrefix("UC"), browseId != candidate.browseId else { return false }
+                let key = normalizedArtistName(item.title)
+                return !key.isEmpty && seen.insert(key).inserted
+            }
+            return Array(items.prefix(4))
+        }
+    }
+
+    /// Builds the row from the home feed, the account's history, and the
+    /// landing pages of the listener's highest-ranked artists. The latter are
+    /// real YouTube pages: their releases, photos, related artists, stats and
+    /// top songs supply both the caption and the action behind each card.
     ///
-    /// `recent` names the picks the previous row carried, so the next one
-    /// rotates — a mix or release the last row showed is passed over for
-    /// another when there is one.
+    /// `recent` remembers releases and artists from earlier rows. Fresh
+    /// artists and releases win when available, but stations and the mood are
+    /// not dropped just because they were shown before; that is what used to
+    /// leave a row with only two cards on a sparse feed.
     static func build(
         shelves: [FeedShelf],
         history: [YouTubeSong],
         recent: [String] = [],
         now: Date = Date()
-    ) -> [TopPick] {
+    ) async -> [TopPick] {
         var rng = SystemRandomNumberGenerator()
         let shown = Set(recent)
-        var picks: [TopPick] = []
-
-        // The mixes off the feed's "Mixed for you" shelf (or any shelf whose
-        // items are RDTMAK playlists). All mixes are RDTMAK… playlists, so the
-        // id says "a mix" but not which; the title does, in English.
-        let mixes = findMixes(in: shelves)
-
-        // 1. Personal station — My Supermix, or a radio off the top history
-        //    track when there is no Supermix (signed out, or a feed without
-        //    one): the same idea built by hand.
-        if let supermix = mixes["supermix"] {
-            if !shown.contains("personal:\(supermix.browseId ?? "")") {
-                picks.append(TopPick(
-                    kind: .personalStation,
-                    title: "", subtitle: "",
-                    eyebrow: "Made for You",
-                    imageUrl: supermix.thumbnailUrl,
-                    browseId: supermix.browseId
-                ))
-            }
-        } else if let top = history.first {
-            picks.append(TopPick(
-                kind: .personalStation,
-                title: "", subtitle: "",
-                eyebrow: "Made for You",
-                imageUrl: top.thumbnailUrl,
-                seedVideoId: top.videoId,
-                seedTitle: top.title,
-                seedArtist: top.artist
-            ))
+        let local = ListeningStore.shared.summary(includeGenres: false)
+        let mixes = await loadMixes(shelves: shelves)
+        let ranked = rankArtists(history: history, shelves: shelves, local: local)
+        let recentArtists = Set(recent.compactMap { signature -> String? in
+            guard signature.hasPrefix("artist:") else { return nil }
+            return String(signature.dropFirst("artist:".count))
+        })
+        let picked = selectArtists(
+            Array(ranked.prefix(artistPool)),
+            count: artistCount,
+            recent: recentArtists,
+            random: &rng
+        )
+        let pages = await fetchArtistPages(for: picked)
+        var seenNames = Set<String>()
+        let artists = picked.indices.compactMap { index -> ArtistCard? in
+            guard let page = pages[index] else { return nil }
+            let artist = ArtistCard(candidate: picked[index], page: page)
+            return seenNames.insert(normalizedArtistName(artist.name)).inserted ? artist : nil
         }
 
-        // 2. Mood card — a fixed category id, costs nothing until tapped.
-        let mood = moodForToday(now: now, random: &rng)
-        if !shown.contains("mood:\(mood.rawValue)") {
-            picks.append(TopPick(
-                kind: .mood,
-                title: mood.displayName,
-                subtitle: mood.line,
-                eyebrow: "Mood for You",
-                moodParams: mood.params,
-                moodName: mood.displayName
-            ))
+        // The lead is always a real release when one is available. The rest
+        // follow Android's card mix: personal, mood, two artist treatments,
+        // New Release Mix, and discovery, with one card per artist.
+        let lead = latestRelease(in: shelves, artists: artists, shown: shown)
+        var preUsed = Set<String>()
+        if let lead = lead, let artist = lead.artistName {
+            preUsed.insert(normalizedArtistName(artist))
         }
+        let cards: [TopPick?] = [
+            personalStation(mixes: mixes, history: history, shelves: shelves, local: local, artists: artists),
+            moodPick(now: now, random: &rng),
+            artists.first.flatMap { andSimilar($0) },
+            artists.dropFirst().first.flatMap { featured($0) },
+            mixes["new release"].map { newReleaseMix($0) },
+            artists.dropFirst(2).first.flatMap { andSimilar($0) },
+            discoveryStation(mixes: mixes, artists: artists, history: history, shelves: shelves, local: local),
+        ]
+        let rest = onePerArtist(cards: cards, preUsed: preUsed).shuffled(using: &rng)
+        return Array(([lead].compactMap { $0 } + rest).prefix(maxPicks))
+    }
 
-        // 3. New Release Mix — billed by the artists in it.
-        if let newRelease = mixes["new release"] {
-            if !shown.contains("newrelease:\(newRelease.browseId ?? "")") {
-                picks.append(TopPick(
-                    kind: .newReleaseMix,
-                    title: newRelease.title,
-                    subtitle: newRelease.subtitle ?? "",
-                    eyebrow: "Made for You",
-                    imageUrl: newRelease.thumbnailUrl,
-                    browseId: newRelease.browseId
-                ))
-            }
-        }
-
-        // 4. Discovery station — Discover Mix, music the listener hasn't
-        //    played yet.
-        if let discover = mixes["discover"] {
-            if !shown.contains("discover:\(discover.browseId ?? "")") {
-                picks.append(TopPick(
-                    kind: .discoveryStation,
-                    title: "", subtitle: "",
-                    eyebrow: "Made for You",
-                    imageUrl: discover.thumbnailUrl,
-                    browseId: discover.browseId
-                ))
-            }
-        }
-
-        // 5. Latest release — the newest album or single off the feed's
-        //    release shelves, as on Apple Music's lead card.
-        if let release = latestRelease(in: shelves, shown: shown) {
-            picks.insert(release, at: 0)
-        }
-
-        // Rotate the non-lead cards so the row changes between builds.
-        let lead = picks.first { $0.kind == .latestRelease }
-        let rest = picks.filter { $0.kind != .latestRelease }.shuffled(using: &rng)
-        return ([lead].compactMap { $0 } + rest).prefix(maxPicks).map { $0 }
+    /// Home's mixes first, then the Mixed for You page when Home did not carry
+    /// any. This is the same fallback as Android's `findMixes` and gives a
+    /// signed-in account its stations even on a sparse Home response.
+    private static func loadMixes(shelves: [FeedShelf]) async -> [String: ShelfCard] {
+        let onHome = findMixes(in: shelves)
+        if !onHome.isEmpty { return onHome }
+        let madeForYou = (try? await InnertubeFeed.shared.madeForYou()) ?? []
+        return findMixes(in: madeForYou)
     }
 
     /// The account's mixes, by the kind their title names. All of them are
@@ -287,38 +304,405 @@ enum TopPicksBuilder {
         return found
     }
 
-    /// The newest release off the feed's shelves: the first card of a shelf
-    /// whose items are albums (MPRE… pages), newest first.
-    private static func latestRelease(in shelves: [FeedShelf], shown: Set<String>) -> TopPick? {
-        struct Candidate { let year: Int; let single: Bool; let card: ShelfCard; let shelfTitle: String }
-        var candidates: [Candidate] = []
-        for shelf in shelves {
-            for item in shelf.items {
-                guard let browseId = item.browseId, browseId.hasPrefix("MPRE") else { continue }
-                let subtitle = item.subtitle ?? ""
-                let year = yearOf(subtitle)
-                let single = subtitle.range(of: "\\b(Single|EP)\\b", options: .regularExpression) != nil
-                candidates.append(Candidate(year: year, single: single, card: item, shelfTitle: shelf.title))
-                break // Only the lead card of each shelf is a candidate.
+    /// Rank channel-backed artists from history, the local Replay chart, and
+    /// Home's own artist cards. A bare name is not enough: a card needs a UC
+    /// page to open and a real seed or catalogue to play.
+    private static func rankArtists(
+        history: [YouTubeSong],
+        shelves: [FeedShelf],
+        local: ReplaySummary
+    ) -> [ArtistCandidate] {
+        struct Scored {
+            let candidate: ArtistCandidate
+            var score: Double
+        }
+        var scores: [String: Scored] = [:]
+
+        func credit(_ id: String?, _ name: String, _ thumbnailUrl: String?, _ weight: Double) {
+            guard let id = id, id.hasPrefix("UC") else { return }
+            let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, cleaned.caseInsensitiveCompare("Various Artists") != .orderedSame else { return }
+            if var existing = scores[id] {
+                existing.score += weight
+                scores[id] = existing
+            } else {
+                scores[id] = Scored(
+                    candidate: ArtistCandidate(name: cleaned, browseId: id, thumbnailUrl: thumbnailUrl),
+                    score: weight
+                )
             }
         }
+
+        for (index, song) in history.enumerated() {
+            let recency = 1.0 - Double(index) / Double(max(history.count, 1))
+            credit(song.artistId, song.artist, song.thumbnailUrl, 1.0 + recency * 0.5)
+        }
+        // Replay is the second opinion when signed in and the primary taste
+        // signal when there is no account history, just as Android's LocalTaste.
+        for (index, artist) in local.artists.enumerated() {
+            let position = Double(local.artists.count - index)
+            let plays = Double(min(artist.plays, 50))
+            credit(artist.browseId, artist.name, artist.art, position * 0.5 + plays * 0.2)
+        }
+        for item in shelves.flatMap({ $0.items }) {
+            credit(item.browseId, item.title, item.thumbnailUrl, 0.35)
+        }
+        return scores.values.sorted { $0.score > $1.score }.map { $0.candidate }
+    }
+
+    /// Draw fresh artists first, weighted toward the top of the chart, and
+    /// only fall back to recently shown names when the fresh pool is too small.
+    private static func selectArtists(
+        _ ranked: [ArtistCandidate],
+        count: Int,
+        recent: Set<String>,
+        random: inout some RandomNumberGenerator
+    ) -> [ArtistCandidate] {
+        guard count > 0, !ranked.isEmpty else { return [] }
+        let fresh = ranked.filter { !recent.contains($0.browseId) }
+        let stale = ranked.filter { recent.contains($0.browseId) }
+        var picked = weightedSample(fresh, count: count, random: &random)
+        if picked.count < count {
+            picked.append(contentsOf: weightedSample(stale, count: count - picked.count, random: &random))
+        }
+        return picked
+    }
+
+    private static func weightedSample(
+        _ ranked: [ArtistCandidate],
+        count: Int,
+        random: inout some RandomNumberGenerator
+    ) -> [ArtistCandidate] {
+        var pool = ranked
+        var picked: [ArtistCandidate] = []
+        while picked.count < count, !pool.isEmpty {
+            let total = Double(pool.count * (pool.count + 1) / 2)
+            var roll = Double.random(in: 0..<total, using: &random)
+            var selected = pool.count - 1
+            for index in pool.indices {
+                roll -= Double(pool.count - index)
+                if roll <= 0 {
+                    selected = index
+                    break
+                }
+            }
+            picked.append(pool.remove(at: selected))
+        }
+        return picked
+    }
+
+    /// Fetch the selected landing pages together; a failed page simply loses
+    /// its cards while the other real pages still fill the row.
+    private static func fetchArtistPages(for candidates: [ArtistCandidate]) async -> [DetailPageModel?] {
+        guard !candidates.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, DetailPageModel?).self) { group in
+            for (index, candidate) in candidates.enumerated() {
+                group.addTask { @MainActor in
+                    let page = try? await InnertubeDetail.shared.browseArtist(browseId: candidate.browseId)
+                    return (index, page)
+                }
+            }
+            var pages: [DetailPageModel?] = Array(repeating: nil, count: candidates.count)
+            for await (index, page) in group {
+                pages[index] = page
+            }
+            return pages
+        }
+    }
+
+    private static func personalStation(
+        mixes: [String: ShelfCard],
+        history: [YouTubeSong],
+        shelves: [FeedShelf],
+        local: ReplaySummary,
+        artists: [ArtistCard]
+    ) -> TopPick? {
+        if let supermix = mixes["supermix"] {
+            return TopPick(
+                kind: .personalStation,
+                title: "", subtitle: "",
+                eyebrow: "Made for You",
+                imageUrl: supermix.thumbnailUrl,
+                browseId: supermix.browseId
+            )
+        }
+        if let top = local.songs.first(where: { !$0.id.isEmpty }) {
+            return seedStation(
+                kind: .personalStation,
+                videoId: top.id,
+                title: top.title,
+                artist: top.artist,
+                imageUrl: top.art
+            )
+        }
+        if let top = history.first(where: { !$0.videoId.isEmpty }) {
+            return seedStation(
+                kind: .personalStation,
+                videoId: top.videoId,
+                title: top.title,
+                artist: top.artist,
+                imageUrl: top.thumbnailUrl
+            )
+        }
+        if let track = firstTrack(in: shelves), let videoId = track.videoId {
+            return seedStation(
+                kind: .personalStation,
+                videoId: videoId,
+                title: track.title,
+                artist: track.subtitle ?? "",
+                imageUrl: track.thumbnailUrl
+            )
+        }
+        if let seed = artists.first?.topSong {
+            return seedStation(
+                kind: .personalStation,
+                videoId: seed.videoId,
+                title: seed.title,
+                artist: seed.artist,
+                imageUrl: artists.first?.imageUrl
+            )
+        }
+        return nil
+    }
+
+    private static func moodPick(now: Date, random: inout some RandomNumberGenerator) -> TopPick {
+        let mood = moodForToday(now: now, random: &random)
+        return TopPick(
+            kind: .mood,
+            title: mood.displayName,
+            subtitle: mood.line,
+            eyebrow: "Mood for You",
+            moodParams: mood.params,
+            moodName: mood.displayName
+        )
+    }
+
+    private static func newReleaseMix(_ mix: ShelfCard) -> TopPick {
+        TopPick(
+            kind: .newReleaseMix,
+            title: mix.title,
+            subtitle: mix.subtitle ?? "",
+            eyebrow: "Made for You",
+            imageUrl: mix.thumbnailUrl,
+            browseId: mix.browseId
+        )
+    }
+
+    /// An artist radio with up to two related faces from the same real page.
+    private static func andSimilar(_ artist: ArtistCard) -> TopPick? {
+        guard let seed = artist.topSong else { return nil }
+        let relatedImages = artist.related.compactMap { $0.thumbnailUrl }.prefix(2)
+        return TopPick(
+            kind: .artistAndSimilar,
+            title: artist.name,
+            subtitle: "",
+            eyebrow: "Featuring \(artist.name)",
+            imageUrl: artist.imageUrl,
+            browseId: artist.candidate.browseId,
+            seedVideoId: seed.videoId,
+            seedTitle: seed.title,
+            seedArtist: seed.artist,
+            artistName: artist.name,
+            artistBrowseId: artist.candidate.browseId,
+            relatedImageUrls: relatedImages.isEmpty ? nil : Array(relatedImages)
+        )
+    }
+
+    /// One artist's own catalogue, shuffled when tapped.
+    private static func featured(_ artist: ArtistCard) -> TopPick? {
+        guard let seed = artist.topSong else { return nil }
+        return TopPick(
+            kind: .featuredArtist,
+            title: artist.name,
+            subtitle: artist.page.monthlyListenerCount ?? artist.page.subscriberCountText ?? "",
+            eyebrow: "Featuring \(artist.name)",
+            imageUrl: artist.imageUrl,
+            browseId: artist.candidate.browseId,
+            seedVideoId: seed.videoId,
+            seedTitle: seed.title,
+            seedArtist: seed.artist,
+            artistName: artist.name,
+            artistBrowseId: artist.candidate.browseId
+        )
+    }
+
+    private static func discoveryStation(
+        mixes: [String: ShelfCard],
+        artists: [ArtistCard],
+        history: [YouTubeSong],
+        shelves: [FeedShelf],
+        local: ReplaySummary
+    ) -> TopPick? {
+        let heard = history.map { $0.videoId } + local.songs.map { $0.id }
+        let excluded = Array(heard.prefix(200))
+        if let discover = mixes["discover"] {
+            return TopPick(
+                kind: .discoveryStation,
+                title: "", subtitle: "",
+                eyebrow: "Made for You",
+                imageUrl: discover.thumbnailUrl,
+                browseId: discover.browseId,
+                excludeVideoIds: excluded.isEmpty ? nil : excluded
+            )
+        }
+        if let artist = artists.first, let seed = artist.topSong {
+            return TopPick(
+                kind: .discoveryStation,
+                title: "", subtitle: "",
+                eyebrow: "Made for You",
+                imageUrl: artist.imageUrl,
+                seedVideoId: seed.videoId,
+                seedTitle: seed.title,
+                seedArtist: seed.artist,
+                artistName: artist.name,
+                artistBrowseId: artist.candidate.browseId,
+                excludeVideoIds: excluded.isEmpty ? nil : excluded
+            )
+        }
+        // A signed-out feed can still offer a real track radio even when it
+        // has no artist channel or Discover Mix. Do not reuse the personal
+        // station's seed or a track the listener already has in history.
+        var unavailable = Set(heard)
+        if let personal = local.songs.first(where: { !$0.id.isEmpty }) {
+            unavailable.insert(personal.id)
+        } else if let personal = history.first(where: { !$0.videoId.isEmpty }) {
+            unavailable.insert(personal.videoId)
+        } else if let first = firstTrack(in: shelves), let videoId = first.videoId {
+            unavailable.insert(videoId)
+        }
+        if let track = local.songs.first(where: { !$0.id.isEmpty && !unavailable.contains($0.id) }) {
+            return seedStation(
+                kind: .discoveryStation,
+                videoId: track.id,
+                title: track.title,
+                artist: track.artist,
+                imageUrl: track.art,
+                excludeVideoIds: excluded.isEmpty ? nil : excluded
+            )
+        }
+        if let track = firstTrack(in: shelves, excluding: unavailable), let videoId = track.videoId {
+            return seedStation(
+                kind: .discoveryStation,
+                videoId: videoId,
+                title: track.title,
+                artist: track.subtitle ?? "",
+                imageUrl: track.thumbnailUrl,
+                excludeVideoIds: excluded.isEmpty ? nil : excluded
+            )
+        }
+        return nil
+    }
+
+    private static func seedStation(
+        kind: TopPickKind,
+        videoId: String,
+        title: String,
+        artist: String,
+        imageUrl: String?,
+        excludeVideoIds: [String]? = nil
+    ) -> TopPick {
+        TopPick(
+            kind: kind,
+            title: "", subtitle: "",
+            eyebrow: "Made for You",
+            imageUrl: imageUrl,
+            seedVideoId: videoId,
+            seedTitle: title,
+            seedArtist: artist,
+            excludeVideoIds: excludeVideoIds
+        )
+    }
+
+    private static func firstTrack(in shelves: [FeedShelf], excluding: Set<String> = []) -> ShelfCard? {
+        shelves.flatMap { $0.items }.first { item in
+            guard let videoId = item.videoId, !videoId.isEmpty else { return false }
+            return !excluding.contains(videoId)
+        }
+    }
+
+    /// Keep the first card for each normalized artist name. Cards without an
+    /// artist (moods and stations) always pass.
+    private static func onePerArtist(cards: [TopPick?], preUsed: Set<String>) -> [TopPick] {
+        var used = preUsed
+        return cards.compactMap { card in
+            guard let card = card else { return nil }
+            guard let artist = card.artistName else { return card }
+            let key = normalizedArtistName(artist)
+            guard !key.isEmpty else { return card }
+            return used.insert(key).inserted ? card : nil
+        }
+    }
+
+    /// The newest release on the selected artist pages, with Home's release
+    /// shelves as a fallback when no artist page was available.
+    private static func latestRelease(
+        in shelves: [FeedShelf],
+        artists: [ArtistCard],
+        shown: Set<String>
+    ) -> TopPick? {
+        struct Candidate {
+            let year: Int
+            let single: Bool
+            let card: ShelfCard
+            let artist: String
+            let artistBrowseId: String?
+            let rank: Int
+        }
+        var candidates: [Candidate] = []
+
+        func append(_ item: ShelfCard, artist: String, artistBrowseId: String?, rank: Int) {
+            guard let browseId = item.browseId, browseId.hasPrefix("MPRE") else { return }
+            let subtitle = item.subtitle ?? ""
+            candidates.append(Candidate(
+                year: yearOf(subtitle),
+                single: subtitle.range(of: "\\b(Single|EP)\\b", options: .regularExpression) != nil,
+                card: item,
+                artist: artist,
+                artistBrowseId: artistBrowseId,
+                rank: rank
+            ))
+        }
+
+        for (rank, artist) in artists.enumerated() {
+            for shelf in artist.page.sections {
+                if let item = shelf.items.first(where: { $0.browseId?.hasPrefix("MPRE") == true }) {
+                    append(item, artist: artist.name, artistBrowseId: artist.candidate.browseId, rank: rank)
+                }
+            }
+        }
+        if candidates.isEmpty {
+            for (rank, shelf) in shelves.enumerated() {
+                if let item = shelf.items.first(where: { $0.browseId?.hasPrefix("MPRE") == true }) {
+                    append(item, artist: artistFromSubtitle(item.subtitle), artistBrowseId: nil, rank: rank)
+                }
+            }
+        }
+
         let ordered = candidates.sorted { a, b in
             if a.year != b.year { return a.year > b.year }
             if a.single != b.single { return a.single }
-            return false
+            return a.rank < b.rank
         }
         let best = ordered.first { candidate in
-            !shown.contains("release:\(candidate.card.browseId ?? "")")
+            !shown.contains("release:\(candidate.card.browseId ?? candidate.card.title)")
         } ?? ordered.first
-        guard let best else { return nil }
+        guard let best = best else { return nil }
+        let artist = best.artist
         return TopPick(
             kind: .latestRelease,
             title: best.card.title,
             subtitle: best.card.subtitle ?? "",
-            eyebrow: "New from \(best.card.subtitle?.components(separatedBy: "•").first?.trimmingCharacters(in: .whitespaces) ?? "")",
+            eyebrow: artist.isEmpty ? "New release" : "New from \(artist)",
             imageUrl: best.card.thumbnailUrl,
-            browseId: best.card.browseId
+            browseId: best.card.browseId,
+            artistName: artist.isEmpty ? nil : artist,
+            artistBrowseId: best.artistBrowseId
         )
+    }
+
+    private static func artistFromSubtitle(_ subtitle: String?) -> String {
+        guard let first = subtitle?.components(separatedBy: "•").first else { return "" }
+        return first.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func yearOf(_ subtitle: String) -> Int {
@@ -327,6 +711,14 @@ enum TopPicksBuilder {
               let range = Range(match.range, in: subtitle) else { return 0 }
         return Int(subtitle[range]) ?? 0
     }
+}
+
+/// Pure normalization shared by the actor-isolated builder and its value-type
+/// artist cards; it deliberately has no MainActor isolation.
+private func normalizedArtistName(_ name: String) -> String {
+    name.trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: " - Topic", with: "", options: .caseInsensitive)
+        .lowercased()
 }
 
 private extension String {
@@ -343,7 +735,7 @@ private extension String {
 final class TopPicksStore {
     static let shared = TopPicksStore()
 
-    private static let storeKey = "home_top_picks"
+    private static let storeKey = "home_top_picks_v2"
 
     private(set) var picks: [TopPick] = []
     private(set) var isLoading = false
@@ -422,7 +814,8 @@ final class TopPicksStore {
         defer { isLoading = false }
 
         let recent = storedRecent()
-        let built = TopPicksBuilder.build(shelves: shelves, history: await history(), recent: recent)
+        let songs = await history()
+        let built = await TopPicksBuilder.build(shelves: shelves, history: songs, recent: recent)
         guard !built.isEmpty else { return }
         picks = built
         slotShown = currentSlot
@@ -434,11 +827,20 @@ final class TopPicksStore {
             case .latestRelease:  return "release:\(pick.browseId ?? pick.title)"
             case .personalStation: return "personal:\(pick.browseId ?? pick.seedVideoId ?? "")"
             case .mood:            return "mood:\(pick.moodName)"
+            case .artistAndSimilar, .featuredArtist:
+                return "artistpick:\(pick.artistBrowseId ?? pick.browseId ?? pick.title)"
             case .newReleaseMix:   return "newrelease:\(pick.browseId ?? pick.title)"
-            case .discoveryStation: return "discover:\(pick.browseId ?? "")"
+            case .discoveryStation: return "discover:\(pick.browseId ?? pick.seedVideoId ?? "")"
             }
         }
-        persist(built, recent: Array((signatures + recent).prefix(60)))
+        let artistSignatures = built.compactMap { pick -> String? in
+            guard let id = pick.artistBrowseId, !id.isEmpty else { return nil }
+            return "artist:\(id)"
+        }
+        let remembered = (signatures + artistSignatures + recent).reduce(into: [String]()) { result, signature in
+            if !result.contains(signature) { result.append(signature) }
+        }
+        persist(built, recent: Array(remembered.prefix(60)))
     }
 
     /// Called when the app comes back to the foreground: if the clock has
@@ -454,13 +856,32 @@ final class TopPicksStore {
 
 // MARK: - View
 
+/// The single geometry source for loaded, loading, and skeleton tiles on both
+/// iOS and macOS. Keeping this out of the individual views prevents an
+/// artwork branch or a placeholder from negotiating a different size.
+private enum TopPickMetrics {
+    static let ratio: CGFloat = 0.75
+    static let fraction: CGFloat = 0.60
+    static let maxWidth: CGFloat = 280
+    static let spacing: CGFloat = 14
+    static let fallbackWidth: CGFloat = 200
+
+    static func width(for available: CGFloat) -> CGFloat {
+        guard available > 0 else { return fallbackWidth }
+        return min(available * fraction, maxWidth)
+    }
+
+    static func height(for width: CGFloat) -> CGFloat {
+        width / ratio
+    }
+}
+
 /// Home's "Top Picks for You": Apple Music's lead row of tall cards, each one
-/// a station, a mood, or a new release picked for this listener.
+/// a station, a mood, an artist, or a new release picked for this listener.
 ///
-/// Port of upstream `TopPicksShelf` (TopPicksShelf.kt), simplified: the
-/// upstream draws animated Canvas artwork and Apple Music photos for its
-/// cards; this port uses the feed's own artwork and flat colour mood cards,
-/// which the available bridges can supply.
+/// Port of upstream `TopPicksShelf` (TopPicksShelf.kt). The upstream draws
+/// animated Canvas artwork and Apple Music photos; this port uses the real
+/// YouTube artwork and flat colour mood cards supplied by the Apple bridges.
 struct TopPicksShelf: View {
     let picks: [TopPick]
     /// The account's name, for "Name's Station". Nil shows "Your Station".
@@ -473,29 +894,20 @@ struct TopPicksShelf: View {
     @State private var width: CGFloat = 0
     @State private var loadingPickId: String?
 
-    /// Width over height: Apple's cards are a 3:4 portrait.
-    private let cardRatio: CGFloat = 0.75
-    /// Share of the row a card takes, so the next one shows past it.
-    private let cardFraction: CGFloat = 0.60
-    /// Held back on a tablet, so a card doesn't blow up into a poster.
-    private let cardMaxWidth: CGFloat = 280
-
     private var cardWidth: CGFloat {
-        guard width > 0 else { return 200 }
-        return min(width * cardFraction, cardMaxWidth)
+        TopPickMetrics.width(for: width)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             FeedSectionHeader(title: "Top Picks for You")
             ShelfScroller(inset: inset) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: TopPickMetrics.spacing) {
                     ForEach(picks) { pick in
                         TopPickCard(
                             pick: pick,
                             listenerName: listenerName,
                             cardWidth: cardWidth,
-                            cardRatio: cardRatio,
                             isLoading: loadingPickId == pick.id,
                             onTap: { Task { await handleTap(pick) } }
                         )
@@ -507,26 +919,40 @@ struct TopPicksShelf: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    /// What a tap does, by the card's kind: a release or mix opens its page, a
-    /// station starts playing.
+    /// What a tap does, by the card's kind: a release or New Release Mix opens
+    /// its page, while stations and artist cards start a real queue.
     private func handleTap(_ pick: TopPick) async {
         switch pick.kind {
         case .latestRelease, .newReleaseMix:
             // Navigation is handled by the card's PushLink; nothing to do here.
             break
 
-        case .personalStation, .discoveryStation:
+        case .artistAndSimilar:
+            // The landing page's top song is a real radio seed. This is the
+            // Apple bridge's equivalent of Android's artist Mix target.
+            if let entry = seedEntry(for: pick) {
+                controller.playRadio(entry, context: "Top Picks")
+            } else {
+                await playArtist(pick)
+            }
+
+        case .featuredArtist:
+            await playArtist(pick)
+
+        case .personalStation:
             if let browseId = pick.browseId, !browseId.isEmpty {
                 // A mix playlist: fetch its songs and play them shuffled.
-                await playMix(browseId: browseId, title: pick.title.isEmpty ? "Station" : pick.title)
-            } else if let videoId = pick.seedVideoId, !videoId.isEmpty {
+                await playMix(pick, browseId: browseId)
+            } else if let entry = seedEntry(for: pick) {
                 // A radio off a seed track.
-                controller.playRadio(QueueEntry.youtube(
-                    videoId: videoId,
-                    title: pick.seedTitle,
-                    artist: pick.seedArtist,
-                    thumbnailUrl: pick.imageUrl
-                ), context: "Top Picks")
+                controller.playRadio(entry, context: "Top Picks")
+            }
+
+        case .discoveryStation:
+            if let browseId = pick.browseId, !browseId.isEmpty {
+                await playMix(pick, browseId: browseId)
+            } else {
+                await playDiscovery(pick)
             }
 
         case .mood:
@@ -534,22 +960,107 @@ struct TopPicksShelf: View {
         }
     }
 
+    private func seedEntry(for pick: TopPick) -> QueueEntry? {
+        guard let videoId = pick.seedVideoId, !videoId.isEmpty else { return nil }
+        return QueueEntry.youtube(
+            videoId: videoId,
+            title: pick.seedTitle,
+            artist: pick.seedArtist,
+            thumbnailUrl: pick.imageUrl,
+            artistId: pick.artistBrowseId
+        )
+    }
+
     /// Fetches a mix playlist's songs and plays them shuffled, the way
     /// upstream's station cards do.
-    private func playMix(browseId: String, title: String) async {
-        loadingPickId = browseId
+    private func playMix(_ pick: TopPick, browseId: String) async {
+        loadingPickId = pick.id
         defer { loadingPickId = nil }
         do {
             let page = try await InnertubeDetail.shared.browse(browseId: browseId)
-            let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
+            let excluded = Set(pick.excludeVideoIds ?? [])
+            let filtered = page.songs.filter { !excluded.contains($0.videoId) }
+            // Android keeps a station usable when filtering leaves fewer than
+            // twelve tracks; an unfiltered real mix beats a dead card.
+            let useUnfiltered = pick.kind == .discoveryStation && filtered.count < 12 && !page.songs.isEmpty
+            let entries = (useUnfiltered ? page.songs : filtered).map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
             guard !entries.isEmpty else {
                 toast.show("This mix is empty right now")
                 return
             }
+            let title = pick.title.isEmpty ? "Station" : pick.title
             controller.play(entries, context: title, contextID: browseId, shuffleRequested: true, shuffleStart: true)
         } catch {
             AuthController.reportIfSessionExpired(error)
             toast.show("Couldn't play this mix")
+        }
+    }
+
+    /// Builds a discovery radio from the real seed and leaves out the history
+    /// carried by the card. The seed remains a fallback when YouTube returns
+    /// no unheard tracks.
+    private func playDiscovery(_ pick: TopPick) async {
+        guard let videoId = pick.seedVideoId, !videoId.isEmpty else { return }
+        loadingPickId = pick.id
+        defer { loadingPickId = nil }
+        let excluded = Set(pick.excludeVideoIds ?? [])
+        let songs = await PlaylistSuggestions.radio(videoId: videoId)
+        let entries = songs.filter { !excluded.contains($0.videoId) }.map {
+            $0.asEntry(fallbackArt: pick.imageUrl)
+        }
+        if entries.isEmpty {
+            if let entry = seedEntry(for: pick) {
+                controller.playRadio(entry, context: "Top Picks")
+            } else {
+                toast.show("Couldn't play this station")
+            }
+            return
+        }
+        controller.play(
+            entries,
+            context: "Discovery Station",
+            contextID: pick.id,
+            shuffleRequested: true,
+            shuffleStart: true
+        )
+    }
+
+    /// Fetches the artist's own top songs and shuffles them. If a page has no
+    /// songs, the stored real seed remains a usable radio fallback.
+    private func playArtist(_ pick: TopPick) async {
+        guard let browseId = pick.artistBrowseId ?? pick.browseId, !browseId.isEmpty else {
+            if let entry = seedEntry(for: pick) {
+                controller.playRadio(entry, context: "Top Picks")
+            }
+            return
+        }
+        loadingPickId = pick.id
+        defer { loadingPickId = nil }
+        do {
+            let page = try await InnertubeDetail.shared.browseArtist(browseId: browseId)
+            let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
+            if entries.isEmpty {
+                if let entry = seedEntry(for: pick) {
+                    controller.playRadio(entry, context: "Top Picks")
+                } else {
+                    toast.show("This artist has no playable songs right now")
+                }
+                return
+            }
+            controller.play(
+                entries,
+                context: pick.artistName ?? page.title,
+                contextID: browseId,
+                shuffleRequested: true,
+                shuffleStart: true
+            )
+        } catch {
+            AuthController.reportIfSessionExpired(error)
+            if let entry = seedEntry(for: pick) {
+                controller.playRadio(entry, context: "Top Picks")
+            } else {
+                toast.show("Couldn't play this artist")
+            }
         }
     }
 
@@ -591,16 +1102,16 @@ private struct TopPickCard: View {
     let pick: TopPick
     let listenerName: String?
     let cardWidth: CGFloat
-    let cardRatio: CGFloat
     let isLoading: Bool
     let onTap: () -> Void
 
     @Environment(PlaybackController.self) private var controller
     @State private var hovering = false
 
-    private var cardHeight: CGFloat { cardWidth / cardRatio }
+    private var cardHeight: CGFloat { TopPickMetrics.height(for: cardWidth) }
 
-    /// The card's title, with the personal station named for the listener.
+    /// The card's title, with the personal station named for the listener and
+    /// the artist treatment spelled out as on Android.
     private var displayTitle: String {
         if pick.kind == .personalStation {
             if let name = listenerName?.split(separator: " ").first, !name.isEmpty {
@@ -609,6 +1120,12 @@ private struct TopPickCard: View {
             return "Your Station"
         }
         if pick.kind == .discoveryStation { return "Discovery Station" }
+        if pick.kind == .artistAndSimilar {
+            return "\(pick.artistName ?? pick.title) & Similar Artists"
+        }
+        if pick.kind == .featuredArtist {
+            return pick.artistName ?? pick.title
+        }
         return pick.title
     }
 
@@ -625,21 +1142,22 @@ private struct TopPickCard: View {
                     .disabled(isLoading)
             }
         }
+        .frame(width: cardWidth, height: cardHeight)
+        .fixedSize(horizontal: true, vertical: true)
     }
 
     private var cardContent: some View {
         ZStack(alignment: .bottom) {
-            // Artwork or flat colour behind.
+            // Every artwork branch fills the same fixed tile. In particular,
+            // a square thumbnail must not make a photo card shorter than a
+            // mood, collage, loading, or skeleton card.
             Group {
                 if pick.kind == .mood {
                     moodArtwork
-                } else if let url = pick.imageUrl {
-                    ArtworkView(url: url, data: nil, side: cardWidth)
-                        .frame(width: cardWidth, height: cardHeight)
+                } else if pick.kind == .artistAndSimilar {
+                    artistCollage
                 } else {
-                    Rectangle()
-                        .fill(.quaternary)
-                        .frame(width: cardWidth, height: cardHeight)
+                    photoArtwork
                 }
             }
             .frame(width: cardWidth, height: cardHeight)
@@ -690,7 +1208,6 @@ private struct TopPickCard: View {
         }
         .contentShape(.rect)
         .onHover { hovering = $0 }
-        .modifier(MacCardHoverLift())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(pick.eyebrow), \(displayTitle)")
         .accessibilityHint(pick.subtitle)
@@ -707,9 +1224,45 @@ private struct TopPickCard: View {
             return Color(red: 1.0, green: 0.82, blue: 0.85)
         case .discoveryStation:
             return Color(red: 0.80, green: 0.74, blue: 1.0)
+        case .artistAndSimilar:
+            return Color(red: 0.80, green: 0.74, blue: 1.0)
         default:
             return .white.opacity(0.62)
         }
+    }
+
+    /// A photo card fills the tall tile rather than preserving the
+    /// thumbnail's square aspect ratio inside it.
+    @ViewBuilder
+    private var photoArtwork: some View {
+        if let url = pick.imageUrl {
+            ArtworkView(url: url, data: nil, side: cardWidth, fill: true)
+                .frame(width: cardWidth, height: cardHeight)
+        } else {
+            Rectangle()
+                .fill(.quaternary)
+                .frame(width: cardWidth, height: cardHeight)
+        }
+    }
+
+    /// The primary artist photo stays full-bleed; related faces are real
+    /// thumbnails from the artist page's related-artist shelf.
+    private var artistCollage: some View {
+        ZStack(alignment: .topTrailing) {
+            photoArtwork
+            if let related = pick.relatedImageUrls, !related.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(Array(related.prefix(2).enumerated()), id: \.offset) { _, url in
+                        ArtworkView(url: url, data: nil, side: cardWidth * 0.28, fill: true)
+                            .frame(width: cardWidth * 0.28, height: cardWidth * 0.28)
+                            .clipShape(Circle())
+                    }
+                }
+                .padding(10)
+            }
+        }
+        .frame(width: cardWidth, height: cardHeight)
+        .clipped()
     }
 
     /// A mood card's artwork: a flat colour with a pale outline emblem,
@@ -726,7 +1279,9 @@ private struct TopPickCard: View {
             }
             .frame(width: cardWidth, height: cardHeight)
         } else {
-            Rectangle().fill(.quaternary)
+            Rectangle()
+                .fill(.quaternary)
+                .frame(width: cardWidth, height: cardHeight)
         }
     }
 
@@ -759,31 +1314,32 @@ struct TopPicksSkeleton: View {
     var inset: CGFloat = 24
     @State private var width: CGFloat = 0
 
-    private let cardRatio: CGFloat = 0.75
-    private let cardFraction: CGFloat = 0.60
-    private let cardMaxWidth: CGFloat = 280
-
     private var cardWidth: CGFloat {
-        guard width > 0 else { return 200 }
-        return min(width * cardFraction, cardMaxWidth)
+        TopPickMetrics.width(for: width)
+    }
+
+    private var cardHeight: CGFloat {
+        TopPickMetrics.height(for: cardWidth)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SkeletonBlock(height: 22, cornerRadius: 6)
                 .frame(width: 160)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+            // Use the same cross-platform scroller and metrics as the loaded
+            // row, so the placeholder occupies exactly the same geometry on
+            // iPhone, iPad, and Mac.
+            ShelfScroller(inset: inset) {
+                LazyHStack(alignment: .top, spacing: TopPickMetrics.spacing) {
                     ForEach(0..<2, id: \.self) { _ in
-                        SkeletonBlock(height: cardWidth / cardRatio, cornerRadius: 12)
-                            .frame(width: cardWidth, height: cardWidth / cardRatio)
+                        SkeletonBlock(height: cardHeight, cornerRadius: 12)
+                            .frame(width: cardWidth, height: cardHeight)
+                            .fixedSize(horizontal: true, vertical: true)
                     }
                 }
                 .padding(.vertical, 2)
             }
-            .scrollDisabled(true)
-            .contentMargins(.horizontal, inset, for: .scrollContent)
-            .padding(.horizontal, -inset)
+            .allowsHitTesting(false)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .accessibilityHidden(true)

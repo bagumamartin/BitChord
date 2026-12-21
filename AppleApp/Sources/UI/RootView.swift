@@ -8,8 +8,8 @@ import AppKit
 
 /// Root navigation shell — one `TabView` with `.sidebarAdaptable` (UI spec §2):
 /// bottom tab bar on iOS, Apple Music's leading sidebar on macOS, from a
-/// single declaration. Exactly four canonical tabs, upstream icons, search
-/// role pinned trailing. `@SceneStorage` keeps the last tab across launches.
+/// single declaration. Five canonical tabs, upstream icons, search role pinned
+/// trailing. `@SceneStorage` keeps the last tab across launches.
 struct RootView: View {
     @SceneStorage("bitchord.selectedTab") private var selection: Int = AppModel.Tab.home.rawValue
     @Environment(PlaybackController.self) private var controller
@@ -360,7 +360,7 @@ struct RootView: View {
 
     /// The tabs that are pages of the Library rather than tabs of their own.
     private static func isLibrarySection(_ tab: AppModel.Tab) -> Bool {
-        tab.rawValue >= AppModel.Tab.libraryYouTube.rawValue
+        tab != .radio && tab.rawValue >= AppModel.Tab.libraryYouTube.rawValue
     }
 
     private func librarySection(_ section: AppModel.Tab) -> some View {
@@ -516,6 +516,7 @@ struct RootView: View {
             LazyVStack(alignment: .leading, spacing: 2) {
                 macSideRow(.home, "Home", "house")
                 macSideRow(.explore, "Explore", "square.grid.2x2")
+                macSideRow(.radio, "Radio", "dot.radiowaves.left.and.right")
                 // Music keeps Search with the top-level destinations.
                 macSideRow(.search, "Search", "magnifyingglass")
 
@@ -604,6 +605,8 @@ struct RootView: View {
             HomeView(feed: homeFeed, scrollPosition: $homeScroll)
         case .explore:
             ExploreView()
+        case .radio:
+            RadioView()
         case .recent:
             LibraryView(lockedSection: .youtube)
         case .songs:
@@ -685,8 +688,8 @@ struct RootView: View {
             if sizeClass == .regular {
                 // The system's adaptable sidebar, as Music has it: the toggle at
                 // the head of the top tab bar opens it, and the one in it closes
-                // it. The bar shows Home, Explore, the Library section and Search;
-                // the playlists are the sidebar's alone.
+                // it. The bar shows Home, Explore, Radio, the Library section and
+                // Search; the playlists are the sidebar's alone.
                 Tab(value: RootPage.tab(.home)) {
                     HomeView(feed: homeFeed)
                         .historyStack(pageHistories.navigator(RootPage.tab(.home)))
@@ -700,6 +703,13 @@ struct RootView: View {
                         .modifier(iPadPlaybackChrome())
                 } label: {
                     sidebarLabel("Explore", symbol: "square.grid.2x2.fill", tab: .explore)
+                }
+                Tab(value: RootPage.tab(.radio)) {
+                    RadioView()
+                        .historyStack(pageHistories.navigator(RootPage.tab(.radio)))
+                        .modifier(iPadPlaybackChrome())
+                } label: {
+                    sidebarLabel("Radio", symbol: "dot.radiowaves.left.and.right", tab: .radio)
                 }
                 TabSection("Library") {
                     // Programmatic destination for the group button. No visible
@@ -773,10 +783,8 @@ struct RootView: View {
                 Tab("Explore", systemImage: "square.grid.2x2.fill", value: RootPage.tab(.explore)) {
                     ExploreView()
                 }
-                Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: RootPage.tab(.libraryMadeForYou)) {
-                    NavigationStack {
-                        MadeForYouView(navigationTitle: "Radio")
-                    }
+                Tab("Radio", systemImage: "dot.radiowaves.left.and.right", value: RootPage.tab(.radio)) {
+                    RadioView()
                 }
                 Tab("Library", systemImage: "square.stack.fill", value: RootPage.tab(.library)) {
                     LibraryView()
@@ -887,9 +895,10 @@ struct RootView: View {
             if tab == .sidebarPlaylist { return .libraryPlaylists }
             return tab
         }
-        // The phone has its own top-level Radio tab (.libraryMadeForYou);
+        // Radio has its own phone tab. The previous Radio tab borrowed the Made
+        // for You raw value, so that saved selection migrates to Radio as well;
         // other library sections chosen on iPad land on the unified Library tab.
-        if tab == .libraryMadeForYou { return .libraryMadeForYou }
+        if tab == .radio || tab == .libraryMadeForYou { return .radio }
         return Self.isLibrarySection(tab) ? .library : tab
         #endif
     }
@@ -899,7 +908,7 @@ struct RootView: View {
 /// What the Mac sidebar can select: a destination, or one of the listener's own
 /// playlists.
 enum MacSide: Hashable {
-    case home, explore, recent, songs, albums, artists, playlists
+    case home, explore, radio, recent, songs, albums, artists, playlists
     case subscriptions, madeForYou, downloads, onDevice, webdav, search
     case playlist(id: String, title: String)
 
@@ -909,6 +918,7 @@ enum MacSide: Hashable {
         switch tab {
         case .home: self = .home
         case .explore: self = .explore
+        case .radio: self = .radio
         case .library, .libraryYouTube: self = .recent
         case .librarySongs: self = .songs
         case .libraryAlbums: self = .albums
@@ -929,6 +939,7 @@ enum MacSide: Hashable {
         switch self {
         case .home: .home
         case .explore: .explore
+        case .radio: .radio
         case .recent: .libraryYouTube
         case .songs: .librarySongs
         case .albums: .libraryAlbums

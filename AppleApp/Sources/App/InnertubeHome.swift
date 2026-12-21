@@ -9,16 +9,19 @@ struct FeedShelf: Codable, Identifiable, Hashable {
     let items: [ShelfCard]
     let subtitle: String?
 
+    let layout: String?
     var id: String { title }
 
-    enum CodingKeys: String, CodingKey { case title, items, subtitle }
+    enum CodingKeys: String, CodingKey { case title, items, subtitle, layout }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         items = try c.decodeIfPresent([ShelfCard].self, forKey: .items) ?? []
         subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        layout = try c.decodeIfPresent(String.self, forKey: .layout)
     }
-    init(title: String, items: [ShelfCard], subtitle: String? = nil) {
+    init(title: String, items: [ShelfCard], subtitle: String? = nil, layout: String? = nil) {
+        self.layout = layout
         self.title = title; self.items = items; self.subtitle = subtitle
     }
 }
@@ -47,9 +50,10 @@ struct ShelfCard: Codable, Identifiable, Hashable {
     let browseId: String?
     let isExplicit: Bool?
 
+    let isVideo: Bool?
     var id: String { videoId ?? browseId ?? title }
 
-    enum CodingKeys: String, CodingKey { case title, subtitle, thumbnailUrl, videoId, browseId, isExplicit }
+    enum CodingKeys: String, CodingKey { case title, subtitle, thumbnailUrl, videoId, browseId, isExplicit, isVideo }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
@@ -58,8 +62,10 @@ struct ShelfCard: Codable, Identifiable, Hashable {
         videoId = try c.decodeIfPresent(String.self, forKey: .videoId)
         browseId = try c.decodeIfPresent(String.self, forKey: .browseId)
         isExplicit = try c.decodeIfPresent(Bool.self, forKey: .isExplicit)
+        isVideo = try c.decodeIfPresent(Bool.self, forKey: .isVideo)
     }
-    init(title: String, subtitle: String? = nil, thumbnailUrl: String? = nil, videoId: String? = nil, browseId: String? = nil, isExplicit: Bool? = nil) {
+    init(title: String, subtitle: String? = nil, thumbnailUrl: String? = nil, videoId: String? = nil, browseId: String? = nil, isExplicit: Bool? = nil, isVideo: Bool? = nil) {
+        self.isVideo = isVideo
         self.title = title; self.subtitle = subtitle; self.thumbnailUrl = thumbnailUrl; self.videoId = videoId; self.browseId = browseId; self.isExplicit = isExplicit
     }
 }
@@ -73,7 +79,14 @@ private struct FeedPage: Codable {
 
 /// Swift bridge over the shared module's Home/Explore/library feeds
 /// (upstream's `YtMusicRepository` browse pairing).
+struct HomeChip: Codable, Hashable, Identifiable, Sendable {
+    let title: String
+    let params: String
+    var id: String { params }
+}
+
 struct FeedResult: Codable, Sendable {
+    var chips: [HomeChip]? = nil
     let shelves: [FeedShelf]
     let continuation: String?
 }
@@ -130,6 +143,10 @@ final class InnertubeFeed: Sendable {
 
     func home() async throws -> FeedResult {
         try await fetch { HomeBridge.shared.home(callback: $0) }
+    }
+
+    func homeChip(params: String) async throws -> FeedResult {
+        try await fetch { HomeBridge.shared.homeChip(params: params, callback: $0) }
     }
 
     func moreHome(token: String) async throws -> FeedResult {

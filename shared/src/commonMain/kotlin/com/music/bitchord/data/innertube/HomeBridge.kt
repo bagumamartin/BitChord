@@ -6,6 +6,7 @@ import com.music.bitchord.data.model.HomeFeed
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.MoodGenreSection
 import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.ShelfLayout
 import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,9 +113,13 @@ object HomeBridge {
                     if (name == HISTORY) {
                         if (Innertube.cookie == null) emptyList() else {
                             val songs = InnertubeParser.collectSongsDeep(browse(name)).distinctBy { it.videoId }.take(RECENT_LIMIT)
-                            if (songs.isEmpty()) emptyList() else listOf(HomeShelf(RECENT_TITLE, songs.map {
-                                ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit)
-                            }))
+                            if (songs.isEmpty()) emptyList() else listOf(HomeShelf(
+                                title = RECENT_TITLE,
+                                items = songs.map {
+                                    ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit, it.isVideo)
+                                },
+                                layout = ShelfLayout.LIST,
+                            ))
                         }
                     } else InnertubeParser.parseHome(browse(name))
                 } catch (e: CancellationException) { throw e }
@@ -125,12 +130,13 @@ object HomeBridge {
         try {
             val primary = browse(if (home) "FEmusic_home" else "FEmusic_explore")
             parts[if (home) 1 else 0] = InnertubeParser.parseHome(primary)
+            val chips = if (home) InnertubeParser.parseHomeChips(primary) else emptyList()
             val token = InnertubeParser.continuationToken(primary)
             fun emit(complete: Boolean) {
                 Innertube.checkSession(generation)
                 val shelves = parts.flatten().distinctBy { it.title.lowercase() }
                 if (complete) check(shelves.isNotEmpty()) { "No results from YouTube Music" }
-                publish(HomeFeed(shelves, token), complete)
+                publish(HomeFeed(shelves, token, chips), complete)
             }
             emit(false)
             repeat(extras.size) { count ->
@@ -236,6 +242,22 @@ object HomeBridge {
         }
     }
 
+    fun homeChip(params: String, callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.ensureSessionScope()
+                Innertube.checkSession(generation)
+                val page = Innertube.browse("FEmusic_home", params)
+                Innertube.checkSession(generation)
+                val feed = HomeFeed(InnertubeParser.parseHome(page), InnertubeParser.continuationToken(page))
+                callback.onResult(json.encodeToString(HomeFeed.serializer(), feed), null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: "Home filter unavailable")
+            }
+        }
+    }
+
     fun moreHome(token: String, callback: FeedCallback) {
         val generation = Innertube.sessionGeneration
         bridgeScope.launch {
@@ -327,8 +349,10 @@ object HomeBridge {
                     videoId = it.videoId,
                     browseId = null,
                     isExplicit = it.isExplicit,
+                    isVideo = it.isVideo,
                 )
             },
+            layout = ShelfLayout.LIST,
         )
     }
 

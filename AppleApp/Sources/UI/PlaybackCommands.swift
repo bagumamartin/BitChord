@@ -188,6 +188,7 @@ struct PlaybackCommands: Commands {
                 .keyboardShortcut("1", modifiers: .command)
             Button("Explore") { appModel.requestedTab = .explore }
                 .keyboardShortcut("2", modifiers: .command)
+            Button("Radio") { appModel.requestedTab = .radio }
             Button("Library") { appModel.requestedTab = .library }
                 .keyboardShortcut("3", modifiers: .command)
             Button("Playlists") { appModel.requestedTab = .libraryPlaylists }

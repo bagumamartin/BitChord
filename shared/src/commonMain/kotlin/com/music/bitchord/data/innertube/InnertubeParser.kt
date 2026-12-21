@@ -6,6 +6,7 @@ import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.model.ArtistSubscriptionState
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
+import com.music.bitchord.data.model.HomeChip
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
@@ -17,6 +18,7 @@ import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongMenu
 import com.music.bitchord.data.model.UserPlaylist
+import com.music.bitchord.data.model.shelfLayoutFor
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -202,6 +204,12 @@ object InnertubeParser {
 
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
+        // The row type word is the clean signal when present ("All" tab).
+        // YouTube also states the kind on the play endpoint, and that is
+        // the one to trust over art: a music video can carry a square
+        // thumbnail, while a catalogue track can carry a widescreen one.
+        // Art is only the fallback for a row that says neither.
+        val videoType = renderer.musicVideoType().asVideoOrNull()
 
         return Song(
             videoId = videoId,
@@ -222,9 +230,7 @@ object InnertubeParser {
             albumName = credits.albumName ?: fallback.albumName,
             // Only playlist rows carry one — absent on an album or search hit.
             setVideoId = renderer.o("playlistItemData").s("playlistSetVideoId"),
-            // A music-video upload gives itself away with widescreen art
-            // where a catalogue track has square cover art.
-            isVideo = rowType == "video" || thumbnails.isNotSquare(),
+            isVideo = rowType == "video" || (videoType ?: thumbnails.isNotSquare()),
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
@@ -293,6 +299,30 @@ object InnertubeParser {
      * Shelves off a browse page (Home, Explore, charts, new releases all
      * arrive through `browse`). Upstream's `parseHome` verbatim.
      */
+    fun parseHomeChips(response: JsonObject): List<HomeChip> {
+        val contents = response.o("contents")
+        val two = contents.o("twoColumnBrowseResultsRenderer")
+        val sections = sequenceOf(
+            contents.o("singleColumnBrowseResultsRenderer").a("tabs")?.firstOrNull()
+                .o("tabRenderer").o("content").o("sectionListRenderer"),
+            two.o("primaryContents").o("sectionListRenderer"),
+            two.a("tabs")?.firstOrNull().o("tabRenderer").o("content").o("sectionListRenderer"),
+            two.o("secondaryContents").o("sectionListRenderer"),
+        )
+        return sections.flatMap { it.o("header").o("chipCloudRenderer").a("chips").orEmpty() }
+            .mapNotNull { chip ->
+                val renderer = chip.o("chipCloudChipRenderer") ?: return@mapNotNull null
+                val endpoint = renderer.o("navigationEndpoint").o("browseEndpoint") ?: return@mapNotNull null
+                if (endpoint.s("browseId") != "FEmusic_home") return@mapNotNull null
+                val params = endpoint.s("params")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = renderer.o("text").runs().trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                HomeChip(title, params)
+            }
+            .distinctBy { it.title }
+            .distinctBy { it.params }
+            .toList()
+    }
+
     fun parseHome(response: JsonObject): List<HomeShelf> {
         val sections = homeSectionContents(response)
         val fromColumn = sections.mapNotNull { section ->
@@ -423,33 +453,62 @@ object InnertubeParser {
         val header = carousel.o("header").o("musicCarouselShelfBasicHeaderRenderer")
         val title = header.o("title").runs()
         val strapline = header.o("strapline").runs()
-        // Whole shelves like "Video charts" carry nothing but video
-        // compilations — each card would fail its own video check on the
-        // way to a dead-end page, so the shelf is dropped outright.
-        if (VIDEO_WORD.containsMatchIn(title)) return null
-        val items = carousel.a("contents").orEmpty().mapNotNull { item ->
+        val contents = carousel.a("contents").orEmpty()
+        val parsed = contents.mapNotNull { item ->
             parseTwoRowItem(item.o("musicTwoRowItemRenderer"))
                 ?: parseResponsiveListItem(item.o("musicResponsiveListItemRenderer"))
-                    ?.takeUnless { it.isVideo }
                     ?.let { song ->
-                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null, song.isExplicit)
+                        ShelfItem(song.title, song.artist, song.thumbnailUrl, song.videoId, null, song.isExplicit, song.isVideo)
                     }
                 // A chart row with nothing to play — "Top artists" lists the
                 // artist alone, no track — falls through parseResponsiveListItem
                 // (it demands a videoId) and would drop the whole shelf.
                 ?: parseArtistRow(item.o("musicResponsiveListItemRenderer"))
         }
-        return if (items.isEmpty()) null else HomeShelf(title.ifBlank { "For you" }, items, strapline)
+        // A shelf billed as videos ("Video charts", "Recommended music videos")
+        // keeps the videos it can play and loses the video compilations, which
+        // open onto pages with nothing on them.
+        val items = if (VIDEO_WORD.containsMatchIn(title)) parsed.filter { it.videoId != null } else parsed
+        if (items.isEmpty()) return null
+        val shelfTitle = title.ifBlank { "For you" }
+        val fromList = contents.firstOrNull().o("musicResponsiveListItemRenderer") != null
+        // The "More" button's browse target, when the header carries one.
+        val moreEndpoint = header.o("title").a("runs")?.firstNotNullOfOrNull {
+            it.o("navigationEndpoint").o("browseEndpoint")
+        }
+            ?: header.o("moreContentButton").o("buttonRenderer")
+                .o("navigationEndpoint").o("browseEndpoint")
+            ?: header.o("moreContentButton").o("musicMoreContentButtonRenderer")
+                .o("navigationEndpoint").o("browseEndpoint")
+            ?: header.a("endIcons")?.firstNotNullOfOrNull {
+                it.o("musicNavigationButtonRenderer").o("clickCommand").o("browseEndpoint")
+                    ?: it.o("musicNavigationButtonRenderer").o("navigationEndpoint").o("browseEndpoint")
+            }
+            ?: header.o("navigationEndpoint").o("browseEndpoint")
+        val moreBrowseId = moreEndpoint?.s("browseId")
+        val moreParams = moreEndpoint?.s("params")
+        return HomeShelf(
+            title = shelfTitle,
+            items = items,
+            subtitle = strapline,
+            layout = shelfLayoutFor(shelfTitle, items, fromList),
+            moreBrowseId = moreBrowseId,
+            moreParams = moreParams,
+        )
     }
 
     private fun plainShelf(shelf: JsonObject): HomeShelf? {
         val title = shelf.o("title").runs()
-        if (VIDEO_WORD.containsMatchIn(title)) return null
         val items = shelf.a("contents").orEmpty().mapNotNull {
             parseResponsiveListItem(it.o("musicResponsiveListItemRenderer"))
-        }.filterNot { it.isVideo }
-            .map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit) }
-        return if (items.isEmpty()) null else HomeShelf(title.ifBlank { "For you" }, items)
+        }.map { ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit, it.isVideo) }
+        if (items.isEmpty()) return null
+        val shelfTitle = title.ifBlank { "For you" }
+        return HomeShelf(
+            title = shelfTitle,
+            items = items,
+            layout = shelfLayoutFor(shelfTitle, items, fromList = true),
+        )
     }
 
     /**
@@ -523,13 +582,27 @@ object InnertubeParser {
         val thumbnails = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
         val subtitle = renderer.o("subtitle").runs()
-        // A card with no browse target is a playable track; widescreen art
-        // on one means a music-video upload rather than the catalogue track.
-        if (resolvedBrowseId == null && videoId != null && thumbnails.isNotSquare()) return null
-        // An album/playlist billed as a video chart/compilation is a
-        // dead-end. A plain track card is exempt: a song can legitimately
-        // be titled "Video Games" without being a music-video upload.
+        // A card with no browse target is a playable track, not an album,
+        // playlist or artist. YouTube's own video type wins over art here,
+        // because a music video's thumbnail is not always widescreen; the
+        // card's aspect ratio and the art are fallbacks for older responses
+        // that do not state a type.
+        val videoType = renderer.musicVideoType().asVideoOrNull()
+        val widescreen = thumbnails.isNotSquare() ||
+            renderer.s("aspectRatio")?.contains("16_9") == true
+        val isVideo = resolvedBrowseId == null && videoId != null && (videoType ?: widescreen)
+        // An album/playlist billed as a video chart/compilation — "N videos"
+        // in the subtitle, or "video" in the card's own title (e.g. "Daily
+        // Top Music Videos") — is the same dead-end as in parseBrowseItem.
+        // A plain track card is exempt: a song can legitimately be titled
+        // "Video Games" without being a music-video upload. Browsable pages
+        // (playlists, albums, artists) are exempt too: their rows are read
+        // when the page opens, not from this card.
         if (resolvedBrowseId != null &&
+            !resolvedBrowseId.startsWith("VL") &&
+            !resolvedBrowseId.startsWith("PL") &&
+            !resolvedBrowseId.startsWith("MPRE") &&
+            !resolvedBrowseId.startsWith("UC") &&
             (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle))
         ) {
             return null
@@ -541,6 +614,7 @@ object InnertubeParser {
             videoId = videoId,
             browseId = resolvedBrowseId,
             isExplicit = renderer.hasExplicitBadge(),
+            isVideo = isVideo,
         )
     }
 
@@ -587,12 +661,33 @@ object InnertubeParser {
             section.o("musicCarouselShelfRenderer")?.let { carousel ->
                 val carouselHeader = carousel.o("header").o("musicCarouselShelfBasicHeaderRenderer")
                 val title = carouselHeader.o("title").runs()
-                if (VIDEO_WORD.containsMatchIn(title)) return@let
+                // Releases and playlists open their pages; the Videos shelf's
+                // cards play, now that the player can show them.
                 val items = carousel.a("contents").orEmpty().mapNotNull {
                     parseTwoRowItem(it.o("musicTwoRowItemRenderer"))
-                }.filter { it.browseId != null }
+                }.filter { it.browseId != null || it.isVideo }
+                val moreEndpoint = carouselHeader.o("title").a("runs")?.firstNotNullOfOrNull {
+                    it.o("navigationEndpoint").o("browseEndpoint")
+                }
+                    ?: carouselHeader.o("moreContentButton").o("buttonRenderer")
+                        .o("navigationEndpoint").o("browseEndpoint")
+                    ?: carouselHeader.o("moreContentButton").o("musicMoreContentButtonRenderer")
+                        .o("navigationEndpoint").o("browseEndpoint")
+                    ?: carouselHeader.a("endIcons")?.firstNotNullOfOrNull {
+                        it.o("musicNavigationButtonRenderer").o("clickCommand").o("browseEndpoint")
+                            ?: it.o("musicNavigationButtonRenderer").o("navigationEndpoint").o("browseEndpoint")
+                    }
+                    ?: carouselHeader.o("navigationEndpoint").o("browseEndpoint")
+                val moreBrowseId = moreEndpoint?.s("browseId")
+                val moreParams = moreEndpoint?.s("params")
                 if (title.isNotBlank() && items.isNotEmpty()) {
-                    shelves += HomeShelf(title, items)
+                    shelves += HomeShelf(
+                        title = title,
+                        items = items,
+                        moreBrowseId = moreBrowseId,
+                        moreParams = moreParams,
+                        layout = shelfLayoutFor(title, items, fromList = false),
+                    )
                 }
             }
         }
@@ -1201,6 +1296,33 @@ object InnertubeParser {
 
     /** Header lines that name the artist, in either header shape. */
     private val HEADER_CREDIT_LINES = listOf("straplineTextOne", "subtitle")
+
+    /**
+     * The kind YouTube says this row is, where it says so.
+     *
+     * A track row states it on the play button's watch endpoint rather than on
+     * a top-level `navigationEndpoint`, so both placements are read. Null means
+     * the response did not say, and callers fall back to the art's shape.
+     */
+    private fun JsonObject.musicVideoType(): String? =
+        o("navigationEndpoint").o("watchEndpoint").watchMusicVideoType()
+            ?: o("overlay").o("musicItemThumbnailOverlayRenderer").o("content")
+                .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
+                .o("watchEndpoint").watchMusicVideoType()
+
+    private fun JsonElement?.watchMusicVideoType(): String? =
+        o("watchEndpointMusicSupportedConfigs").o("watchEndpointMusicConfig").s("musicVideoType")
+
+    /** True for a video upload, false for a catalogue track, null when unstated. */
+    private fun String?.asVideoOrNull(): Boolean? = when (this) {
+        MUSIC_VIDEO_TYPE_ATV -> false
+        MUSIC_VIDEO_TYPE_OMV, MUSIC_VIDEO_TYPE_UGC -> true
+        else -> null
+    }
+
+    private const val MUSIC_VIDEO_TYPE_ATV = "MUSIC_VIDEO_TYPE_ATV"
+    private const val MUSIC_VIDEO_TYPE_OMV = "MUSIC_VIDEO_TYPE_OMV"
+    private const val MUSIC_VIDEO_TYPE_UGC = "MUSIC_VIDEO_TYPE_UGC"
 }
 
 // ---- Tiny JSON navigation helpers (null-safe, never throw) ------------------

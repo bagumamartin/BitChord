@@ -605,6 +605,7 @@ final class AppModel {
     /// extra cases so they can group under a `TabSection` in the sidebar.
     enum Tab: Int, Hashable {
         case home = 0, explore = 1, library = 2, search = 3
+        case radio = 17
         case libraryYouTube = 4, librarySongs = 5, libraryAlbums = 6
         case libraryArtists = 7, libraryDownloads = 8, libraryWebDav = 10
         case libraryPlaylists = 11, librarySubscriptions = 12, libraryMadeForYou = 15

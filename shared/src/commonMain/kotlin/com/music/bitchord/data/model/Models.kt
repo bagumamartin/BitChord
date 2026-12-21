@@ -146,20 +146,61 @@ data class ShelfItem(
     val videoId: String? = null,
     val browseId: String? = null,
     val isExplicit: Boolean? = null,
+    /**
+     * A music-video upload rather than a catalogue track: widescreen art, and a
+     * picture the player can show. Drawn as a 16:9 card, as the web player does.
+     */
+    val isVideo: Boolean = false,
 )
+
+/** How a shelf's items are laid out — the web player's `ShelfLayout`, by the same rules. */
+object ShelfLayout {
+    /** Square cards in one scrolling row. */
+    const val CARDS = "CARDS"
+
+    /** Track rows, four to a column — Quick picks, Listen again, Recents. */
+    const val LIST = "LIST"
+
+    /** Widescreen cards for music videos. */
+    const val VIDEO = "VIDEO"
+}
 
 @Serializable
 data class HomeShelf(
     val title: String,
     val items: List<ShelfItem>,
     val subtitle: String = "",
+    /** One of [ShelfLayout.CARDS], [ShelfLayout.LIST] or [ShelfLayout.VIDEO]; null when unknown. */
+    val layout: String? = null,
+    /** The browse id behind the shelf's "More" button, when it has one. */
+    val moreBrowseId: String? = null,
+    /** The params behind the shelf's "More" button, when it has one. */
+    val moreParams: String? = null,
 )
+
+/**
+ * The layout a shelf of [items] gets, as the web player decides it: rows when
+ * YouTube itself listed tracks as rows (or the shelf is Listen again, which the
+ * web player shows that way), widescreen cards when most of it is videos.
+ */
+fun shelfLayoutFor(title: String, items: List<ShelfItem>, fromList: Boolean): String {
+    if (items.isEmpty()) return ShelfLayout.CARDS
+    val first = items.first()
+    if (fromList && first.videoId != null) return ShelfLayout.LIST
+    if (title.trim().equals("Listen again", ignoreCase = true)) return ShelfLayout.LIST
+    if (items.count { it.isVideo } * 2 > items.size) return ShelfLayout.VIDEO
+    return ShelfLayout.CARDS
+}
+
+@Serializable
+data class HomeChip(val title: String, val params: String)
 
 /** A page of the Home feed, plus the token for the next one — null once exhausted. */
 @Serializable
 data class HomeFeed(
     val shelves: List<HomeShelf>,
     val continuation: String? = null,
+    val chips: List<HomeChip> = emptyList(),
 )
 
 /** A grid of mood/genre buttons on the Explore page, as YouTube Music groups them. */
