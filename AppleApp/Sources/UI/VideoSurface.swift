@@ -851,6 +851,10 @@ extension PlaybackController {
     /// track change or when the switch is turned off.
     ///
     func playVideoShelfEntry(_ entry: QueueEntry, context: String? = nil, appModel: AppModel) {
+        if let id = entry.videoId, context?.localizedCaseInsensitiveCompare("Listen together") == .orderedSame
+            || entry.artist.localizedCaseInsensitiveContains(" watching") {
+            PlayerBridge.shared.hintLiveStation(videoId: id)
+        }
         // Establish the loading gate before a repeated tap can mount a
         // prepared video for the previously selected station.
         playRadio(entry, context: context)

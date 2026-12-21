@@ -35,6 +35,8 @@ import kotlin.time.Duration.Companion.minutes
  */
 @OptIn(ExperimentalAtomicApi::class)
 object PlayerBridge {
+    fun hintLiveStation(videoId: String) = UpstreamPlaybackExtractor.hintLiveStation(videoId)
+
     private val ids = AtomicLong(0)
     private val jobs = AtomicReference<Map<Long, Job>>(emptyMap())
     private fun updateJobs(change: (Map<Long, Job>) -> Map<Long, Job>) {

@@ -15,6 +15,21 @@ class UpstreamPlaybackExtractorTest {
         "https://media.invalid/$name", 128, "audio/mp4", emptyMap(),
     )
 
+    @Test fun signedInStationBypassesVendorOnlyForLiveManifest() = runTest {
+        val live = stream("live").copy(mimeType = "application/vnd.apple.mpegurl")
+        val account = stream("account")
+        for (candidate in listOf(live, stream("replay"), null)) {
+            var vendorCalls = 0
+            val result = UpstreamPlaybackExtractor.extractWithPaths(
+                "station", 128, YtmCodecPreference.AUTO, authenticated = true, liveStation = true,
+                cleanVision = { _, _, _ -> candidate },
+                vendor = { _, _, _ -> vendorCalls++; account },
+            )
+            assertSame(if (candidate == live) live else account, result)
+            assertEquals(if (candidate == live) 0 else 1, vendorCalls)
+        }
+    }
+
     @Test fun signedOutPlaybackKeepsCleanVisionFirst() = runTest {
         val calls = mutableListOf<String>()
         val result = UpstreamPlaybackExtractor.extractWithPaths(

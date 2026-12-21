@@ -22,6 +22,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 import kotlin.time.TimeMark
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -179,6 +180,18 @@ internal object UpstreamPlaybackExtractor {
             Session(generation, proxyGeneration, tube, extractor, cipher).also { session = it }
         }
     }
+    // A cached result may bypass extraction. Expire the tap hint in that case.
+    private val liveTap = AtomicReference<Pair<String, TimeMark>?>(null)
+
+    fun hintLiveStation(videoId: String) {
+        liveTap.store(videoId to TimeSource.Monotonic.markNow())
+    }
+
+    private fun consumeLiveTap(videoId: String): Boolean {
+        val tap = liveTap.load() ?: return false
+        return tap.first == videoId && liveTap.compareAndSet(tap, null) && tap.second.elapsedNow() < 15.seconds
+    }
+
     suspend fun extract(
         videoId: String,
         maxKbps: Int,
@@ -187,6 +200,7 @@ internal object UpstreamPlaybackExtractor {
         extractWithPaths(
             videoId, maxKbps, codecPreference,
             authenticated = Innertube.cookie != null,
+            liveStation = consumeLiveTap(videoId),
             cleanVision = ::cleanFirst,
             vendor = ::extractVendorStream,
         )
@@ -197,10 +211,16 @@ internal object UpstreamPlaybackExtractor {
         maxKbps: Int,
         codecPreference: YtmCodecPreference,
         authenticated: Boolean,
+        liveStation: Boolean = false,
         cleanVision: suspend (String, Int, YtmCodecPreference) -> StreamResolver.ResolvedStream?,
         vendor: suspend (String, Int, YtmCodecPreference) -> StreamResolver.ResolvedStream?,
     ): StreamResolver.ResolvedStream? {
-        if (!authenticated) cleanVision(videoId, maxKbps, codecPreference)?.let { return it }
+        if (!authenticated || liveStation) {
+            cleanVision(videoId, maxKbps, codecPreference)?.let {
+                // A station can turn into a replay. Preserve account quality for files.
+                if (!authenticated || it.mimeType == "application/vnd.apple.mpegurl") return it
+            }
+        }
         var failure: Throwable? = null
         val stream = try {
             vendor(videoId, maxKbps, codecPreference)
@@ -225,7 +245,12 @@ internal object UpstreamPlaybackExtractor {
         // A signed-in client may only return a rolling fragment. Ask the
         // visionOS client for the live playlist before issuing a file URL.
         val metadata = stream.mediaMetadata
-        if (metadata?.isLive == true && (metadata.durationSeconds ?: 0) <= 0) return null
+        if (metadata?.isLive == true && (metadata.durationSeconds ?: 0) <= 0) {
+            // The account client can identify the broadcast but its fragment
+            // cannot be played as a file. A declined clean request invalidates
+            // its visitor, so the signed-in fallback can retry once with a fresh one.
+            return cleanFirst(videoId, maxKbps, codecPreference)
+        }
         check(stream.sabrBootstrap == null) { "This audio engine requires a progressive stream" }
         if (!withinBudget(stream.bitrate, maxKbps)) {
             DebugLog.d("$videoId: upstream ${stream.profileId} exceeded the ${maxKbps}kbps budget")
