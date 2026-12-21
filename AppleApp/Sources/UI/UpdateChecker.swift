@@ -202,10 +202,8 @@ struct ReleaseInstallationView: View {
 }
 
 #if os(iOS)
-private struct IOSSourceInstaller: View {
-    let ipa: URL?
-
-    private var installURL: URL? {
+enum IOSUpdateLink {
+    static func url(ipa: URL?, signer: String) -> URL? {
         guard signer == "ESign Reborn" || signer == "ESign",
               let ipa, ipa.scheme == "https", ipa.host == "github.com",
               ipa.path.hasPrefix("/bagumamartin/BitChord/releases/download/"),
@@ -217,6 +215,10 @@ private struct IOSSourceInstaller: View {
         return URL(string: scheme + "://install?url=" + encoded)
     }
 
+}
+
+private struct IOSSourceInstaller: View {
+    let ipa: URL?
     private static let source = "https://bagumamartin.github.io/BitChord/source.json"
     @AppStorage("bitchord.signer") private var signer = "ESign Reborn"
     @State private var copied = false
@@ -240,7 +242,7 @@ private struct IOSSourceInstaller: View {
             }
         }
         .onChange(of: signer) { failed = false }
-        if let installURL {
+        if let installURL = IOSUpdateLink.url(ipa: ipa, signer: signer) {
             Button("Open IPA in " + signer) {
                 openURL(installURL) { accepted in failed = !accepted }
             }

@@ -72,6 +72,8 @@ struct RootView: View {
     /// The one selected row in the window, shared by every list.
     @State private var rowSelection = RowSelection()
 
+    @AppStorage("bitchord.signer") private var updateSigner = "ESign Reborn"
+    @Environment(\.openURL) private var openUpdateURL
     @State private var updateDetails: AppReleaseUpdate?
 
     var body: some View {
@@ -208,14 +210,18 @@ struct RootView: View {
         .alert("A BitChord update is available", isPresented: Binding(
             get: { updateChecker.available != nil },
             set: { if !$0 { updateChecker.dismiss() } }
-        )) {
-            Button("View Update") {
-                updateDetails = updateChecker.available
-                updateChecker.dismiss()
+        ), presenting: updateChecker.available) { release in
+            if let url = IOSUpdateLink.url(ipa: release.download?.url, signer: updateSigner) {
+                Button("Update with " + updateSigner) {
+                    openUpdateURL(url) { accepted in
+                        if !accepted { updateDetails = release }
+                    }
+                }
             }
-            Button("Later", role: .cancel) { updateChecker.dismiss() }
-        } message: {
-            Text("BitChord \(updateChecker.available?.identity.label ?? "") is available. Update using the same method you used to install BitChord. View Update shows what changed since your version.")
+            Button("View Update") { updateDetails = release }
+            Button("Later", role: .cancel) {}
+        } message: { release in
+            Text("BitChord \(release.identity.label) is available. Use the same signing team and bundle ID to keep your data.")
         }
         .sheet(item: $updateDetails) { release in UpdateSheet(release: release) }
         #endif
