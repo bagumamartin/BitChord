@@ -1,5 +1,8 @@
 import SwiftUI
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 /// One latest-release record supplies version, notes and the platform download.
 @MainActor @Observable final class UpdateChecker {
@@ -180,7 +183,7 @@ struct ReleaseInstallationView: View {
                 Button("Open Mac Updater") { MacUpdateManager.shared.checkNow() }.buttonStyle(.borderedProminent)
                 Text("For a first installation or manual recovery, download the DMG, open it and move BitChord into Applications, replacing the existing app.").font(.footnote).foregroundStyle(.secondary)
                 #else
-                Text("Download the IPA, then sign and install it with the same signing app and identity used for your current BitChord. Keeping the same app identity preserves its local data.")
+                IOSSourceInstaller()
                 #endif
                 if let download = release.download, let url = download.url {
                     Link(destination: url) { Text(download.name.lowercased().hasSuffix(".ipa") ? "Download iOS IPA" : "Download Mac DMG") }
@@ -197,3 +200,53 @@ struct ReleaseInstallationView: View {
         }
     }
 }
+
+#if os(iOS)
+private struct IOSSourceInstaller: View {
+    private static let source = "https://bagumamartin.github.io/BitChord/source.json"
+    @AppStorage("bitchord.signer") private var signer = "ESign Reborn"
+    @State private var copied = false
+    @Environment(\.openURL) private var openURL
+    @State private var failed = false
+
+    private var prefix: String? {
+        switch signer {
+        case "ESign": "esign://addsource?url="
+        case "AltStore Classic": "altstore://source?url="
+        case "SideStore": "sidestore://source?url="
+        case "Feather": "feather://source/"
+        default: nil
+        }
+    }
+
+    var body: some View {
+        Picker("Signing app", selection: $signer) {
+            ForEach(["ESign Reborn", "ESign", "AltStore Classic", "SideStore", "Feather", "Other"], id: \.self) {
+                Text($0)
+            }
+        }
+        .onChange(of: signer) { failed = false }
+        Text("Already subscribed? Refresh your sources and install BitChord over this copy with the same signing team and bundle ID. Deleting the app removes local data.")
+            .font(.footnote)
+        if let prefix, let url = URL(string: prefix + Self.source) {
+            Button("Add source to " + signer) {
+                openURL(url) { accepted in failed = !accepted }
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        if failed {
+            Text("Couldn’t open the signer. Copy the source URL and add it manually.").font(.footnote)
+        }
+        Button(copied ? "Source URL copied" : "Copy source URL") {
+            UIPasteboard.general.string = Self.source
+            copied = true
+        }
+        .buttonStyle(.bordered)
+        if signer == "ESign Reborn" {
+            Text("In Reborn, open AppStore and paste the URL when adding a source. You only need to add it once.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Link("Installation guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)
+    }
+}
+#endif
