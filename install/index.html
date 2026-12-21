@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install BitChord for iPhone and iPad</title>
+<link rel="icon" href="icon.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#302450,transparent 65%),#0e0d14;color:#faf9ff;font:17px/1.5 system-ui;min-height:100vh}
+main{width:min(100% - 36px,490px);margin:auto;padding:7vh 0;text-align:center}
+img{border-radius:23%;box-shadow:0 12px 40px #0005}h1{font-size:44px;letter-spacing:-2px;margin:6px 0 0}
+p,footer{color:#c6c1d5;margin:6px 0 22px}a{color:#cebcff;text-underline-offset:4px}
+section{text-align:left;padding:22px;border-radius:24px;background:#ffffff09;border:1px solid #ffffff20;margin:24px 0}
+h2{font-size:20px;margin:0 0 8px}button,.action,select{display:block;width:100%;padding:14px;border:0;border-radius:14px;font:inherit;font-weight:600;cursor:pointer;background:#363147;color:white;text-align:center;text-decoration:none;margin:10px 0}
+.action{background:#d4c2ff;color:#201536}select{color-scheme:dark}input{width:100%;background:none;color:#cdc6e0;border:none;font:14px monospace;padding:8px 0}
+details{margin-top:20px}summary{cursor:pointer;font-weight:600}footer,details p,section p{font-size:15px}details p{margin:10px 0}footer a{display:inline-block;padding:8px}
+</style>
+<main>
+<img src="icon.png" width="92" height="92" alt="">
+<h1>BitChord</h1>
+<p>For iPhone and iPad · iOS @os@+<br><a href="@release@">Version @version@ · Build @build@</a></p>
+<section>
+<h2>Add the official source</h2>
+<p>Choose your signing app. Add the source once, then find BitChord in the app to sign, install and check for updates.</p>
+<select aria-label="Signing app" id="signer"><option value="">ESign Reborn</option><option value="esign://addsource?url=">ESign</option><option value="altstore://source?url=">AltStore Classic</option><option value="sidestore://source?url=">SideStore</option><option value="feather://source/">Feather</option></select>
+<a class="action" id="openApp" hidden style="display:none">Add source</a>
+<button id="copy" class="action" aria-live="polite">Copy source URL</button>
+<input readonly aria-label="Source URL" value="@source@" onclick="this.select()">
+<p id="hint">In Reborn, open AppStore, add a source and paste the URL.</p>
+<details><summary>First time signing an app?</summary><p>You need a signing app and a valid signing identity. If you have a certificate and profile, import them locally in your signer. For Apple account setup, see <a href="https://sidestore.io/">SideStore</a>. BitChord never asks for credentials.</p></details>
+<details><summary>Updating an existing installation?</summary><p>Refresh your sources and install over BitChord with the same signing team and bundle ID. Keep the existing app installed to avoid losing local data. If signing has expired, renew it in your signer.</p></details>
+</section>
+<footer><a href="@ipa@">Download unsigned IPA · @size@ MB</a><br><a href="source.json">Source JSON</a> · <a href="https://github.com/bagumamartin/BitChord/releases">All releases</a></footer>
+</main>
+<script>
+const picker=document.querySelector('select'), link=document.querySelector('#openApp'), field=document.querySelector('input'), copy=document.querySelector('#copy'), hint=document.querySelector('#hint'), initial=hint.textContent;
+picker.onchange=()=>{
+ link.hidden=!picker.value;
+ link.style.display=picker.value?'block':'none';
+ link.href=picker.value+field.value;
+ link.textContent='Add to '+picker.selectedOptions[0].text;
+ copy.className=picker.value?'':'action';
+ hint.textContent=picker.value?'If the app doesn’t open, copy the URL and paste it into its sources list.':initial;
+};
+picker.onchange();
+copy.onclick=async()=>{
+ try{await navigator.clipboard.writeText(field.value);copy.textContent='Source URL copied'}
+ catch{field.focus();field.select();copy.textContent='Select Copy in the text menu'}
+};
+</script>
+</html>

@@ -90,6 +90,10 @@ Later versions arrive through **Settings → Version & Updates**, with no need t
 
 ### iPhone and iPad
 
+[Install with ESign Reborn or another signer](https://bagumamartin.github.io/BitChord/) · [Official source](https://bagumamartin.github.io/BitChord/source.json)
+
+For manual installation,
+
 1. Download the IPA from the [latest release](https://github.com/bagumamartin/BitChord/releases/latest).
 2. Sign and install it with [AltStore](https://altstore.io), [SideStore](https://sidestore.io) or [Sideloadly](https://sideloadly.io), using your Apple account or developer team.
 3. Trust the developer profile if iOS asks.
