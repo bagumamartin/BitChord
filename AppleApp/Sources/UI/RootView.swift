@@ -1495,30 +1495,14 @@ struct iPadPlaybackChrome: ViewModifier {
 #endif
 
 #if os(iOS)
-/// iPhone: a large swipe-to-dismiss sheet that zooms out of the mini player
-/// (WWDC 323 `MusicPlaybackView` pattern). iPad: a page-sized sheet.
 struct NowPlayingTakeover: ViewModifier {
     @Binding var isPresented: Bool
     var zoomNamespace: Namespace.ID
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     func body(content: Content) -> some View {
-        Group {
-            if sizeClass == .regular {
-                // Full screen, unconditionally: `.page` sheet sizing renders
-                // as a floating card on iPadOS 27, and only a cover is
-                // guaranteed edge to edge.
-                content.fullScreenCover(isPresented: $isPresented) {
-                    PlayerNavigationStack()
-                        .navigationTransition(.zoom(sourceID: NowPlayingZoom.sourceID, in: zoomNamespace))
-                }
-            } else {
-                content.sheet(isPresented: $isPresented) {
-                    PlayerNavigationStack()
-                        .modifier(NowPlayingSheetSizing())
-                        .navigationTransition(.zoom(sourceID: NowPlayingZoom.sourceID, in: zoomNamespace))
-                }
-            }
+        content.fullScreenCover(isPresented: $isPresented) {
+            PlayerNavigationStack()
+                .navigationTransition(.zoom(sourceID: NowPlayingZoom.sourceID, in: zoomNamespace))
         }
     }
 }
@@ -1540,25 +1524,6 @@ private struct PlayerNavigationStack: View {
                         DetailView(browseId: browseId, initialTitle: title)
                     }
                 }
-        }
-    }
-}
-
-private struct NowPlayingSheetSizing: ViewModifier {
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if sizeClass == .regular {
-            content
-                .presentationDetents([.large])
-                .presentationSizing(.page)
-                .presentationDragIndicator(.visible)
-        } else {
-            content
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
         }
     }
 }

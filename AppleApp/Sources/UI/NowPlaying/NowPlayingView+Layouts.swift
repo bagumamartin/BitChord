@@ -51,6 +51,9 @@ extension NowPlayingView {
                     MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData)
                         .ignoresSafeArea()
                     if !isIPad && pane == .main && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
+                        // Extend only the backdrop behind the status bar.
+                        FullArtworkBlurBackdrop(entry: controller.current)
+                            .ignoresSafeArea()
                         ArtworkContinuation(entry: controller.current, seam: geo.size.width)
                             .ignoresSafeArea(edges: .bottom)
                     }
@@ -90,42 +93,34 @@ extension NowPlayingView {
                                 .transition(.opacity)
                         }
                     }
+                    .padding(.top, isIPad ? 16 : (pane == .main ? 0 : 14))
                     .animation(isIPad ? .easeInOut(duration: 0.22) : nil, value: pane)
                 }
             }
-            // Full-screen covers have no swipe-to-dismiss of their own, so the
-            // iPad cover gets Music's treatment: a grabber pill top-center
-            // plus a top-edge downward drag. The iPhone sheet keeps its
-            // system drag indicator and needs no chrome here. The drag is
-            // gated to starts in the top chrome band with a deliberate
-            // downward travel, so queue/lyrics scrolling underneath never
-            // trips it (child scroll gestures win ties by default anyway).
+            // Keep the grabber outside the scrollable panes.
             .overlay(alignment: .top) {
-                if isIPad {
+                Button { dismiss() } label: {
                     Capsule()
-                        .fill(.white.opacity(0.35))
+                        .fill(.white.opacity(0.45))
                         .frame(width: 42, height: 5)
-                        .padding(.top, 10)
-                        .accessibilityLabel("Close")
-                        .accessibilityAction { dismiss() }
+                        .frame(width: 80, height: 20)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
-            .gesture(
+            .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
                     .onEnded { value in
-                        guard isIPad,
-                              value.translation.height > 140,
+                        guard value.translation.height > 100,
                               abs(value.translation.width) < 80,
-                              value.startLocation.y < 120
+                              value.startLocation.y < (isIPad ? 120 : 48)
                         else { return }
                         dismiss()
                     }
             )
             .toolbar(.hidden, for: .navigationBar)
             .toolbarTitleDisplayMode(.inline)
-            // Keep the established edge-to-edge phone artwork. The iPad page
-            // respects its system top inset so the player has room for chrome.
-            .ignoresSafeArea(.container, edges: isIPad ? [] : .top)
             // While the queue pane is up the keyboard overlays the player
             // instead of pushing it: the pinned deck keeps its original screen
             // position and the keyboard slides over the queue's foot. Scoped

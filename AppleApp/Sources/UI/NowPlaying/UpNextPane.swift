@@ -658,10 +658,10 @@ struct UpNextPane: View {
             } label: {
                 Image(systemName: "shuffle")
                     .scaledFont(size: 16, weight: .regular)
-                    .foregroundStyle(controller.shuffleEnabled ? .white : .white.opacity(0.75))
+                    .foregroundStyle(controller.shuffleEnabled ? Color.accentColor : .white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
-                    .background(Capsule().fill(controller.shuffleEnabled ? Color.accentColor : .white.opacity(0.14)))
+                    .background(Capsule().fill(controller.shuffleEnabled ? Color.white.opacity(0.24) : .white.opacity(0.14)))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -679,10 +679,10 @@ struct UpNextPane: View {
             } label: {
                 Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
                     .scaledFont(size: 16, weight: .regular)
-                    .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : .white)
+                    .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : Color.accentColor)
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
-                    .background(Capsule().fill(controller.repeatMode == .off ? .white.opacity(0.14) : Color.accentColor))
+                    .background(Capsule().fill(controller.repeatMode == .off ? Color.white.opacity(0.14) : .white.opacity(0.24)))
                     .contentShape(Capsule())
                     .contentTransition(.symbolEffect(.replace))
             }
@@ -699,10 +699,10 @@ struct UpNextPane: View {
             } label: {
                 Image(systemName: "infinity")
                     .scaledFont(size: 16, weight: .regular)
-                    .foregroundStyle(controller.autoplayEnabled ? .white : .white.opacity(0.75))
+                    .foregroundStyle(controller.autoplayEnabled ? Color.accentColor : .white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
-                    .background(Capsule().fill(controller.autoplayEnabled ? Color.accentColor : .white.opacity(0.14)))
+                    .background(Capsule().fill(controller.autoplayEnabled ? Color.white.opacity(0.24) : .white.opacity(0.14)))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -719,10 +719,10 @@ struct UpNextPane: View {
                 }
             } label: {
                 AutomixGlyph(size: 18)
-                    .foregroundStyle(controller.automixEnabled ? .white : .white.opacity(0.75))
+                    .foregroundStyle(controller.automixEnabled ? Color.accentColor : .white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
-                    .background(Capsule().fill(controller.automixEnabled ? Color.accentColor : .white.opacity(0.14)))
+                    .background(Capsule().fill(controller.automixEnabled ? Color.white.opacity(0.24) : .white.opacity(0.14)))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)

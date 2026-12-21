@@ -62,6 +62,12 @@ extension PlaybackController {
         if isPlaying {
             pausePlayback()
         } else {
+            // Broadcasts have no stable pause position. Rejoin using a fresh
+            // manifest and attach its shared audio/video player together.
+            if dolbyRenderer?.isLiveBroadcast == true {
+                loadCurrent(playingIndex, startAt: 0, refreshAutoplay: false, freshResolution: true)
+                return
+            }
             // The session may have been interrupted or deactivated while this
             // loaded track was paused. Reactivate it off the main thread before
             // releasing the output callback; a cold restored track takes the
@@ -288,10 +294,14 @@ extension PlaybackController {
     /// the engine: only the picked track may be promoted, never whatever
     /// happens to be armed (repeat-one arms the current track itself).
     func trySkipToArmed(_ target: Int) -> Bool {
-        // A paused/inactive output must take the load path, which awaits
-        // activation. Instant promotion is reserved for an audible session.
+        // Ordinary pause retains the session and the prepared successor.
+        // Never promote while an interruption, a held load or a route change
+        // still needs a fresh activation.
         guard queue.indices.contains(target) else { return false }
-        guard isPlaying else { return false }
+        let pausedSkip = state == .paused && !wasInterrupted && !holdAfterLoad
+            && loadingGeneration == nil && dolbyRenderer == nil
+            && engineLoadedId != nil && engineLoadedId == current?.id
+        guard isPlaying || pausedSkip else { return false }
         #if os(iOS)
         guard AudioSessionManager.isActive else { return false }
         #endif
@@ -299,7 +309,9 @@ extension PlaybackController {
         guard let queued = engine.pendingTrack(),
               queued.title == entry.title, queued.artist == entry.artist
         else { return false }
-        syncSkipMixEnabled()
+        if pausedSkip { engine.setSkipMixEnabled(enabled: false) }
+        else { syncSkipMixEnabled() }
+        defer { if pausedSkip { syncSkipMixEnabled() } }
         guard let info = try? engine.skipToPending() else {
             // Armed a moment ago but already consumed (a natural handoff may
             // have landed it meanwhile): if the queue is already there, the
@@ -394,6 +406,7 @@ extension PlaybackController {
     }
 
     func seek(to requestedSeconds: Double) {
+        guard dolbyRenderer?.isLiveBroadcast != true else { return }
         guard requestedSeconds.isFinite else { return }
         var seconds = max(0, requestedSeconds)
         if duration > 0, duration.isFinite { seconds = min(seconds, duration) }

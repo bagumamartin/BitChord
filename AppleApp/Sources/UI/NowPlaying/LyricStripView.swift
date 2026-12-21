@@ -157,7 +157,13 @@ struct LyricStripView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack(alignment: .leading) {
+            Text("Ag\nAg")
+                .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
+                .lineSpacing(LyricStripStyle.lineSpacing)
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .accessibilityHidden(true)
             if lines.isEmpty {
                 statusLine
             } else {

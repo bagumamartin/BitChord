@@ -18,6 +18,7 @@ final class AppleDolbyRenderer {
     /// `available` never gates on it and `prepare` never claims to decode it.
     static let ac4FormatID: UInt32 = 0x61632D34 // 'ac-4'
     private var preparation: UInt64 = 0
+    private(set) var isLiveBroadcast = false
     private(set) var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
@@ -78,6 +79,7 @@ final class AppleDolbyRenderer {
         // AVPlayerItem validates the live manifest as it prepares. Avoid serial
         // asset probes and Dolby track discovery before starting a broadcast.
         let live = codec == "Live HLS"
+        isLiveBroadcast = live
         if !live {
             guard try await asset.load(.isPlayable) else { throw Failure.unavailable }
         }
@@ -193,6 +195,7 @@ final class AppleDolbyRenderer {
     func pause() { player?.pause() }
     func seek(_ seconds: Double) { player?.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600)) }
     func stop() {
+        isLiveBroadcast = false
         preparation &+= 1
         player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }

@@ -68,6 +68,7 @@ final class PartySync {
     private var loadedVideoId: String?
 
     /// When this device last pressed something, and until when the party is not told.
+    private var pausedByParty = false
     private var localIntentAtMs: Int64?
 
     private var task: Task<Void, Never>?
@@ -106,6 +107,7 @@ final class PartySync {
         isActive = true
         judge.reset()
         loadedVideoId = nil
+        pausedByParty = false
         localIntentAtMs = nil
         reconcile()
         task = Task { [weak self] in
@@ -124,6 +126,7 @@ final class PartySync {
         task = nil
         judge.reset()
         loadedVideoId = nil
+        pausedByParty = false
         localIntentAtMs = nil
     }
 
@@ -141,6 +144,7 @@ final class PartySync {
     /// already in flight still describes the old transport, and acting on it would
     /// make the press look like it did nothing.
     func onLocalIntent() {
+        pausedByParty = false
         localIntentAtMs = PartySocket.localNowMs()
     }
 
@@ -172,6 +176,19 @@ final class PartySync {
 
         let now = PartySocket.localNowMs()
 
+        // Follow a remote resume only for a pause we applied ourselves.
+        // A live stream rejoins its edge. Recorded media follows the room clock.
+        if pausedByParty, playback.isPlaying {
+            pausedByParty = false
+            if controller.state == .paused, controller.current?.videoId == loadedVideoId {
+                controller.withLocalIntentSuppressed {
+                    controller.seek(to: Double(partyPositionMs ?? playback.positionMs) / 1000)
+                    controller.togglePlayPause()
+                }
+                return
+            }
+        }
+
         // 2 and 3 together: the judge owns the transport and the playhead, and
         // answering it is the whole of "following".
         let partyPosition = partyPositionMs ?? playback.positionMs
@@ -194,6 +211,7 @@ final class PartySync {
                 controller.seek(to: Double(seek.seekToMs) / 1000)
             }
         } else if decision is PartyDriftJudgeDecisionPause, controller.isPlaying {
+            pausedByParty = true
             controller.withLocalIntentSuppressed {
                 controller.togglePlayPause()
             }
@@ -234,6 +252,7 @@ final class PartySync {
             isLocal: false,
             fromAutoplay: track.fromAutoplay
         )
+        pausedByParty = false
         loadedVideoId = track.videoId
         controller.play([entry], at: 0)
     }
