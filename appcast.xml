@@ -10,6 +10,40 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
+            <title>1.2.1</title>
+            <pubDate>Mon, 21 Dec 2026 23:14:32 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.2.1</sparkle:fullReleaseNotesLink>
+            <sparkle:version>21</sparkle:version>
+            <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.1 — Hot Fix
+
+**Using 1.2.0 on iPhone or iPad?** The in-app update alert may never appear. Refresh the BitChord source in your signing app or open the [installation guide](https://bagumamartin.github.io/BitChord/) to get 1.2.1. Install over your existing copy with the same signing team and bundle ID to keep your data.
+
+## What’s new
+
+- Restored version checks on iPhone, iPad and Mac, and automatic update alerts on iPhone and iPad. Failed checks can retry when you reopen the app.
+- Home now adds shelves as they arrive, keeps distinct recommendations with the same heading and loads more as you scroll. Recents can refresh without reshuffling Home.
+- Show all now opens album and video collections without showing an empty track list. Look for your YouTube Music Recap when available.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release’s Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (Apple silicon, macOS 15 or later)**
+
+Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.2.1/BitChord-1.2.1-build21-mac-arm64.dmg" length="21304714" type="application/octet-stream" sparkle:edSignature="NPROkDPrUTTCAmehjNe+P387h0kNjgkICwVr12fQVsNtP5QWyzygyxMc8ZZIReBQuhzxKWwnZfo250pmIUYlCA=="/>
+        </item>
+        <item>
             <title>1.2.0</title>
             <pubDate>Mon, 21 Dec 2026 14:13:17 +0000</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.2.0</sparkle:fullReleaseNotesLink>
@@ -97,49 +131,9 @@ Download the **DMG** from Assets, open it and drag BitChord into Applications. I
 ]]></description>
             <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.1.0/BitChord-1.1.0-build19-mac-arm64.dmg" length="20808303" type="application/octet-stream" sparkle:edSignature="5n2ySpuM7FrNyhAklDWBukR+ujRIKKAF4+aC3umzlJ/b5g9I0qzACaaNNZ1wVgO1Z+jcNuEu9Avl/TM1KPrZAg=="/>
         </item>
-        <item>
-            <title>1.0.9</title>
-            <pubDate>Fri, 18 Dec 2026 21:01:06 +0000</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.0.9</sparkle:fullReleaseNotesLink>
-            <sparkle:version>18</sparkle:version>
-            <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# BitChord 1.0.9
-
-## Playback and audio quality
-
-- Independent playback speed and pitch controls with real-time pitch correction.
-- Codec preference selection (Auto, Opus, AAC) with automatic cache invalidation when quality or codec changes.
-- Medium quality caps new streams at 128 kbps, Highest Available clearly reports the active output, and **Apply to Current Track** reloads audio at your current position while preserving play/pause state.
-- Offline Playback mode in Settings → Playback restricts playback to downloaded and eligible cached tracks and halts speculative streaming upgrades.
-- Improved non-Latin (CJK, Cyrillic, accented) track matching and recording-version matching across sources.
-
-## Now Playing, artwork, and queue
-
-- Animated artwork now works on the Lock Screen with aspect-matched local video renditions, and in-app Canvas backgrounds pair smoothly with adjustable lyrics backgrounds.
-- Explicit badges (`E`) now display consistently across Now Playing, Recents, shelves, Search, Up Next, mini players, album headers, and system Now Playing metadata.
-- Collapsible queue search pill inline between **Queue** and **Clear** (with Search-key dismissal and anchored playback controls), collapsible queue sections with track counts, and accessible reordering.
-- Starred tracks use a consistent star indicator across rows and players, and tapping Play on a Search top result now reacts immediately to loading, playing, and paused states.
-- Fixed marquee title alignment on track changes, reduced heat from blurred animated backdrops, and eliminated audio stutter when switching apps on iPhone.
-
-## Lyrics, downloads, and platforms
-
-- Timed YouTube Music lyrics, word-synced LRCLIB preference, opt-in SpicyLyrics support with your own API key, and explainable local lyric alignment status with one-tap retry.
-- Searchable Downloads with failed-item retry, storage breakdown, and safe stream cache clearing; CSV/TSV playlist import shows progress and supports cancellation.
-- **iOS:** the playback pill lifts only when it overlaps native Search, and lyrics options present cleanly in a sheet.
-- **Mac:** profile photos are properly constrained in the Liquid Glass toolbar, and local music folder security scopes are balanced across sessions.
-
-## Requirements
-
-- iOS and iPadOS 18 or later. The IPA is unsigned: sign it with your own signing app and identity.
-- macOS 15 or later on Apple Silicon. The DMG is ad-hoc signed; existing installs update through Sparkle.
-]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.0.9/BitChord-1.0.9-build18-mac-arm64.dmg" length="19716379" type="application/octet-stream" sparkle:edSignature="rjyF2iYU0cibaG0pd0xF6WDNly/OpEeOI9qK0BJr2pxiDUXgmsvrq94QYHR6HTud4F36dJDRUX7AA0jS3RdGCA=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: n9Vzl2K3FsvwD1krdcLy34eSbFhG0d9ZX7PJ8vV3EwTQa50Q2I7ZCflv1Gk4sdbqGdg0dztTd7KosFXK6MKpBA==
-length: 11891
+edSignature: nWrJPIvVv0MXQUsrgN2QAdNEGZ3OxqhR5EjHuuSCAEU/yJDCqrKXIdBfwztb+93S8Uz/4h8IxG573chFimL8Cw==
+length: 11493
 -->
