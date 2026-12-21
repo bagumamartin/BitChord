@@ -10,6 +10,43 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
+            <title>1.2.0</title>
+            <pubDate>Mon, 21 Dec 2026 14:13:17 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.2.0</sparkle:fullReleaseNotesLink>
+            <sparkle:version>20</sparkle:version>
+            <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.0
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release’s Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (Apple silicon, macOS 15 or later)**
+
+Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **Settings → Version & Updates**.
+
+## What’s new
+
+- **Live playback** rejoins the current broadcast after a pause. Listen Together follows the room when playback resumes.
+- **Next** can use a song already prepared before you paused, reducing the wait between tracks.
+- **Now Playing** extends the backdrop behind the iPhone status bar while keeping the cover clear of the Dynamic Island. The grabber has more space, and two-line lyrics leave the controls in place.
+- **Queue** uses accent-colored symbols and a subtle frosted background for active controls.
+- **Home and Library** bring back mood and video shelves, grouped radio stations and quicker access to Liked Music.
+- **iPhone and iPad updates** can open the next release directly in your preferred supported signer. Choose View Update for release notes or other installation methods.
+- **Audio quality** now shows the playing format while BitChord checks for a better copy. Tap the badge for details. High quality starts at 256 kbps for lossy audio.
+- **AirPods and Beats** users can long-press the output icon to choose Left only, Right only or Both when the device name doesn’t indicate a side. This changes the icon only.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.2.0/BitChord-1.2.0-build20-mac-arm64.dmg" length="21193809" type="application/octet-stream" sparkle:edSignature="wcGMkWV2Xi1xakhxlQMwFVd7M6GhZ7IpbseccadtoElSiEtS6QxLrYWP+nyPjQuFShVjx8GxwIz6Uzs7GaSVCA=="/>
+        </item>
+        <item>
             <title>1.1.0</title>
             <pubDate>Sun, 20 Dec 2026 14:51:28 +0000</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.1.0</sparkle:fullReleaseNotesLink>
@@ -100,32 +137,9 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 ]]></description>
             <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.0.9/BitChord-1.0.9-build18-mac-arm64.dmg" length="19716379" type="application/octet-stream" sparkle:edSignature="rjyF2iYU0cibaG0pd0xF6WDNly/OpEeOI9qK0BJr2pxiDUXgmsvrq94QYHR6HTud4F36dJDRUX7AA0jS3RdGCA=="/>
         </item>
-        <item>
-            <title>1.0.8</title>
-            <pubDate>Thu, 12 Nov 2026 08:16:43 +0000</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/v1.0.8</sparkle:fullReleaseNotesLink>
-            <sparkle:version>17</sparkle:version>
-            <sparkle:shortVersionString>1.0.8</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# BitChord 1.0.8
-
-## Playback
-
-- Fixes "Couldn't open a stream for that track" and "confirm you're not a bot" on networks where other YouTube clients still play. BitChord kept presenting the same YouTube identity once it had been flagged, so no retry, network or account could clear it. Each track is now asked for with a fresh anonymous identity, the way the working clients ask, and YouTube cookies are no longer stored.
-- The YouTube extractor is updated to InnerTubeX 0.11.6.
-- A track that fails is no longer asked for again in quick bursts, which could make a flagged network worse.
-- Diagnostic reports now say which YouTube client refused a track and why.
-
-## Security
-
-- rustls 0.23.46.
-]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/v1.0.8/BitChord-1.0.8-build17-mac-arm64.dmg" length="19492298" type="application/octet-stream" sparkle:edSignature="N11U6bN8NZfR29kg6oyIJYhMfWsndiVugMhBtDSFAMlzp+PifTqogvq9Aq3Bf+tddyey5/UNjKQhowjQw5cVCA=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: NlZDGT/Yp12gbzvU4uTXIFjqFdhe10/9208HAmIslktUfqpGPqbjJuuB9QO0vzMIhPjqYYHvXQaBSu9jtdgWCQ==
-length: 10133
+edSignature: n9Vzl2K3FsvwD1krdcLy34eSbFhG0d9ZX7PJ8vV3EwTQa50Q2I7ZCflv1Gk4sdbqGdg0dztTd7KosFXK6MKpBA==
+length: 11891
 -->
