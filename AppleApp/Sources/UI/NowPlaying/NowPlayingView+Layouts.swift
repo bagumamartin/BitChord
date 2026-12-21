@@ -163,12 +163,14 @@ extension NowPlayingView {
     var portraitPlayer: some View {
         VStack(spacing: 0) {
             stage
-            if pane != .lyrics || lyricsControlsOpen || keepsLyricsPlaybackDeckVisible {
+            if (pane != .lyrics || lyricsControlsOpen || keepsLyricsPlaybackDeckVisible),
+               queuePlaybackDeckVisible {
                 deck
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.22), value: lyricsControlsOpen)
+        .animation(.easeInOut(duration: 0.22), value: queuePlaybackDeckVisible)
     }
 
     /// The two-column player: the sleeve and the deck on the left, the open pane

@@ -5,6 +5,37 @@ import Foundation
 enum PlaybackQueuePolicy {
     enum HeroState { case inactive, playing, paused }
 
+    /// Upstream's three upcoming queue tiers. Context rows come from the active
+    /// album/playlist; user rows were explicitly queued by the listener.
+    enum QueueTier: Equatable, Sendable { case user, context, autoplay }
+
+    static func tier(of entry: QueueEntry) -> QueueTier {
+        if entry.fromAutoplay { return .autoplay }
+        return entry.contextOrder == nil ? .user : .context
+    }
+
+    /// Classify every upcoming row independently, as upstream's `splitQueue`
+    /// does. A recommendation early in the timeline must not capture later
+    /// user or context rows into the AutoPlay section.
+    static func upcomingIndices(_ queue: [QueueEntry], after index: Int, tier: QueueTier) -> [Int] {
+        queue.indices.filter { position in
+            position > index && PlaybackQueuePolicy.tier(of: queue[position]) == tier
+        }
+    }
+
+    /// Source-only section titles, matching upstream's `queue_from_*` labels.
+    static func sourceTitle(for tier: QueueTier, context: String? = nil) -> String {
+        switch tier {
+        case .user:
+            return "From Queue"
+        case .autoplay:
+            return "From AutoPlay"
+        case .context:
+            let name = context?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return name.isEmpty ? "From Queue" : "From \(name)"
+        }
+    }
+
     static let autoplayRefillThreshold = 3
     /// How many recommendations the tail is topped up to.
     static let autoplayTarget = 8
@@ -25,7 +56,7 @@ enum PlaybackQueuePolicy {
     }
 
     static func listIndices(_ queue: [QueueEntry], after index: Int) -> [Int] {
-        queue.indices.filter { $0 > index && queue[$0].contextOrder != nil && !queue[$0].fromAutoplay }
+        upcomingIndices(queue, after: index, tier: .context)
     }
 
     /// The visible lead-in is fixed; only a bounded list window after it rolls.
@@ -37,7 +68,7 @@ enum PlaybackQueuePolicy {
     }
 
     static func autoplayIndices(_ queue: [QueueEntry], after index: Int) -> [Int] {
-        queue.indices.filter { $0 > index && queue[$0].fromAutoplay }
+        upcomingIndices(queue, after: index, tier: .autoplay)
     }
 
     /// A Shuffle hero picks a seed without losing the earlier list tracks. Row
@@ -76,6 +107,32 @@ enum PlaybackQueuePolicy {
         return result
     }
 
+    /// Reorder one row among the visible positions of a single queue tier.
+    /// `destination` is the row's final position in `positions`, not a raw
+    /// timeline index. Other tiers keep their slots and every row keeps its
+    /// tier metadata, including a context row's `contextOrder`.
+    static func reordered(
+        _ queue: [QueueEntry], from: Int, to destination: Int, within positions: [Int]
+    ) -> [QueueEntry]? {
+        guard queue.indices.contains(from),
+              positions == positions.sorted(),
+              Set(positions).count == positions.count,
+              positions.allSatisfy({ queue.indices.contains($0) }),
+              let fromPosition = positions.firstIndex(of: from),
+              positions.indices.contains(destination),
+              fromPosition != destination
+        else { return nil }
+        let rowTier = tier(of: queue[from])
+        guard positions.allSatisfy({ tier(of: queue[$0]) == rowTier }) else { return nil }
+
+        var entries = positions.map { queue[$0] }
+        let entry = entries.remove(at: fromPosition)
+        entries.insert(entry, at: destination)
+        var result = queue
+        for (position, entry) in zip(positions, entries) { result[position] = entry }
+        return result
+    }
+
     /// Room left in the recommendation tail before it reaches [autoplayTarget].
     static func fillRoom(_ queue: [QueueEntry], after index: Int) -> Int {
         autoplayTarget - autoplayIndices(queue, after: index).count
@@ -92,6 +149,59 @@ enum PlaybackQueuePolicy {
         let recent = (playedAt ?? 0) > now - 14 * 24 * 60 * 60 * 1000
         let novelty = playedAt == nil ? 1.0 : (recent ? 0.0 : 0.65)
         return (transitionFit ?? 0.5) * 0.60 + affinity * 0.25 + novelty * 0.15 - (recent ? 0.25 : 0)
+    }
+}
+
+enum QueuePlaybackDeckScrollAction: Equatable {
+    case hide, reveal
+}
+
+/// Direct-finger travel for the phone queue's lower deck. Reversing direction
+/// starts a fresh 20 pt measurement, so a small counter-scroll reveals the deck
+/// without first returning to the gesture's original start point.
+struct QueuePlaybackDeckScrollTracker {
+    static let slop = 20.0
+    private var travel = 0.0
+    private var previousTranslation = 0.0
+    private var direction = 0
+
+    mutating func reset() {
+        travel = 0
+        previousTranslation = 0
+        direction = 0
+    }
+
+    mutating func update(translation: Double) -> QueuePlaybackDeckScrollAction? {
+        let delta = translation - previousTranslation
+        previousTranslation = translation
+        guard delta != 0 else { return nil }
+        let nextDirection = delta > 0 ? 1 : -1
+        if direction != 0, direction != nextDirection { travel = 0 }
+        direction = nextDirection
+        travel += delta
+        if travel <= -Self.slop {
+            travel = 0
+            direction = 0
+            return .hide
+        }
+        if travel >= Self.slop {
+            travel = 0
+            direction = 0
+            return .reveal
+        }
+        return nil
+    }
+}
+
+enum QueuePlaybackDeckPolicy {
+    static func isVisible(
+        queueOpen: Bool,
+        controlsOpen: Bool,
+        selectionActive: Bool,
+        collapsible: Bool
+    ) -> Bool {
+        guard queueOpen, collapsible else { return true }
+        return controlsOpen && !selectionActive
     }
 }
 

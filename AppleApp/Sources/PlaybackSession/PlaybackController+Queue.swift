@@ -530,6 +530,19 @@ extension PlaybackController {
         syncEngineQueueNext()
     }
 
+    /// Reorder within one visible queue tier without changing row membership
+    /// or pulling a context/user row into another section.
+    func moveQueueItem(from: Int, to destination: Int, within positions: [Int]) {
+        guard let reordered = PlaybackQueuePolicy.reordered(
+            queue, from: from, to: destination, within: positions
+        ) else { return }
+        queue = reordered
+        queueEditRevision &+= 1
+        queueUndoManager.invalidate()
+        persistSession()
+        syncEngineQueueNext()
+    }
+
     /// Where AutoPlay's section begins — heading index and play-next insertion point.
     var autoplaySectionStart: Int {
         Self.autoplaySectionStart(fromAutoplay: queue.map(\.fromAutoplay), currentIndex: playingIndex)
@@ -746,10 +759,11 @@ extension PlaybackController {
     }
 
     /// The queue entries in a section, for "add all to playlist". Sections
-    /// match the UI: history (played), manual upcoming, and autoplay upcoming.
+    /// match the UI: history, user queue, context, and AutoPlay upcoming.
     enum QueueSection: Sendable {
         case history
         case manual
+        case context
         case autoplay
     }
 
@@ -759,14 +773,11 @@ extension PlaybackController {
             guard playingIndex > 0 else { return [] }
             return Array(queue.prefix(min(playingIndex, queue.count)))
         case .manual:
-            let start = firstMovableQueueIndex
-            let end = autoplaySectionStart
-            guard start < end, end <= queue.count else { return [] }
-            return Array(queue[start..<end])
+            return PlaybackQueuePolicy.upcomingIndices(queue, after: playingIndex, tier: .user).map { queue[$0] }
+        case .context:
+            return PlaybackQueuePolicy.upcomingIndices(queue, after: playingIndex, tier: .context).map { queue[$0] }
         case .autoplay:
-            let start = autoplaySectionStart
-            guard start < queue.count else { return [] }
-            return Array(queue[start...])
+            return PlaybackQueuePolicy.upcomingIndices(queue, after: playingIndex, tier: .autoplay).map { queue[$0] }
         }
     }
 }

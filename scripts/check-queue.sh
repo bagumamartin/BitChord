@@ -30,10 +30,19 @@ checks = {
     "page stops requesting more after playback takes ownership": "!controller.ownsPlaybackContextWindow(browseId)" in detail,
     "window state is separate from transition switch functions": "contextWindowEntries" in controller and "func maintainContextWindow()" in queue,
     "cold restore keeps canonical and ordered context plus continuation cursors": all(key in snapshot for key in ["contextEntries", "orderedContextEntries", "contextContinuation", "contextCursor", "contextBaseIndex"]),
-    "queue search pill insets open content 12pt inside the fixed frame": (
+    "queue search pill keeps its inset inside a flexible frame": (
         lambda src: (
             ".padding(.horizontal, open ? 12 : 0)" in src
-            and src.index(".padding(.horizontal, open ? 12 : 0)") < src.index(".frame(width: open ? queueSearchFieldWidth")
+            and src.index(".padding(.horizontal, open ? 12 : 0)") < src.index(".frame(\n            minWidth: 0,")
+            and "idealWidth: open ? Self.searchFieldMaxWidth : Self.searchPillSide" in src
+            and "queueSearchFieldWidth" not in src
+        )
+    )((root / "AppleApp/Sources/UI/NowPlaying/UpNextPane.swift").read_text()),
+    "queue search yields before the fixed title and trailing buttons": (
+        lambda src: (
+            ".fixedSize(horizontal: true, vertical: false)" in src
+            and "Spacer(minLength: 0)\n                    .layoutPriority(-1)" in src
+            and "queueSearchPill\n                            .layoutPriority(1)" in src
         )
     )((root / "AppleApp/Sources/UI/NowPlaying/UpNextPane.swift").read_text()),
 }

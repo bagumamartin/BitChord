@@ -18,12 +18,51 @@ check(QueueSearchPolicy.matches(title: "Northern Lights", artist: "Mira Vale", q
 check(QueueSearchPolicy.matches(title: "Northern Lights", artist: "Mira Vale", query: "mira"), "Queue search matches artist names")
 check(!QueueSearchPolicy.matches(title: "Northern Lights", artist: "Mira Vale", query: "another song"), "Queue search excludes non-matching rows")
 check(QueueSearchPolicy.matches(title: "Northern Lights", artist: "Mira Vale", query: "  "), "Whitespace-only queue search preserves every row")
+var deckScroll = QueuePlaybackDeckScrollTracker()
+check(deckScroll.update(translation: -19) == nil, "Queue deck stays put below the 20 pt scroll slop")
+check(deckScroll.update(translation: -20) == .hide, "Forward finger travel hides the phone queue deck at 20 pt")
+check(deckScroll.update(translation: -25) == nil, "Continued forward travel below another threshold does not retrigger the deck")
+check(deckScroll.update(translation: -5) == .reveal, "Reverse finger travel reveals the deck without returning to the gesture origin")
+deckScroll.reset()
+check(deckScroll.update(translation: 19) == nil, "Resetting a completed queue gesture clears its previous travel")
+check(deckScroll.update(translation: 20) == .reveal, "A fresh downward gesture can reveal the queue deck")
+var reversingDeckScroll = QueuePlaybackDeckScrollTracker()
+check(reversingDeckScroll.update(translation: -10) == nil, "Initial upward travel remains below the deck slop")
+check(reversingDeckScroll.update(translation: -5) == nil, "A short direction reversal starts a fresh measurement")
+check(reversingDeckScroll.update(translation: 15) == .reveal, "Direction reversal discards travel from the previous direction")
+check(!QueuePlaybackDeckPolicy.isVisible(queueOpen: true, controlsOpen: true, selectionActive: true, collapsible: true), "Selection hides the phone queue deck even when controls were open")
+check(!QueuePlaybackDeckPolicy.isVisible(queueOpen: true, controlsOpen: false, selectionActive: false, collapsible: true), "Leaving selection does not by itself restore the phone queue deck")
+check(QueuePlaybackDeckPolicy.isVisible(queueOpen: true, controlsOpen: true, selectionActive: false, collapsible: true), "Reverse scroll can restore the phone queue deck after selection")
+check(QueuePlaybackDeckPolicy.isVisible(queueOpen: false, controlsOpen: false, selectionActive: true, collapsible: true), "Other player panes keep their deck independent of queue selection")
+check(QueuePlaybackDeckPolicy.isVisible(queueOpen: true, controlsOpen: false, selectionActive: true, collapsible: false), "Mac and two-column queue layouts keep their playback deck visible")
 check(PlaybackHandoffPolicy.acceptsRepeatOne(title: "A", artist: "Artist", sourceIsArmed: true, currentTitle: "A", currentArtist: "Artist"), "Repeat-one accepts an armed self-mix for the selected track")
 check(!PlaybackHandoffPolicy.acceptsRepeatOne(title: "Old", artist: "Artist", sourceIsArmed: true, currentTitle: "New", currentArtist: "Artist"), "Repeat-one rejects a different-track handoff after a manual selection")
 check(!PlaybackHandoffPolicy.acceptsRepeatOne(title: "A", artist: "Artist", sourceIsArmed: false, currentTitle: "A", currentArtist: "Artist"), "Repeat-one rejects a handoff whose source was not armed")
 let queue = [track("played", order: 0), track("selected", order: 1),
              track("manual"), track("low", order: 2), track("high", order: 3),
              track("suggestion", autoplay: true)]
+let tierQueue = [
+    track("current", order: 0), track("user-a"), track("auto-a", autoplay: true),
+    track("context-b", order: 1), track("user-b"), track("auto-b", autoplay: true)
+]
+check(PlaybackQueuePolicy.upcomingIndices(tierQueue, after: 0, tier: .user) == [1, 4], "User rows are classified independently across an AutoPlay row")
+check(PlaybackQueuePolicy.upcomingIndices(tierQueue, after: 0, tier: .context) == [3], "Context rows never inherit the AutoPlay label")
+check(PlaybackQueuePolicy.upcomingIndices(tierQueue, after: 0, tier: .autoplay) == [2, 5], "Only recommendation rows join AutoPlay")
+check(PlaybackQueuePolicy.sourceTitle(for: .user) == "From Queue", "User section names its queue source")
+check(PlaybackQueuePolicy.sourceTitle(for: .autoplay) == "From AutoPlay", "AutoPlay section names its source in the title")
+check(PlaybackQueuePolicy.sourceTitle(for: .context, context: "  ") == "From Queue", "Blank context falls back to From Queue")
+check(PlaybackQueuePolicy.sourceTitle(for: .context, context: " Focus Mix ") == "From Focus Mix", "Context section names the active collection")
+let userReordered = PlaybackQueuePolicy.reordered(tierQueue, from: 4, to: 0, within: [1, 4])!
+check(userReordered.map(\.id) == ["current", "user-b", "auto-a", "context-b", "user-a", "auto-b"], "User reorder changes only user positions")
+let reorderQueue = [
+    track("current", order: 0), track("context-a", order: 1),
+    track("auto-a", autoplay: true), track("context-b", order: 2), track("user-a")
+]
+let contextReordered = PlaybackQueuePolicy.reordered(reorderQueue, from: 3, to: 0, within: [1, 3])!
+check(contextReordered.map(\.id) == ["current", "context-b", "auto-a", "context-a", "user-a"], "Context reorder preserves the interleaved AutoPlay slot")
+check(contextReordered[1].contextOrder == 2 && contextReordered[3].contextOrder == 1, "Context metadata travels with its row during reorder")
+check(PlaybackQueuePolicy.reordered(reorderQueue, from: 1, to: 1, within: [1, 2]) == nil, "Reorder rejects positions from another tier")
+check(PlaybackQueuePolicy.reordered(reorderQueue, from: 1, to: 9, within: [1, 3]) == nil, "Reorder rejects an invalid destination")
 let scores = [0.0, 0, 100, 0.1, 0.9, 100]
 let ordered = PlaybackQueuePolicy.orderList(queue, after: 1, automix: true, shuffle: true, scores: scores)
 check(ordered.map(\.id) == ["played", "selected", "manual", "high", "low", "suggestion"], "Automix wins and only sequences unplayed list slots")

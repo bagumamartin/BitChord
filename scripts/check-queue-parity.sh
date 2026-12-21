@@ -14,8 +14,14 @@ root = Path(sys.argv[1])
 queue = (root / "AppleApp/Sources/PlaybackSession/PlaybackController+Queue.swift").read_text()
 controller = (root / "AppleApp/Sources/PlaybackSession/PlaybackController.swift").read_text()
 upnext = (root / "AppleApp/Sources/UI/NowPlaying/UpNextPane.swift").read_text()
+policy = (root / "AppleApp/Sources/PlaybackSession/PlaybackQueuePolicy.swift").read_text()
 selection = (root / "AppleApp/Sources/PlaybackSession/QueueSelectionState.swift").read_text()
 undo = (root / "AppleApp/Sources/PlaybackSession/QueueUndoManager.swift").read_text()
+mac_shell = (root / "AppleApp/Sources/UI/MacShell.swift").read_text()
+now_playing = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView.swift").read_text()
+layouts = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView+Layouts.swift").read_text()
+stage = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView+Stage.swift").read_text()
+row = upnext.split("private func queueListRow", 1)[1].split("private var allQueueRows", 1)[0]
 
 checks = {
     "selection state is owned by the controller": "let queueSelection = QueueSelectionState()" in controller,
@@ -36,13 +42,96 @@ checks = {
     "UpNextPane has a selection action bar": "selectionActionBar" in upnext,
     "UpNextPane has an undo notice bar": "undoNoticeBar" in upnext,
     "UpNextPane section headers have add-all-to-playlist": "music.note.list" in upnext,
-    "UpNextPane has autoplay explanation": "autoplayExplanation" in upnext,
+    "UpNextPane has no section subtitle": "autoplayExplanation" not in upnext and "explanation:" not in upnext,
+    "UpNextPane keeps the Queue title": 'Text("Queue")' in upnext and 'Text("Continue Playing")' not in upnext,
+    "Queue policy uses upstream source titles": all(k in policy for k in [
+        '"From Queue"', '"From AutoPlay"', '"From \\(name)"',
+    ]),
+    "UpNextPane separates user context and AutoPlay sections": all(k in upnext for k in [
+        "manualSectionTitle", "contextSectionTitle", "autoplaySectionTitle", "section: .context",
+    ]),
+    "AutoPlay header requires actual AutoPlay rows": (
+        'if !filteredAutoplayUpcoming.isEmpty' in upnext
+        and 'controller.autoplayEnabled || !autoplayUpcoming.isEmpty' not in upnext
+    ),
+    "UpNextPane shows the upstream empty label": 'Text("Queue Is Empty")' in upnext,
+    "UpNextPane applies section top padding only once": '.padding(.top, topPadding)' not in upnext,
+    "UpNextPane keeps the primary title opaque with no top mask": (
+        'primarySectionTopPadding: CGFloat = 2.25' in upnext
+        and '.init(color: .black, location: 0)' in upnext
+        and '.init(color: .clear, location: 0)' not in upnext
+        and 'GeometryReader' not in upnext
+        and 'primaryHeadingMinY' not in upnext
+        and 'topPadding: filteredManualUpcoming.isEmpty && filteredContextUpcoming.isEmpty ? Self.primarySectionTopPadding : 12' in upnext
+    ),
+    "Queue headers and rows share explicit leading and Add-aligned trailing gutters": (
+        'queueContentLeadingGutter: CGFloat = 24' in upnext
+        and 'queueContentTrailingGutter: CGFloat = 24' in upnext
+        and 'queueContentTrailingGutter: CGFloat = 8' in upnext
+        and 'queueTrailingGlyphAlignment: Alignment = .trailing' in upnext
+        and 'queueTrailingGlyphAlignment: Alignment = .center' in upnext
+        and 'EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)' in upnext
+        and 'EdgeInsets(top: topPadding, leading: 0, bottom: 6, trailing: 0)' in upnext
+        and upnext.count('.padding(.leading, Self.queueContentLeadingGutter)') >= 4
+        and upnext.count('.padding(.trailing, Self.queueContentTrailingGutter)') >= 4
+        and upnext.count('.listRowInsets(Self.queueRowInsets)') == 2
+        and upnext.count('alignment: Self.queueTrailingGlyphAlignment') >= 2
+        and 'frame(width: 28, height: 44, alignment: Self.queueTrailingGlyphAlignment)' in row
+    ),
+    "Phone queue scrolling observes direct finger travel with upstream slop": (
+        'static let slop = 20.0' in policy
+        and 'DragGesture(minimumDistance: 4)' in upnext
+        and '.simultaneousGesture(\n                        playbackDeckScrollGesture,' in upnext
+        and 'including: collapsesPlaybackDeckOnScroll ? .all : .none' in upnext
+        and 'collapsesPlaybackDeckOnScroll: collapsesQueueDeck' in stage
+    ),
+    "Selection hides the phone deck and reverse scrolling alone restores it": (
+        'QueuePlaybackDeckPolicy.isVisible(' in now_playing
+        and 'selectionActive: controller.queueSelection.active' in now_playing
+        and 'if active, collapsesQueuePlaybackDeck' in now_playing
+        and 'queueControlsOpen = false' in now_playing
+        and 'guard !controller.queueSelection.active else { return }' in stage
+        and 'value: queuePlaybackDeckVisible' in layouts
+    ),
+    "Fresh queue visits restore the lower deck": (
+        'else if value == .queue' in now_playing
+        and 'queueControlsOpen = true' in now_playing
+    ),
+    "Mac inspector backdrop fills and occludes its whole column": (
+        '.frame(maxWidth: .infinity, maxHeight: .infinity)' in mac_shell
+        and 'ZStack {\n                Color.black\n                MeshBackdrop(' in mac_shell
+    ),
+    "UpNextPane tightens only the Queue-to-section gap": (
+        'queueStackSpacing: CGFloat = 12' in upnext
+        and 'queueHeaderBottomSpacing: CGFloat = 10.5' in upnext
+    ),
+    "Queue rows use the upstream trailing handle without a visible X": (
+        row.count('Image(systemName: "line.3.horizontal")') == 1
+        and 'Image(systemName: "xmark")' not in row
+        and row.index('ArtworkView') < row.index('line.3.horizontal')
+        and 'Button("Remove")' in row
+    ),
     "UpNextPane has a playlist picker sheet": "QueuePlaylistPickerSheet" in upnext,
+    "Queue playlist picker presents its entries atomically": (
+        '.sheet(item: $playlistPickerRequest)' in upnext
+        and 'QueuePlaylistPickerRequest(entries: entries)' in upnext
+        and 'showingPlaylistPicker' not in upnext
+        and 'playlistPickerEntries' not in upnext
+    ),
+    "Queue playlist picker creates and fills a new playlist": all(k in upnext for k in [
+        'Section("New playlist")', 'private func createPlaylist()', 'LibraryActions.createPlaylist',
+        'Array(ids.dropFirst())', 'private func finish(',
+    ]),
     "UpNextPane rows show checkboxes in selection mode": "checkmark.circle.fill" in upnext,
     "UpNextPane disables reorder during selection": ".moveDisabled(selectionActive)" in upnext,
     "UpNextPane disables swipe deletion during selection": ".deleteDisabled(selectionActive)" in upnext,
     "Queue rows stay interactive during selection": ".disabled(selectionActive)" not in upnext,
-    "Clear button uses undo variant": "clearUpcomingWithUndo()" in upnext,
+    "Header Add opens the bulk picker instead of Clear": (
+        'Button("Add")' in upnext
+        and 'addEntriesToPlaylist(allQueueRows.map(\\.entry))' in upnext
+        and 'Button("Clear")' not in upnext
+        and 'showsClearButton' not in upnext
+    ),
     "Row remove uses undo variant": "removeQueueItemWithUndo" in upnext,
     "Escape exits selection mode": "selectionActive" in upnext and "queueSelection.clear()" in upnext,
 }

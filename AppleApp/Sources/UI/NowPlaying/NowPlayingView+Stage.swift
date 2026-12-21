@@ -168,7 +168,7 @@ extension NowPlayingView {
                     }
                 }
                 if collapsed {
-                    panel()
+                    panel(collapsesQueueDeck: collapsesQueuePlaybackDeck)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
@@ -298,7 +298,7 @@ extension NowPlayingView {
     /// The selected content pane, filling the portrait stage or the requested
     /// portion of a compact landscape layout.
     @ViewBuilder
-    func panel() -> some View {
+    func panel(collapsesQueueDeck: Bool = false) -> some View {
         switch pane {
         case .main:
             Color.clear
@@ -338,7 +338,13 @@ extension NowPlayingView {
             )
         case .queue:
             UpNextPane(
-                onOpenLyrics: { pane = .lyrics }
+                onOpenLyrics: { pane = .lyrics },
+                collapsesPlaybackDeckOnScroll: collapsesQueueDeck,
+                onRevealPlaybackControls: {
+                    guard !controller.queueSelection.active else { return }
+                    queueControlsOpen = true
+                },
+                onHidePlaybackControls: { queueControlsOpen = false }
             )
         }
     }

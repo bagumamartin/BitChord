@@ -401,14 +401,18 @@ struct MacInspectorPane: View {
                 UpNextPane()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             // The panes are drawn for the player's dark backdrop and its white
-            // text. The inspector gives them that backdrop rather than a second
-            // light-mode styling of the same content.
-            MeshBackdrop(
-                seed: controller.current?.id.hashValue ?? 0,
-                artwork: controller.current?.artworkData
-            )
+            // text. Fill the whole inspector and keep an opaque underlay: the
+            // mesh's transparent pixels must never reveal the library below it.
+            ZStack {
+                Color.black
+                MeshBackdrop(
+                    seed: controller.current?.id.hashValue ?? 0,
+                    artwork: controller.current?.artworkData
+                )
+            }
             .ignoresSafeArea()
         }
         .environment(\.colorScheme, .dark)

@@ -41,6 +41,7 @@ struct NowPlayingView: View {
     @State var trailingInset: CGFloat = 0
     #endif
     @State var lyricsControlsOpen = true
+    @State var queueControlsOpen = true
     @State var lyricsControlActivity = 0
     @State var lyricsScrubbing = false
     @State var volumeDragging = false
@@ -222,6 +223,16 @@ struct NowPlayingView: View {
             if value == .lyrics {
                 lyricsControlsOpen = true
                 lyricsControlActivity += 1
+            } else if value == .queue {
+                // Every fresh queue visit starts with the lower deck present.
+                queueControlsOpen = true
+            }
+        }
+        .onChange(of: controller.queueSelection.active) { _, active in
+            // Selection owns the screen. On exit the deck stays down until a
+            // reverse scroll reveals it, matching upstream's queue behavior.
+            if active, collapsesQueuePlaybackDeck {
+                queueControlsOpen = false
             }
         }
         .task(id: lyricsControlActivity) {
@@ -273,6 +284,25 @@ struct NowPlayingView: View {
         #else
         true
         #endif
+    }
+
+    /// Only a compact-width iOS queue collapses its lower deck. The Mac and
+    /// two-column iPad arrangements keep the transport beside the queue.
+    var collapsesQueuePlaybackDeck: Bool {
+        #if os(iOS)
+        return !isIPad
+        #else
+        return false
+        #endif
+    }
+
+    var queuePlaybackDeckVisible: Bool {
+        QueuePlaybackDeckPolicy.isVisible(
+            queueOpen: pane == .queue,
+            controlsOpen: queueControlsOpen,
+            selectionActive: controller.queueSelection.active,
+            collapsible: collapsesQueuePlaybackDeck
+        )
     }
 
     var showsPlaybackStatusLine: Bool { true }
