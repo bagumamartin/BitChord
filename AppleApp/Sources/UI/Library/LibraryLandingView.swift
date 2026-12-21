@@ -798,7 +798,7 @@ struct LikedMusicTile: View {
 
     var body: some View {
         PushLink {
-            DetailView(browseId: "LM", initialTitle: "Liked Music")
+            DetailView(browseId: "VLLM", initialTitle: "Liked Music")
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 LikedMusicArtwork(side: side)

@@ -662,9 +662,9 @@ struct RootView: View {
         }
         // One row per playlist id: the list can repeat one (ForEach then draws
         // it more than once), while two playlists may share a title. Liked
-        // Music ("LM") is added manually at the top of the sidebar section, as
-        // the iPad does, so it is filtered out here.
-        var seen = Set<String>(["LM"])
+        // Music ("LM", also returned as "VLLM") is added manually at the top
+        // of the sidebar section, as the iPad does, so it is filtered out here.
+        var seen = Set<String>(["LM", "VLLM"])
         macPlaylists = await LibraryActions.userPlaylists().filter { seen.insert($0.playlistId).inserted }
     }
     #endif
