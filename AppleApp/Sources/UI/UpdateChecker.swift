@@ -13,7 +13,6 @@ import UIKit
     private(set) var checking = false
     private(set) var lastCheckedAt: Date?
     var problem: String?
-    private var checkedThisSession = false
 
     var currentIdentity: ReleaseIdentity {
         ReleaseIdentity(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
@@ -47,13 +46,12 @@ import UIKit
         }
     }
     func pollOnce() async {
-        guard !checkedThisSession else { return }
+        if let lastCheckedAt, Date().timeIntervalSince(lastCheckedAt) < 6 * 3600 { return }
         _ = await refresh(notify: true)
     }
     @discardableResult func check() async -> AppReleaseUpdate? { await refresh(notify: false) }
     private func refresh(notify: Bool) async -> AppReleaseUpdate? {
         guard !checking else { return available }
-        checkedThisSession = true
         checking = true
         problem = nil
         defer { checking = false }
@@ -111,15 +109,32 @@ import UIKit
         } catch { return nil }
     }
     private func fetch(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("BitChord Apple updater", forHTTPHeaderField: "User-Agent")
-        guard let session = ProxyTransport.shared.session(for: url) else {
-            throw URLError(.badServerResponse)
+        var target = url
+        for hop in 0...3 {
+            try Task.checkCancellation()
+            guard let session = ProxyTransport.shared.session(for: target) else {
+                throw URLError(.cannotConnectToHost)
+            }
+            var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.setValue("BitChord Apple updater", forHTTPHeaderField: "User-Agent")
+            if target.host == "api.github.com" {
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            }
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if http.statusCode == 200 { return data }
+            // Only the validated manifest needs GitHub's signed asset redirect.
+            // Re-evaluate proxy routing for every hop without forwarding headers.
+            guard url.host == "github.com", url.lastPathComponent == "release.json",
+                  hop < 3, [301, 302, 303, 307, 308].contains(http.statusCode),
+                  let location = http.value(forHTTPHeaderField: "Location"),
+                  let next = URL(string: location, relativeTo: target)?.absoluteURL,
+                  next.scheme == "https", next.host == "release-assets.githubusercontent.com",
+                  next.user == nil, next.password == nil, next.port == nil || next.port == 443
+            else { throw URLError(.badServerResponse) }
+            target = next
         }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
-        return data
+        throw URLError(.httpTooManyRedirects)
     }
 }
 
@@ -217,7 +232,7 @@ enum IOSUpdateLink {
 
 }
 
-private struct IOSSourceInstaller: View {
+struct IOSSourceInstaller: View {
     let ipa: URL?
     private static let source = "https://bagumamartin.github.io/BitChord/source.json"
     @AppStorage("bitchord.signer") private var signer = "ESign Reborn"

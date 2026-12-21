@@ -230,6 +230,9 @@ struct BitChordApp: App {
                             controller.pauseForBackground()
                         }
                     } else if phase == .active {
+                        #if os(iOS)
+                        Task { await UpdateChecker.shared.pollOnce() }
+                        #endif
                         MusicUnderstandingAnalyzer.noteForeground()
                         controller.reactivateAudioSessionAfterForeground()
                         // Every foreground is a chance to deliver: listens that
