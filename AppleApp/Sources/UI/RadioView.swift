@@ -321,10 +321,7 @@ private struct RadioStationTile: View {
             GeometryReader { proxy in
                 ZStack(alignment: .bottom) {
                     ArtworkView(url: mix.item.thumbnailUrl, data: nil, side: proxy.size.width, fill: true)
-                        .scaleEffect(1.08)
-                        .blur(radius: 3)
-                    LinearGradient(colors: [.black.opacity(0.10), .black.opacity(0.24), .black.opacity(0.72)],
-                                   startPoint: .top, endPoint: .bottom)
+                    Color.black.opacity(0.18)
                     VStack(spacing: 0) {
                         ZStack {
                             Image(.bchLogo)
@@ -336,7 +333,6 @@ private struct RadioStationTile: View {
                                     height: proxy.size.width * 0.42 * 484 / 730
                                 )
                                 .foregroundStyle(.white)
-                                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
                                 .accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -348,6 +344,7 @@ private struct RadioStationTile: View {
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, 8)
                             .padding(.bottom, 9)
+                            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
                     }
                 }
             }
