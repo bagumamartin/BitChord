@@ -75,29 +75,36 @@ final class AppleDolbyRenderer {
                   url.isFileURL || url.scheme == "https" else { throw Failure.unavailable }
             asset = AVURLAsset(url: url)
         }
-        guard try await asset.load(.isPlayable) else { throw Failure.unavailable }
+        // AVPlayerItem validates the live manifest as it prepares. Avoid serial
+        // asset probes and Dolby track discovery before starting a broadcast.
+        let live = codec == "Live HLS"
+        if !live {
+            guard try await asset.load(.isPlayable) else { throw Failure.unavailable }
+        }
+        try Task.checkCancellation()
         guard preparation == revision else { throw CancellationError() }
         let item = AVPlayerItem(asset: asset)
+        if live { item.preferredForwardBufferDuration = 3 }
         let instance = AVPlayer(playerItem: item)
         instance.volume = volume
         instance.automaticallyWaitsToMinimizeStalling = true
         player = instance
-        if let group = try await asset.loadMediaSelectionGroup(for: .audible),
+        if !live, let group = try await asset.loadMediaSelectionGroup(for: .audible),
            let option = group.options.first(where: { option in
                option.mediaSubTypes.contains { $0.uint32Value == kAudioFormatEnhancedAC3 }
            }) {
             item.select(option, in: group)
         }
-        for _ in 0..<150 {
+        for _ in 0..<(live ? 600 : 150) {
             try Task.checkCancellation()
             guard preparation == revision else { throw CancellationError() }
             if item.status != .unknown { break }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(live ? 25 : 100))
         }
         guard preparation == revision else { throw CancellationError() }
         guard item.status == .readyToPlay, player === instance else { throw Failure.unavailable }
-        var tracks = try await asset.loadTracks(withMediaType: .audio)
-        if tracks.isEmpty && codec != "Live HLS" {
+        var tracks: [AVAssetTrack] = live ? [] : try await asset.loadTracks(withMediaType: .audio)
+        if tracks.isEmpty && !live {
             instance.volume = 0
             instance.play()
             for _ in 0..<100 {
