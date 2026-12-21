@@ -230,6 +230,12 @@ final class InnertubeFeed: Sendable {
         try await fetch { HomeBridge.shared.homeChip(params: params, callback: $0) }
     }
 
+    func collection(browseId: String, params: String?, token: String?) async throws -> FeedResult {
+        try await fetch {
+            HomeBridge.shared.collection(browseId: browseId, params: params, token: token, callback: $0)
+        }
+    }
+
     func moreHome(token: String) async throws -> FeedResult {
         try await fetch { HomeBridge.shared.moreHome(token: token, callback: $0) }
     }

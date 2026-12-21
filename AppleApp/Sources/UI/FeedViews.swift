@@ -281,19 +281,7 @@ struct FeedSectionHeader: View {
     let title: String
     var subtitle: String? = nil
     var onShowAll: (() -> Void)? = nil
-    /// The shelf's own "More" destination when the caller has no local
-    /// Show-all page to present. YouTube's browse link is a browse id plus
-    /// params; both travel to [DetailView].
-    var moreBrowseId: String? = nil
-    var moreParams: String? = nil
-
-    private var moreTarget: (browseId: String, params: String?)? {
-        guard onShowAll == nil, let browseId = moreBrowseId, !browseId.isEmpty else { return nil }
-        // The Home Recaps shelf's "More" points at the listener's own channel
-        // rather than a list of recaps, so it is not offered as a link.
-        if browseId.hasPrefix("UC"), title.lowercased().contains("recap") { return nil }
-        return (browseId, moreParams)
-    }
+    var collection: FeedShelf? = nil
 
     var body: some View {
         HStack(alignment: .center) {
@@ -321,12 +309,8 @@ struct FeedSectionHeader: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
                 .accessibilityLabel("Show all \(title)")
-            } else if let moreTarget {
-                PushLink(destination: DetailView(
-                    browseId: moreTarget.browseId,
-                    initialTitle: title,
-                    params: moreTarget.params
-                )) {
+            } else if let collection, collection.hasCollection {
+                PushLink(destination: ShelfCollectionView(shelf: collection)) {
                     HStack(spacing: 2) {
                         Text("Show all")
                         Image(systemName: "chevron.right")
@@ -394,8 +378,7 @@ struct ShelfCarousel: View {
                 title: shelf.title,
                 subtitle: shelf.subtitle,
                 onShowAll: onShowAll,
-                moreBrowseId: onShowAll == nil ? shelf.moreBrowseId : nil,
-                moreParams: onShowAll == nil ? shelf.moreParams : nil
+                collection: shelf
             )
             switch layout {
             case .cards: cardRow
@@ -1133,13 +1116,8 @@ struct HeroShelf: View {
                     .font(.title2.weight(.bold))
                     .lineLimit(2)
                 Spacer(minLength: 8)
-                if let browseId = shelf.moreBrowseId, !browseId.isEmpty,
-                   !(browseId.hasPrefix("UC") && shelf.title.lowercased().contains("recap")) {
-                    PushLink(destination: DetailView(
-                        browseId: browseId,
-                        initialTitle: shelf.title,
-                        params: shelf.moreParams
-                    )) {
+                if shelf.hasCollection {
+                    PushLink(destination: ShelfCollectionView(shelf: shelf)) {
                         HStack(spacing: 2) {
                             Text("Show all")
                             Image(systemName: "chevron.right")

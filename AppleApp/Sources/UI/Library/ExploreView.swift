@@ -9,13 +9,9 @@ import UniformTypeIdentifiers
 
 /// Explore tab — upstream shows mood and genre categories here.
 struct ExploreView: View {
-    @State private var moods = MoodGenreLoader()
-    @Environment(AuthController.self) private var auth
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
     var body: some View {
         PageStack {
-            content
+            MoodDirectory()
                 .navigationTitle("Explore")
                 .toolbar {
                     #if os(iOS)
@@ -23,13 +19,19 @@ struct ExploreView: View {
                     ToolbarItem(placement: .topBarTrailing) { TopBarAccountButton() }
                     #endif
                 }
-                .refreshable {
-                    await moods.load(force: true)
-                }
-                .task(id: auth.sessionEpoch) {
-                    await moods.load(force: false)
-                }
         }
+    }
+}
+
+struct MoodDirectory: View {
+    @State private var moods = MoodGenreLoader()
+    @Environment(AuthController.self) private var auth
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        content
+            .refreshable { await moods.load(force: true) }
+            .task(id: auth.sessionEpoch) { await moods.load(force: false) }
     }
 
     @ViewBuilder

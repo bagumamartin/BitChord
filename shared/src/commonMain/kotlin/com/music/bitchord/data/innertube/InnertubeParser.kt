@@ -337,6 +337,38 @@ object InnertubeParser {
         return parseHomeContinuation(response)
     }
 
+    /** Show all can return a grid, responsive rows, or continuation actions.
+     * Keep browse cards and playable cards in their original order. */
+    fun collectionItems(root: JsonElement): List<ShelfItem> {
+        val cards = linkedMapOf<String, ShelfItem>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonArray -> node.forEach(::walk)
+                is JsonObject -> {
+                    val two = node.o("musicTwoRowItemRenderer")
+                    val row = node.o("musicResponsiveListItemRenderer")
+                    val item = when {
+                        two != null -> parseTwoRowItem(two)
+                        row != null -> parseResponsiveListItem(row)?.let {
+                            ShelfItem(it.title, it.artist, it.thumbnailUrl, it.videoId, null, it.isExplicit, it.isVideo)
+                        } ?: parseArtistRow(row) ?: parseBrowseItem(row)?.let {
+                            ShelfItem(it.title, it.subtitle, it.thumbnailUrl, null, it.browseId)
+                        }
+                        else -> {
+                            node.values.forEach(::walk)
+                            return
+                        }
+                    } ?: return
+                    val key = item.videoId ?: item.browseId ?: return
+                    if (key.isNotBlank()) cards.getOrPut(key) { item }
+                }
+                else -> Unit
+            }
+        }
+        walk(root)
+        return cards.values.toList()
+    }
+
     private fun homeSectionContents(response: JsonObject): List<JsonElement> {
         val contents = response.o("contents")
         contents.o("singleColumnBrowseResultsRenderer")

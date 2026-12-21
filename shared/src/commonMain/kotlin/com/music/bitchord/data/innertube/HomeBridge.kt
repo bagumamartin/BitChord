@@ -293,6 +293,23 @@ object HomeBridge {
         }
     }
 
+    fun collection(browseId: String, params: String?, token: String?, callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.ensureSessionScope()
+                Innertube.checkSession(generation)
+                val response = if (token == null) Innertube.browse(browseId, params)
+                    else Innertube.browseContinuation(token)
+                Innertube.checkSession(generation)
+                val items = InnertubeParser.collectionItems(response)
+                val shelves = if (items.isEmpty()) emptyList() else listOf(HomeShelf(title = "", items = items))
+                val feed = HomeFeed(shelves, InnertubeParser.continuationToken(response))
+                callback.onResult(json.encodeToString(HomeFeed.serializer(), feed), null)
+            } catch (e: Throwable) { callback.onResult(null, e.message ?: "Collection unavailable") }
+        }
+    }
+
     fun moreHome(token: String, callback: FeedCallback) {
         val generation = Innertube.sessionGeneration
         bridgeScope.launch {
