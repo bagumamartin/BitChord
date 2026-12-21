@@ -95,5 +95,53 @@ check("the switch on allows a request again", gate.canRequest)
 gate.setTrack("")
 check("an empty video id is not a request", !gate.canRequest)
 
+// --- One-shot auto video from a dedicated VIDEO shelf tap ---
+
+var auto = VideoSurfaceState()
+auto.surfaceAppeared(videoId: nil)
+check("a fresh gate with no switch and no request stops", !auto.canRequest)
+
+// Tapping a VIDEO shelf card sets the one-shot before the track arrives.
+auto.requestAutoVideo("V1")
+check("a one-shot alone does not open the gate (no track yet)", !auto.canRequest)
+
+// The surface mounts before the load finishes: nil must not clear the request.
+auto.surfaceAppeared(videoId: nil)
+check("a surface mounting on nil keeps the one-shot", auto.autoVideoId == "V1")
+
+// The track arrives: the one-shot matches and opens the gate with the switch off.
+auto.setTrack("V1")
+check("the one-shot track opens the gate with the switch off", auto.canRequest)
+
+// A different track clears the one-shot and closes the gate.
+auto.setTrack("V2")
+check("the next song clears the one-shot", auto.autoVideoId == nil && !auto.canRequest)
+
+// The switch off also clears a pending one-shot.
+auto.requestAutoVideo("V3")
+auto.setTrack("V3")
+check("a one-shot opens the gate for its track", auto.canRequest)
+auto.setEnabled(true)
+auto.setEnabled(false)
+check("turning the switch off clears the one-shot", auto.autoVideoId == nil && !auto.canRequest)
+
+// A surface appearing on a different track clears the one-shot.
+auto.requestAutoVideo("V4")
+auto.surfaceAppeared(videoId: "V5")
+check("a surface on a different track clears the one-shot", auto.autoVideoId == nil)
+
+auto.requestAutoVideo("local-transition")
+auto.setTrack("local-transition")
+auto.setTrack(nil)
+check("a local track ends an active shelf video", auto.autoVideoId == nil)
+
+// With the switch on, the one-shot is irrelevant — the gate stays open.
+auto.setEnabled(true)
+auto.requestAutoVideo("V6")
+auto.setTrack("V6")
+check("the switch on keeps the gate open regardless of the one-shot", auto.canRequest)
+auto.setTrack("V7")
+check("the switch on keeps the gate open after the one-shot track ends", auto.canRequest)
+
 print(failures == 0 ? "\nall \(checks) checks passed" : "\n\(failures) of \(checks) checks FAILED")
 exit(failures == 0 ? 0 : 1)

@@ -43,7 +43,6 @@ struct HomeLayout: Codable, Hashable {
     static let findYourMood = "find_your_mood"
 
     /// The dedicated Recently played shelf, which has its own switch too.
-    static let listenTogether = "listen_together"
     static let recents = "recents"
 
     private static let shelfPrefix = "shelf:"
@@ -155,10 +154,6 @@ extension HomeLayout {
         }
         if shelves.isEmpty && showsFindYourMood {
             result.append(HomeSectionPref(key: findYourMood, title: "Find Your Mood"))
-        }
-        if !seen.contains(shelfKey(title: "Listen together")) {
-            result.insert(HomeSectionPref(key: listenTogether, title: "Listen together"),
-                          at: min(result.count, 5))
         }
         return result
     }

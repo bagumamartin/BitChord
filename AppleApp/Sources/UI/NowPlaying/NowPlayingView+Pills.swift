@@ -306,23 +306,27 @@ extension NowPlayingView {
 
             if pane == .main {
                 Button {
-                    let enabled = !showMusicVideos
+                    let enabled = !videoRequested
                     Haptics.play(enabled ? .toggleOn : .toggleOff)
-                    showMusicVideos = enabled
+                    if !enabled && !showMusicVideos {
+                        VideoPlayback.shared.requestAutoVideo(for: nil)
+                    } else {
+                        showMusicVideos = enabled
+                    }
                 } label: {
-                    Image(systemName: showMusicVideos ? "play.rectangle.fill" : "play.rectangle")
+                    Image(systemName: videoRequested ? "play.rectangle.fill" : "play.rectangle")
                         .scaledFont(size: 22, weight: .regular)
-                        .foregroundStyle(showMusicVideos ? Theme.accent : .white.opacity(0.75))
+                        .foregroundStyle(videoRequested ? Theme.accent : .white.opacity(0.75))
                         .frame(width: outputPartyButtonWidth, height: 44)
-                        .background(showMusicVideos ? .white.opacity(0.14) : .clear)
+                        .background(videoRequested ? .white.opacity(0.14) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("player.musicVideos")
                 .accessibilityLabel("Music Videos")
-                .accessibilityValue(showMusicVideos ? "On" : "Off")
-                .accessibilityAddTraits(showMusicVideos ? .isSelected : [])
-                .help(showMusicVideos ? "Music videos on" : "Music videos off")
+                .accessibilityValue(videoRequested ? "On" : "Off")
+                .accessibilityAddTraits(videoRequested ? .isSelected : [])
+                .help(videoRequested ? "Music videos on" : "Music videos off")
 
                 pillDivider
             }

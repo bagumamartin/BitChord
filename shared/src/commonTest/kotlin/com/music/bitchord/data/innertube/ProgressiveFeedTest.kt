@@ -29,6 +29,18 @@ class ProgressiveFeedTest {
         assertEquals(listOf("FEmusic_home"), titles.first())
         assertEquals(listOf("FEmusic_home", "FEmusic_new_releases", "FEmusic_explore"), titles.last())
     }
+    @Test fun homeKeepsArrivalOrderWhenExploreWins() = runTest {
+        Innertube.cookie = null
+        var titles = emptyList<String>()
+        HomeBridge.progressiveFeed(true, Innertube.sessionGeneration, publish = { feed, _ ->
+            titles = feed.shelves.map { it.title }
+        }, browse = { id ->
+            delay(when (id) { "FEmusic_explore" -> 10L; "FEmusic_home" -> 20L; else -> 30L })
+            page(id)
+        })
+        assertEquals(listOf("FEmusic_explore", "FEmusic_home", "FEmusic_new_releases"), titles)
+    }
+
     @Test fun exploreAndChartsRunConcurrently() = runTest {
         Innertube.cookie = null
         val times = mutableListOf<Long>()

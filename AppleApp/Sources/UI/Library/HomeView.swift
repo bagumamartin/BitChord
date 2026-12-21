@@ -174,6 +174,7 @@ struct HomeView: View {
                             SignInBanner { auth.loginPresented = true }
                         }
                         HomeFeedContent(
+                            feedID: feed.requestID,
                             shelves: shelves,
                             topPicks: TopPicksStore.shared.picks,
                             topPicksLoading: TopPicksStore.shared.isLoading,
@@ -226,82 +227,314 @@ private enum RecentShelfLayout {
     }
 }
 
-/// The upstream Home loading state reserves the Recents shelf and matches the
-/// saved list/grid layout so content does not jump when the feed arrives.
+/// The Home loading state mirrors the loaded feed's structure — chip capsules,
+/// the sign-in banner, then every section in the editor's arranged order — so
+/// content does not jump when the feed arrives. Predicts the rows Home can
+/// show before the feed lands: Top Picks, Recents, Find Your Mood, a shelf of
+/// each layout (cards, list, video).
 private struct HomeFeedSkeleton: View {
+    @Environment(AuthController.self) private var auth
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var viewType = PlatformSettings.shared.getString(
         key: "home_recents_view_type", default: "LIST"
     )
+    @State private var width: CGFloat = 0
 
     private var isList: Bool { viewType.uppercased() != "GRID" }
 
+    /// The shelf layouts this skeleton predicts, by section key, so each
+    /// placeholder matches the shelf that will land in its place.
+    private static let predictedLayouts: [String: String] = [
+        HomeLayout.shelfKey(title: "Quick picks"): "LIST",
+        HomeLayout.shelfKey(title: "Trending videos"): "VIDEO",
+    ]
+
+    /// The key of the shelf Speed Dial is drawn from, when the setting is on.
+    /// "Listen again" is the web feed's speed-dial source title.
+    private var speedDialKey: String? {
+        guard HomePrefs.shared.speedDialEnabled else { return nil }
+        return HomeLayout.keyForShelf(title: "Listen again")
+    }
+
+    /// The sections to placeholder, in the editor's arranged order. Built from
+    /// the rows Home can predict before the feed arrives, then run through the
+    /// same arrange pipeline `HomeFeedContent` uses, so placeholders land
+    /// where the real rows will and respect the listener's visibility switches.
+    private var arrangedSections: [HomeSectionPref] {
+        let prefs = HomePrefs.shared
+        let predicted: [FeedShelf] = [
+            FeedShelf(title: "Recents", items: []),
+            FeedShelf(title: "Listen again", items: []),
+            FeedShelf(title: "Quick picks", items: [], layout: "LIST"),
+            FeedShelf(title: "New releases", items: []),
+            FeedShelf(title: "Trending videos", items: [], layout: "VIDEO"),
+        ]
+        let natural = HomeLayout.naturalSections(
+            shelves: predicted,
+            showsTopPicks: true,
+            showsFindYourMood: true
+        )
+        return prefs.layout.withSpeedDialLeading(
+            prefs.layout.arrange(natural: natural),
+            key: speedDialKey
+        )
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    RecentsSkeletonBlock(height: 22, cornerRadius: 6).frame(width: 112)
-                    Spacer(minLength: 8)
-                    RecentsSkeletonBlock(height: 32, cornerRadius: 16).frame(width: 32)
+        VStack(alignment: .leading, spacing: 0) {
+            chipBarPlaceholder
+                .padding(.top, 12)
+
+            VStack(alignment: .leading, spacing: 28) {
+                if !auth.signedIn {
+                    signInBannerPlaceholder
                 }
-                if isList {
-                    GeometryReader { geometry in
-                        let columnWidth = RecentShelfLayout.columnWidth(viewportWidth: geometry.size.width + 48)
-                        let count = RecentShelfLayout.placeholderCount(
-                            availableWidth: geometry.size.width, itemWidth: columnWidth,
-                            spacing: RecentShelfLayout.columnSpacing
-                        )
-                        HStack(alignment: .top, spacing: RecentShelfLayout.columnSpacing) {
-                            ForEach(0..<count, id: \.self) { _ in
-                                VStack(spacing: 0) {
-                                    ForEach(0..<4, id: \.self) { index in
-                                        HStack(spacing: 12) {
-                                            RecentsSkeletonBlock(height: 48, cornerRadius: 7).frame(width: 48)
-                                            VStack(alignment: .leading, spacing: 7) {
-                                                RecentsSkeletonBlock(height: 14, cornerRadius: 4)
-                                                    .frame(width: [150.0, 112.0, 134.0, 96.0][index])
-                                                RecentsSkeletonBlock(height: 12, cornerRadius: 4)
-                                                    .frame(width: [92.0, 122.0, 78.0, 106.0][index])
-                                            }
-                                            Spacer(minLength: 4)
-                                            RecentsSkeletonBlock(height: 20, cornerRadius: 10).frame(width: 20)
-                                        }
-                                        .frame(height: 56)
-                                    }
-                                }
-                                .frame(width: columnWidth, alignment: .leading)
-                            }
-                        }
-                        .frame(width: geometry.size.width, alignment: .leading)
-                        .clipped()
-                    }
-                    .frame(height: 4 * 56)
-                } else {
-                    GeometryReader { geometry in
-                        let count = RecentShelfLayout.placeholderCount(
-                            availableWidth: geometry.size.width, itemWidth: 160, spacing: 14
-                        )
-                        HStack(alignment: .top, spacing: 14) {
-                            ForEach(0..<count, id: \.self) { _ in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    RecentsSkeletonBlock(height: 160, cornerRadius: 10).frame(width: 160)
-                                    RecentsSkeletonBlock(height: 14, cornerRadius: 4).frame(width: 118)
-                                    RecentsSkeletonBlock(height: 12, cornerRadius: 4).frame(width: 82)
-                                }
-                            }
-                        }
-                        .frame(width: geometry.size.width, alignment: .leading)
-                        .clipped()
-                    }
-                    .frame(height: 202)
+                ForEach(arrangedSections) { section in
+                    sectionPlaceholder(for: section)
                 }
             }
-            ForEach(0..<2, id: \.self) { shelf in
-                SkeletonShelf(titleWidth: shelf == 0 ? 140 : 110, adaptive: true)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    // MARK: - Chips
+
+    /// The chip bar's capsules, at the same height, spacing and corner radius
+    /// as `HomeChipItem`, so the bar reserves the room the real chips take.
+    private var chipBarPlaceholder: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach([64.0, 88.0, 72.0, 96.0, 80.0, 70.0], id: \.self) { w in
+                    SkeletonBlock(height: 36, cornerRadius: 18)
+                        .frame(width: w)
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+        .scrollDisabled(true)
+        .padding(.bottom, 14)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Sign-in banner
+
+    /// The `SignInBanner`'s shape: a full-width rounded card with an icon, two
+    /// text lines, and a trailing button.
+    private var signInBannerPlaceholder: some View {
+        HStack(spacing: 14) {
+            SkeletonBlock(height: 28, cornerRadius: 14).frame(width: 28)
+            VStack(alignment: .leading, spacing: 6) {
+                SkeletonBlock(height: 16, cornerRadius: 4).frame(width: 180)
+                SkeletonBlock(height: 13, cornerRadius: 4).frame(width: 240)
+            }
+            Spacer(minLength: 12)
+            SkeletonBlock(height: 32, cornerRadius: 8).frame(width: 72)
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.3), in: .rect(cornerRadius: 14, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Sections
+
+    @ViewBuilder
+    private func sectionPlaceholder(for section: HomeSectionPref) -> some View {
+        if let speedDialKey, section.key == speedDialKey {
+            SpeedDialSkeleton()
+        } else {
+            switch section.key {
+            case HomeLayout.topPicks:
+                TopPicksSkeleton()
+            case HomeLayout.findYourMood:
+                findYourMoodPlaceholder
+            case HomeLayout.recents:
+                recentsPlaceholder
+            default:
+                shelfPlaceholder(for: section)
             }
         }
-        // The loaded feed's spacing (28), so the shelves land where these were.
-        .padding(.horizontal, 24)
-        .padding(.vertical, 20)
+    }
+
+    /// Find Your Mood: a title with a Show-all link, then a row of square
+    /// tiles with a caption line under each, at the shelf-card side.
+    private var findYourMoodPlaceholder: some View {
+        let side = ShelfCarousel.cardSide(width: width, sizeClass: sizeClass)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SkeletonBlock(height: 22, cornerRadius: 6).frame(width: 130)
+                Spacer(minLength: 8)
+                SkeletonBlock(height: 16, cornerRadius: 4).frame(width: 60)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(0..<FindYourMood.coreMoods.count, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 10) {
+                            SkeletonBlock(height: side, cornerRadius: 12)
+                                .frame(width: side, height: side)
+                            SkeletonBlock(height: 14, cornerRadius: 4)
+                                .frame(width: side * [0.74, 0.62, 0.8, 0.56, 0.68][index % 5])
+                        }
+                        .frame(width: side, alignment: .leading)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollDisabled(true)
+            .contentMargins(.horizontal, 24, for: .scrollContent)
+            .padding(.horizontal, -24)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Recents: matches the saved list/grid layout so the shelf lands where
+    /// the real one will, in the listener's chosen view type.
+    private var recentsPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                RecentsSkeletonBlock(height: 22, cornerRadius: 6).frame(width: 112)
+                Spacer(minLength: 8)
+                RecentsSkeletonBlock(height: 32, cornerRadius: 16).frame(width: 32)
+            }
+            if isList {
+                GeometryReader { geometry in
+                    let columnWidth = RecentShelfLayout.columnWidth(viewportWidth: geometry.size.width + 48)
+                    let count = RecentShelfLayout.placeholderCount(
+                        availableWidth: geometry.size.width, itemWidth: columnWidth,
+                        spacing: RecentShelfLayout.columnSpacing
+                    )
+                    HStack(alignment: .top, spacing: RecentShelfLayout.columnSpacing) {
+                        ForEach(0..<count, id: \.self) { _ in
+                            VStack(spacing: 0) {
+                                ForEach(0..<4, id: \.self) { index in
+                                    HStack(spacing: 12) {
+                                        RecentsSkeletonBlock(height: 48, cornerRadius: 7).frame(width: 48)
+                                        VStack(alignment: .leading, spacing: 7) {
+                                            RecentsSkeletonBlock(height: 14, cornerRadius: 4)
+                                                .frame(width: [150.0, 112.0, 134.0, 96.0][index])
+                                            RecentsSkeletonBlock(height: 12, cornerRadius: 4)
+                                                .frame(width: [92.0, 122.0, 78.0, 106.0][index])
+                                        }
+                                        Spacer(minLength: 4)
+                                        RecentsSkeletonBlock(height: 20, cornerRadius: 10).frame(width: 20)
+                                    }
+                                    .frame(height: 56)
+                                }
+                            }
+                            .frame(width: columnWidth, alignment: .leading)
+                        }
+                    }
+                    .frame(width: geometry.size.width, alignment: .leading)
+                    .clipped()
+                }
+                .frame(height: 4 * 56)
+            } else {
+                GeometryReader { geometry in
+                    let count = RecentShelfLayout.placeholderCount(
+                        availableWidth: geometry.size.width, itemWidth: 160, spacing: 14
+                    )
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(0..<count, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 8) {
+                                RecentsSkeletonBlock(height: 160, cornerRadius: 10).frame(width: 160)
+                                RecentsSkeletonBlock(height: 14, cornerRadius: 4).frame(width: 118)
+                                RecentsSkeletonBlock(height: 12, cornerRadius: 4).frame(width: 82)
+                            }
+                        }
+                    }
+                    .frame(width: geometry.size.width, alignment: .leading)
+                    .clipped()
+                }
+                .frame(height: 202)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// A feed shelf placeholder, in the layout the predicted shelf declares:
+    /// LIST draws track-row columns, VIDEO draws widescreen cards, and
+    /// anything else draws the square-card carousel.
+    @ViewBuilder
+    private func shelfPlaceholder(for section: HomeSectionPref) -> some View {
+        switch Self.predictedLayouts[section.key] {
+        case "LIST":
+            listShelfPlaceholder(titleWidth: 110)
+        case "VIDEO":
+            videoShelfPlaceholder(titleWidth: 140)
+        default:
+            SkeletonShelf(titleWidth: 140, adaptive: true)
+        }
+    }
+
+    /// A LIST-layout shelf: columns of four track rows paging sideways, at
+    /// the same column width and row height as `ShelfCarousel`'s list pager.
+    private func listShelfPlaceholder(titleWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SkeletonBlock(height: 22, cornerRadius: 6).frame(width: titleWidth)
+            GeometryReader { geometry in
+                let columnWidth = ShelfCarousel.trackColumnWidth(viewportWidth: geometry.size.width + 48)
+                let count = RecentShelfLayout.placeholderCount(
+                    availableWidth: geometry.size.width,
+                    itemWidth: columnWidth,
+                    spacing: 12
+                )
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(0..<count, id: \.self) { _ in
+                        VStack(spacing: 0) {
+                            ForEach(0..<4, id: \.self) { index in
+                                HStack(spacing: 12) {
+                                    SkeletonBlock(height: 48, cornerRadius: 7).frame(width: 48)
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        SkeletonBlock(height: 14, cornerRadius: 4)
+                                            .frame(width: [150.0, 112.0, 134.0, 96.0][index])
+                                        SkeletonBlock(height: 12, cornerRadius: 4)
+                                            .frame(width: [92.0, 122.0, 78.0, 106.0][index])
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .frame(height: 56)
+                            }
+                        }
+                        .frame(width: columnWidth, alignment: .leading)
+                    }
+                }
+                .frame(width: geometry.size.width, alignment: .leading)
+                .clipped()
+            }
+            .frame(height: 4 * 56)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// A VIDEO-layout shelf: widescreen 16:9 cards with two caption lines,
+    /// at the same width ratio `ShelfCarousel` uses for video cards.
+    private func videoShelfPlaceholder(titleWidth: CGFloat) -> some View {
+        let side = ShelfCarousel.cardSide(width: width, sizeClass: sizeClass)
+        let cardWidth = side * (248.0 / 150.0)
+        return VStack(alignment: .leading, spacing: 10) {
+            SkeletonBlock(height: 22, cornerRadius: 6).frame(width: titleWidth)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(0..<4, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 8) {
+                            SkeletonBlock(height: cardWidth * 9 / 16, cornerRadius: 10)
+                                .frame(width: cardWidth)
+                            SkeletonBlock(height: 14, cornerRadius: 4)
+                                .frame(width: cardWidth * [0.74, 0.62, 0.8, 0.56][index % 4])
+                            SkeletonBlock(height: 12, cornerRadius: 4)
+                                .frame(width: cardWidth * [0.5, 0.42, 0.55, 0.38][index % 4])
+                        }
+                        .frame(width: cardWidth, alignment: .leading)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollDisabled(true)
+            .contentMargins(.horizontal, 24, for: .scrollContent)
+            .padding(.horizontal, -24)
+        }
+        .accessibilityHidden(true)
     }
 }
 

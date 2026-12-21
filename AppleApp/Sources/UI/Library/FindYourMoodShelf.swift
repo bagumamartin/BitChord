@@ -67,7 +67,7 @@ enum FindYourMood: String, CaseIterable, Codable, Hashable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .energy:        return "Energize"
+        case .energy:        return "Energy"
         case .relax:         return "Relax"
         case .feelingBlue:   return "Feeling Blue"
         case .feelGood:      return "Feel Good"
@@ -90,7 +90,7 @@ enum FindYourMood: String, CaseIterable, Codable, Hashable, Identifiable {
         case .sleep:         return "Sleep"
         case .social:        return "Social"
         case .sports:        return "Sports"
-        case .summertime:    return "Summertime"
+        case .summertime:    return "Summertime Sounds"
         case .holiday:       return "Holiday"
         case .weekend:       return "Weekend"
         case .wellbeing:     return "Wellbeing"
@@ -163,40 +163,6 @@ enum FindYourMood: String, CaseIterable, Codable, Hashable, Identifiable {
         case .weekend:       return Color(red: 0.89, green: 0.80, blue: 1.00)
         case .wellbeing:     return Color(red: 0.78, green: 0.97, blue: 0.90)
         case .work:          return Color(red: 0.77, green: 0.82, blue: 1.00)
-        }
-    }
-
-    /// The emblem drawn on the tile, as an SF Symbol.
-    var emblem: String {
-        switch self {
-        case .energy:        return "bolt.fill"
-        case .relax:         return "leaf.fill"
-        case .feelingBlue:   return "cloud.rain.fill"
-        case .feelGood:      return "sun.max.fill"
-        case .focus:         return "circle.circle.fill"
-        case .heartbreak:    return "heart.slash.fill"
-        case .love:          return "heart.fill"
-        case .afterHours:    return "moon.stars.fill"
-        case .aloneTime:     return "person.fill"
-        case .chill:         return "water.waves"
-        case .commuting:     return "car.fill"
-        case .eatingCooking: return "fork.knife"
-        case .evening:       return "sunset.fill"
-        case .fitness:       return "figure.run"
-        case .gaming:        return "gamecontroller.fill"
-        case .home:          return "house.fill"
-        case .morning:       return "sunrise.fill"
-        case .motivation:    return "flame.fill"
-        case .outdoors:      return "mountain.2.fill"
-        case .party:         return "party.popper.fill"
-        case .sleep:         return "bed.double.fill"
-        case .social:        return "person.2.fill"
-        case .sports:        return "sportscourt.fill"
-        case .summertime:    return "sun.min.fill"
-        case .holiday:       return "gift.fill"
-        case .weekend:       return "calendar"
-        case .wellbeing:     return "sparkles"
-        case .work:          return "briefcase.fill"
         }
     }
 
@@ -284,42 +250,16 @@ struct FindYourMoodShelf: View {
         ShelfCarousel.cardSide(width: width, sizeClass: sizeClass)
     }
 
-    /// A mood tile's queue: the mood category's own playlists, the first
-    /// shelf's first playlist fetched and played shuffled — the same path the
-    /// Top Picks mood card takes.
     private func playMood(_ mood: FindYourMood) async {
         loadingMood = mood
         defer { loadingMood = nil }
-        do {
-            let shelves = try await InnertubeFeed.shared.moodGenreShelves(
-                browseId: FindYourMood.categoryBrowseId, params: mood.params
-            )
-            for shelf in shelves {
-                for item in shelf.items {
-                    guard let browseId = item.browseId, browseId.hasPrefix("VL") else { continue }
-                    let page = try await InnertubeDetail.shared.browse(browseId: browseId)
-                    let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
-                    guard !entries.isEmpty else { continue }
-                    controller.play(
-                        entries,
-                        context: mood.displayName,
-                        contextID: browseId,
-                        shuffleRequested: true,
-                        shuffleStart: true
-                    )
-                    return
-                }
-            }
-            toast.show("No playlists for this mood right now")
-        } catch {
-            AuthController.reportIfSessionExpired(error)
-            toast.show("Couldn't play this mood")
-        }
+        await MoodStation.play(mood, controller: controller, toast: toast)
     }
 }
 
-/// One Find Your Mood tile: a square of flat colour with a pale emblem, and
-/// the mood's name under it. Tapping starts the mood's station.
+/// One Find Your Mood tile: a square of mood artwork with the vendor logo at
+/// its top end, and the mood's name under it. Tapping starts the mood's
+/// station. Port of upstream `MoodTile` (TopPicksShelf.kt).
 struct FindYourMoodTile: View {
     let mood: FindYourMood
     let side: CGFloat
@@ -329,12 +269,18 @@ struct FindYourMoodTile: View {
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack {
-                    mood.backgroundColor
-                    Image(systemName: mood.emblem)
-                        .font(.system(size: side * 0.32, weight: .light))
-                        .foregroundStyle(mood.strokeColor)
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack(alignment: .topTrailing) {
+                    MoodTileArtwork(mood: mood)
+                    Image(.bchLogo)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(.white)
+                        .frame(height: 11)
+                        .frame(width: 11 * 730 / 484)
+                        .padding(.top, 8)
+                        .padding(.trailing, 8)
                 }
                 .frame(width: side, height: side)
                 .clipShape(.rect(cornerRadius: 12, style: .continuous))
@@ -375,13 +321,16 @@ struct MoodGridPage: View {
     @Environment(ToastCenter.self) private var toast
     @State private var loadingMood: FindYourMood?
 
-    private let columns = [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)]
+    @State private var gridWidth: CGFloat = 0
+    private var count: Int { min(5, max(2, Int((gridWidth + 12) / 152))) }
+    private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12), count: count) }
+    private var side: CGFloat { max(1, (gridWidth - CGFloat(count - 1) * 12) / CGFloat(count)) }
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 20) {
                 ForEach(FindYourMood.allCases) { mood in
-                    FindYourMoodTile(mood: mood, side: 160) {
+                    FindYourMoodTile(mood: mood, side: side) {
                         Task { await playMood(mood) }
                     }
                     .overlay {
@@ -394,6 +343,7 @@ struct MoodGridPage: View {
                     .disabled(loadingMood != nil)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
         }
@@ -403,37 +353,10 @@ struct MoodGridPage: View {
         #endif
     }
 
-    /// A mood tile's queue: the mood category's own playlists, the first
-    /// shelf's first playlist fetched and played shuffled — the same path the
-    /// Top Picks mood card takes.
     private func playMood(_ mood: FindYourMood) async {
         loadingMood = mood
         defer { loadingMood = nil }
-        do {
-            let shelves = try await InnertubeFeed.shared.moodGenreShelves(
-                browseId: FindYourMood.categoryBrowseId, params: mood.params
-            )
-            for shelf in shelves {
-                for item in shelf.items {
-                    guard let browseId = item.browseId, browseId.hasPrefix("VL") else { continue }
-                    let page = try await InnertubeDetail.shared.browse(browseId: browseId)
-                    let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
-                    guard !entries.isEmpty else { continue }
-                    controller.play(
-                        entries,
-                        context: mood.displayName,
-                        contextID: browseId,
-                        shuffleRequested: true,
-                        shuffleStart: true
-                    )
-                    return
-                }
-            }
-            toast.show("No playlists for this mood right now")
-        } catch {
-            AuthController.reportIfSessionExpired(error)
-            toast.show("Couldn't play this mood")
-        }
+        await MoodStation.play(mood, controller: controller, toast: toast)
     }
 }
 

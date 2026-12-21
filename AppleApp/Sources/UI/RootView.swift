@@ -287,6 +287,10 @@ struct RootView: View {
         // used to be rendered as a hard-coded red bar at the top of Home,
         // Explore and Search results, which is both the wrong place and the wrong
         // severity for a transient failure.
+        .onChange(of: controller.current?.videoId) { _, id in
+            // A shelf video can end while the full player is dismissed.
+            if VideoPlayback.shared.hasShelfRequest { VideoPlayback.shared.setTrack(id) }
+        }
         .onChange(of: controller.lastError) { _, message in
             guard let message, !message.isEmpty else { return }
             toast.show(message, kind: .failure)

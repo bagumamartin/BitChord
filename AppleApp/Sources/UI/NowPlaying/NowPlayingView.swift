@@ -248,11 +248,13 @@ struct NowPlayingView: View {
             width >= PlayerLayout.tabletMinWidth || videoShowing
     }
 
+    var videoRequested: Bool { showMusicVideos || VideoPlayback.shared.hasShelfRequest }
+
     /// A music video is on screen. The phone's backdrop is then the blurred
     /// sleeve, as on Mac and iPad: the cover continued under the hero fought
     /// the video for contrast.
     var videoShowing: Bool {
-        showMusicVideos && VideoPlayback.shared.showsVideo
+        VideoPlayback.shared.showsVideo
     }
 
     /// A regular-width window: an iPad, or a Max phone on its side. The player

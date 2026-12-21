@@ -103,10 +103,15 @@ object HomeBridge {
         browse: suspend (String) -> kotlinx.serialization.json.JsonObject = { Innertube.browse(it) },
     ) = coroutineScope {
         // Supplements are independent and never hold the primary feed off screen.
-        val parts = List(if (home) 4 else 2) { emptyList<HomeShelf>() }.toMutableList()
+        val parts = mutableListOf<List<HomeShelf>>()
         val extras = if (home) listOf("FEmusic_history", "FEmusic_new_releases", "FEmusic_explore")
             else listOf("FEmusic_charts")
-        val completed = kotlinx.coroutines.channels.Channel<Pair<Int, List<HomeShelf>>>(extras.size)
+        val completed = kotlinx.coroutines.channels.Channel<Pair<Int, List<HomeShelf>>>(extras.size + 1)
+        val primary = async {
+            val response = browse(if (home) "FEmusic_home" else "FEmusic_explore")
+            completed.send(-1 to InnertubeParser.parseHome(response))
+            response
+        }
         val extraJobs = extras.mapIndexed { index, name ->
             launch {
                 val shelves = try {
@@ -128,22 +133,24 @@ object HomeBridge {
             }
         }
         try {
-            val primary = browse(if (home) "FEmusic_home" else "FEmusic_explore")
-            parts[if (home) 1 else 0] = InnertubeParser.parseHome(primary)
-            val chips = if (home) InnertubeParser.parseHomeChips(primary) else emptyList()
-            val token = InnertubeParser.continuationToken(primary)
-            fun emit(complete: Boolean) {
+            // Home publishes each batch as it arrives. Only history jumps
+            // ahead of existing shelves. Explore keeps its charts at the end.
+            var token: String? = null
+            var chips = emptyList<com.music.bitchord.data.model.HomeChip>()
+            repeat(extras.size + 1) { count ->
+                val (index, batch) = completed.receive()
+                if (index == -1) {
+                    val response = primary.await()
+                    token = InnertubeParser.continuationToken(response)
+                    if (home) chips = InnertubeParser.parseHomeChips(response)
+                }
+                if ((home && index == 0) || (!home && index == -1)) parts.add(0, batch)
+                else parts.add(batch)
                 Innertube.checkSession(generation)
                 val shelves = parts.flatten().distinctBy { it.title.lowercase() }
+                val complete = count == extras.size
                 if (complete) check(shelves.isNotEmpty()) { "No results from YouTube Music" }
-                publish(HomeFeed(shelves, token, chips), complete)
-            }
-            emit(false)
-            repeat(extras.size) { count ->
-                val (index, shelves) = completed.receive()
-                parts[if (home && index == 0) 0 else index + (if (home) 1 else 1)] = shelves
-                // Home parts: history=0, primary=1, releases=2, explore=3.
-                emit(count == extras.lastIndex)
+                if (shelves.isNotEmpty()) publish(HomeFeed(shelves, token, chips), complete)
             }
         } finally { extraJobs.forEach { it.cancel() }; completed.close() }
     }

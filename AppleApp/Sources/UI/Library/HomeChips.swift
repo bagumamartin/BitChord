@@ -207,7 +207,7 @@ private struct HomeChipItem: View {
                 .padding(.vertical, 8)
                 .background(
                     selected ? Color.primary : Color.primary.opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    in: Capsule()
                 )
                 .foregroundStyle(selected ? selectedLabelColor : Color.primary)
         }

@@ -10,15 +10,23 @@ struct VideoSurfaceState: Equatable {
     private(set) var active = true
     private(set) var pictureInPictureActive = false
     private(set) var trackId: String?
+    /// A one-shot video request from a dedicated VIDEO shelf card tap. Lets
+    /// the picture play for this one track even when the global switch is
+    /// off, without writing that preference. Cleared when a different track
+    /// arrives or the switch is turned off.
+    private(set) var autoVideoId: String?
 
     /// Whether a video-side request is allowed at all.
     var canRequest: Bool {
-        enabled && (surfaces > 0 || pictureInPictureActive) &&
+        (enabled || autoVideoId == trackId) && (surfaces > 0 || pictureInPictureActive) &&
             (active || pictureInPictureActive) && !(trackId ?? "").isEmpty
     }
 
     mutating func setEnabled(_ on: Bool) {
         enabled = on
+        // The listener explicitly turned the picture off: a one-shot request
+        // from a shelf tap does not override that.
+        if !on { autoVideoId = nil }
     }
 
     /// Scene phase only; no surface may write this.
@@ -30,12 +38,22 @@ struct VideoSurfaceState: Equatable {
         pictureInPictureActive = active
     }
 
+    /// A one-shot video request for a dedicated VIDEO shelf tap. Pass the
+    /// tapped entry's videoId; nil clears any pending request.
+    mutating func requestAutoVideo(_ id: String?) {
+        autoVideoId = id
+    }
+
     mutating func setTrack(_ id: String?) {
+        // A pending request survives mounting before the track loads.
+        // Once playing, even a transition to a local file ends it.
+        if id != autoVideoId, id != nil || trackId == autoVideoId { autoVideoId = nil }
         trackId = id
     }
 
     mutating func surfaceAppeared(videoId: String?) {
         surfaces += 1
+        if let videoId, videoId != autoVideoId { autoVideoId = nil }
         // Always assign: a local file or an addon track has no videoId, and
         // keeping the previous one would draw its video over this song.
         trackId = videoId

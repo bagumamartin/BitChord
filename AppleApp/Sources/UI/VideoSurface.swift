@@ -23,7 +23,8 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     private(set) var preparing = false
     let controller = VideoSideController(clock: VideoClock(position: { 0 }, isPlaying: { false }))
 
-    @ObservationIgnored private var gate = VideoSurfaceState()
+    private var gate = VideoSurfaceState()
+    var hasShelfRequest: Bool { gate.autoVideoId != nil }
     @ObservationIgnored private var mountedId: String?
     @ObservationIgnored private var resolvedId: String?
     @ObservationIgnored private var retriedId: String?
@@ -112,6 +113,16 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
 
     func setTrack(_ videoId: String?) {
         gate.setTrack(videoId)
+        reconcile()
+    }
+
+    /// A one-shot video request from a dedicated VIDEO shelf card tap. Shows
+    /// the picture for this track even when the global "Show Music Videos"
+    /// switch is off, without changing that preference. The request clears
+    /// itself when a different track starts or the switch is turned off.
+    func requestAutoVideo(for videoId: String?) {
+        PlaybackDebugLog.shared.record("video: one-shot shelf request for \(videoId ?? "nil")", about: videoId)
+        gate.requestAutoVideo(videoId)
         reconcile()
     }
 
@@ -625,10 +636,10 @@ struct VideoSurface<Fallback: View>: View {
                         .controlSize(.small)
                         .padding(10)
                     }
-            } else if announcesLoading, showMusicVideos, VideoPlayback.shared.isLoading {
+            } else if announcesLoading, showMusicVideos || VideoPlayback.shared.hasShelfRequest, VideoPlayback.shared.isLoading {
                 caption("Loading music video", loading: true)
                     .accessibilityIdentifier("player.musicVideoLoading")
-            } else if announcesLoading, showMusicVideos, let notice = VideoPlayback.shared.notice {
+            } else if announcesLoading, showMusicVideos || VideoPlayback.shared.hasShelfRequest, let notice = VideoPlayback.shared.notice {
                 caption(notice, loading: false)
                     .accessibilityIdentifier("player.musicVideoNotice")
             }
@@ -790,3 +801,19 @@ final class VideoLayerHost: NSView {
     }
 }
 #endif
+
+// MARK: - VIDEO shelf tap entry point
+
+extension PlaybackController {
+    /// Called when a card in a dedicated VIDEO shelf is tapped. Starts the
+    /// radio, opens the player, and shows this track's music video once —
+    /// even when the global "Show Music Videos" switch is off — without
+    /// changing that preference. The one-shot request clears on the next
+    /// track change or when the switch is turned off.
+    ///
+    func playVideoShelfEntry(_ entry: QueueEntry, context: String? = nil, appModel: AppModel) {
+        VideoPlayback.shared.requestAutoVideo(for: entry.videoId)
+        playRadio(entry, context: context)
+        appModel.nowPlayingPresented = true
+    }
+}

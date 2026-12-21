@@ -276,9 +276,9 @@ enum TopPicksBuilder {
     /// signed-in account its stations even on a sparse Home response.
     private static func loadMixes(shelves: [FeedShelf]) async -> [String: ShelfCard] {
         let onHome = findMixes(in: shelves)
-        if !onHome.isEmpty { return onHome }
+        if onHome.count == 3 { return onHome }
         let madeForYou = (try? await InnertubeFeed.shared.madeForYou()) ?? []
-        return findMixes(in: madeForYou)
+        return onHome.merging(findMixes(in: madeForYou)) { current, _ in current }
     }
 
     /// The account's mixes, by the kind their title names. All of them are
@@ -1064,32 +1064,12 @@ struct TopPicksShelf: View {
         }
     }
 
-    /// A mood card's queue: the mood category's own playlists, the top shelf's
-    /// first playlist fetched and played shuffled.
     private func playMood(_ pick: TopPick) async {
-        guard let params = pick.moodParams else { return }
+        guard let key = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }),
+              let mood = FindYourMood(rawValue: key.rawValue) else { return }
         loadingPickId = pick.id
         defer { loadingPickId = nil }
-        do {
-            let shelves = try await InnertubeFeed.shared.moodGenreShelves(
-                browseId: HomeMood.categoryBrowseId, params: params
-            )
-            // Find the first shelf with playlists and play its first one.
-            for shelf in shelves {
-                for item in shelf.items {
-                    guard let browseId = item.browseId, browseId.hasPrefix("VL") else { continue }
-                    let page = try await InnertubeDetail.shared.browse(browseId: browseId)
-                    let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
-                    guard !entries.isEmpty else { continue }
-                    controller.play(entries, context: pick.moodName, contextID: browseId, shuffleRequested: true, shuffleStart: true)
-                    return
-                }
-            }
-            toast.show("No playlists for this mood right now")
-        } catch {
-            AuthController.reportIfSessionExpired(error)
-            toast.show("Couldn't play this mood")
-        }
+        await MoodStation.play(mood, controller: controller, toast: toast)
     }
 }
 
@@ -1331,7 +1311,7 @@ struct TopPicksSkeleton: View {
             // iPhone, iPad, and Mac.
             ShelfScroller(inset: inset) {
                 LazyHStack(alignment: .top, spacing: TopPickMetrics.spacing) {
-                    ForEach(0..<2, id: \.self) { _ in
+                    ForEach(0..<6, id: \.self) { _ in
                         SkeletonBlock(height: cardHeight, cornerRadius: 12)
                             .frame(width: cardWidth, height: cardHeight)
                             .fixedSize(horizontal: true, vertical: true)

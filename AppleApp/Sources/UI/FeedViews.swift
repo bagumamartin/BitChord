@@ -44,10 +44,11 @@ final class FeedLoader {
     /// page under whoever is reading it.
     private(set) var loadedDuringTrackId: String?
     private(set) var continuation: String?
+    private var seenPages = Set<String>()
     private var loadedEpoch: Int?
     private var context: PageContext?
     private var loadTask: Task<Void, Never>?
-    private var requestID = UUID()
+    private(set) var requestID = UUID()
     private let source: Source
     private var pageName: String { source == .home ? "home" : "explore" }
 
@@ -76,6 +77,8 @@ final class FeedLoader {
     }
 
     private func fetch(epoch: Int?, context: PageContext, id: UUID) async {
+        seenPages.removeAll()
+        loadingMore = false
         refreshError = nil
         paginationError = nil
         continuation = nil
@@ -102,15 +105,14 @@ final class FeedLoader {
             guard requestID == id, PageSession.generation() == context.generation else { return }
             continuation = nextPage
             if source == .home {
-                await loadMore()
-                guard requestID == id, case .loaded(let current) = phase,
-                      !current.contains(where: { $0.title.lowercased() == "mixed for you" }),
-                      let mixes = try? await InnertubeFeed.shared.madeForYou(),
-                      requestID == id, PageSession.generation() == context.generation,
-                      case .loaded(let latest) = phase else { return }
-                let cards = mixes.flatMap(\.items)
-                if !cards.isEmpty {
-                    phase = .loaded((latest + [FeedShelf(title: "Mixed for you", items: cards)]).homeUnique())
+                // Fetch deeper recommendations independently of Top Picks.
+                // Further pages are triggered by the end-of-feed sentinel.
+                Task {
+                    for _ in 0..<4 {
+                        guard requestID == id, hasMore, !loadingMore, paginationError == nil else { break }
+                        await loadMore()
+                    }
+                    if requestID == id { await supplementMixesIfNeeded() }
                 }
             }
         } catch {
@@ -124,24 +126,40 @@ final class FeedLoader {
         }
     }
 
+    private func supplementMixesIfNeeded() async {
+        let id = requestID
+        guard source == .home, !hasMore, let context,
+              PageSession.generation() == context.generation,
+              case .loaded(let current) = phase,
+              !current.contains(where: { $0.title.lowercased() == "mixed for you" }),
+              let mixes = try? await InnertubeFeed.shared.madeForYou(),
+              requestID == id, PageSession.generation() == context.generation,
+              case .loaded(let latest) = phase else { return }
+        let cards = mixes.flatMap(\.items)
+        if !cards.isEmpty {
+            phase = .loaded((latest + [FeedShelf(title: "Mixed for you", items: cards)]).homeUnique())
+        }
+    }
+
     func loadMore() async {
         guard let context, PageSession.generation() == context.generation,
               let token = continuation, !token.isEmpty, !loadingMore else { return }
         let id = requestID
         loadingMore = true
-        defer { loadingMore = false }
+        defer { if requestID == id { loadingMore = false } }
         do {
             let result = source == .home ? try await InnertubeFeed.shared.moreHome(token: token)
                 : try await InnertubeFeed.shared.moreExplore(token: token)
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
-            continuation = result.continuation
+            seenPages.insert(token)
+            continuation = result.continuation.flatMap { seenPages.contains($0) ? nil : $0 }
             refreshError = nil
             paginationError = nil
             if case .loaded(let existing) = phase {
                 var seen = Set(existing.map { HomeLayout.keyForShelf(title: $0.title) })
                 let candidates = source == .home ? result.shelves.homeUnique(after: existing) : result.shelves
                 let added = candidates.filter { seen.insert(HomeLayout.keyForShelf(title: $0.title)).inserted }
-                if added.isEmpty || continuation == token { continuation = nil }
+                if added.isEmpty && source == .explore { continuation = nil }
                 if !added.isEmpty { phase = .loaded(existing + added) }
             }
         } catch {
@@ -293,7 +311,7 @@ struct ShelfCarousel: View {
         ShelfScroller(inset: inset) {
             LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(cards) { card in
-                    ShelfVideoCard(card: card, preferTrack: preferTrack, width: cardSide * Self.videoCardWidthRatio)
+                    ShelfVideoCard(card: card, preferTrack: true, width: cardSide * Self.videoCardWidthRatio, videoShelf: shelf.title)
                 }
             }
             .padding(.vertical, 2)
@@ -519,6 +537,8 @@ struct ShelfCardTap<Content: View>: View {
     /// the shelf title to `onItemClick` alongside the item. Nil where the
     /// caller has no shelf to name.
     var playContext: String? = nil
+    var videoShelf: String? = nil
+    @Environment(AppModel.self) private var appModel
     @ViewBuilder var content: Content
     @Environment(PlaybackController.self) private var controller
 
@@ -541,10 +561,15 @@ struct ShelfCardTap<Content: View>: View {
 
     private func trackButton(_ videoId: String) -> some View {
         Button {
-            controller.playRadio(QueueEntry.youtube(
+            let entry = QueueEntry.youtube(
                 videoId: videoId, title: card.title, artist: card.subtitle ?? "",
                 thumbnailUrl: card.thumbnailUrl, isExplicit: card.isExplicit
-            ), context: playContext)
+            )
+            if let videoShelf {
+                controller.playVideoShelfEntry(entry, context: videoShelf, appModel: appModel)
+            } else {
+                controller.playRadio(entry, context: playContext)
+            }
         } label: {
             content
                 .overlay(alignment: .topLeading) {
@@ -762,6 +787,8 @@ struct ShelfVideoCard: View {
     let card: ShelfCard
     var preferTrack: Bool = false
     let width: CGFloat
+    /// A widescreen card in a mixed shelf keeps normal playback.
+    var videoShelf: String? = nil
     @Environment(PlaybackController.self) private var controller
     /// Whether the pointer is over the card; see [ShelfCardView].
     @State private var hovering = false
@@ -776,7 +803,7 @@ struct ShelfVideoCard: View {
     }
 
     var body: some View {
-        ShelfCardTap(card: card, preferTrack: preferTrack) {
+        ShelfCardTap(card: card, preferTrack: preferTrack, videoShelf: videoShelf) {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: card.thumbnailUrl, data: nil, side: width, fill: true)
                     .frame(width: width, height: artHeight)
@@ -1011,7 +1038,7 @@ struct HeroShelf: View {
 /// leads when there are picks to show, and Speed Dial leads them both unless
 /// the listener has placed its shelf in the Home editor.
 struct HomeFeedContent: View {
-    @Environment(AppModel.self) private var appModel
+    let feedID: UUID
     let shelves: [FeedShelf]
     let topPicks: [TopPick]
     let topPicksLoading: Bool
@@ -1072,18 +1099,8 @@ struct HomeFeedContent: View {
                 TopPicksSkeleton(inset: inset)
             }
 
-        case HomeLayout.listenTogether:
-            Button { appModel.listenTogetherPresented = true } label: {
-                Label("Listen together", systemImage: "person.2.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(.tint.opacity(0.1), in: .rect(cornerRadius: 16))
-                    .overlay(alignment: .trailing) { Image(systemName: "chevron.right").padding() }
-            }
-            .buttonStyle(.plain)
         case HomeLayout.findYourMood:
-            FindYourMoodShelf(inset: inset)
+            FindYourMoodShelf(inset: inset).id(feedID)
 
         default:
             if let shelf = shelf(for: section.key) {
