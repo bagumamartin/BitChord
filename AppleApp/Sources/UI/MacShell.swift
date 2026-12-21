@@ -164,6 +164,15 @@ private struct MacAccountToolbarButton: View {
     @Environment(AuthController.self) private var auth
     @Environment(\.macAccountSheet) private var isPresented
 
+    @MainActor
+    private static func toolbarIcon(_ image: Image) -> NSImage? {
+        let renderer = ImageRenderer(content: image.resizable().scaledToFill()
+            .frame(width: 24, height: 24).clipShape(Circle()))
+        renderer.scale = 2
+        guard let pixels = renderer.cgImage else { return nil }
+        return NSImage(cgImage: pixels, size: NSSize(width: 24, height: 24))
+    }
+
     var body: some View {
         Menu {
             Button(auth.signedIn ? "Account and Profiles" : "Sign In", systemImage: "person.crop.circle") {
@@ -172,12 +181,16 @@ private struct MacAccountToolbarButton: View {
         } label: {
             Group {
                 if auth.signedIn, let photo = auth.accountPhotoUrl {
-                    // Mounted in the titlebar: the toolbar draws the glass on
-                    // Liquid Glass systems, and the loaded photo is bounded at
-                    // the image itself, so neither the picture nor a second
-                    // glass lens can escape the item (see `AvatarHost`).
-                    Avatar(url: photo, name: auth.accountName ?? "Account", side: 24, host: .macToolbar)
-                        .clipShape(Circle())
+                    // AppKit can extract the original image from a Menu label,
+                    // bypassing SwiftUI's frame and clip. Give it only the crop.
+                    AsyncImage(url: URL(string: photo)) { phase in
+                        if let image = phase.image, let icon = Self.toolbarIcon(image) {
+                            Image(nsImage: icon).renderingMode(.original)
+                        } else {
+                            Avatar(url: nil, name: auth.accountName ?? "Account", side: 24, host: .macToolbar)
+                        }
+                    }
+                    .frame(width: 24, height: 24)
                 } else if auth.signedIn, let name = auth.accountName, !name.isEmpty {
                     Avatar(url: nil, name: name, side: 24, host: .macToolbar)
                         .clipShape(Circle())
@@ -385,7 +398,7 @@ struct MacInspectorPane: View {
             case .lyrics:
                 MacLyricsInspector()
             case .queue:
-                UpNextPane(showsCurrentTrackHeader: true)
+                UpNextPane()
             }
         }
         .background {

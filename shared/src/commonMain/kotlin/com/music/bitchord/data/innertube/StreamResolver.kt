@@ -364,7 +364,28 @@ internal fun validateFirstMediaRange(response: RawHttpBytes, expectedMimeType: S
             "Invalid first media range: HTTP ${response.status}, content-type ${response.contentType ?: "missing"}"
         )
     }
+    // Reject a broken WebM before ready() exposes it to the gapless deck.
+    // The existing invalid-range path can still remint or change clients here.
+    if (!bytes.hasValidWebmOpening(response.contentType ?: expectedMimeType)) {
+        throw InvalidFirstMediaRangeException(response.status, "Invalid first media range: missing WebM Segment")
+    }
     return bytes
+}
+
+private fun ByteArray.hasValidWebmOpening(mime: String?): Boolean {
+    fun octet(i: Int) = this[i].toInt() and 255
+    val ebml = octet(0) == 0x1a && octet(1) == 0x45 && octet(2) == 0xdf && octet(3) == 0xa3
+    if (!ebml) return mime?.substringBefore(';')?.trim()?.endsWith("/webm", ignoreCase = true) != true
+    // EBML sizes use a leading width bit followed by up to 56 payload bits.
+    val first = octet(4)
+    if (first == 0) return false
+    val width = first.countLeadingZeroBits() - 23
+    var length = (first and (255 shr width)).toLong()
+    for (i in 1 until width) length = (length shl 8) or octet(4 + i).toLong()
+    if (length > size - 8 - width) return false
+    val start = 4 + width + length.toInt()
+    return octet(start) == 0x18 && octet(start + 1) == 0x53 &&
+        octet(start + 2) == 0x80 && octet(start + 3) == 0x67
 }
 
 internal const val MIN_FIRST_RANGE_BYTES = 4 * 1024

@@ -143,5 +143,16 @@ check("the switch on keeps the gate open regardless of the one-shot", auto.canRe
 auto.setTrack("V7")
 check("the switch on keeps the gate open after the one-shot track ends", auto.canRequest)
 
+var station = VideoSurfaceState()
+station.requestAutoVideo("live")
+station.resolvingId = "live"
+station.surfaceAppeared(videoId: "live")
+check("station awaits source even with a visible picture request", station.awaitingSource && station.canRequest)
+station.setTrack("other")
+check("an abandoned resolution cannot hold another track", !station.awaitingSource)
+station.setTrack("live")
+station.resolvingId = nil
+check("resolved playback releases the video gate", !station.awaitingSource)
+
 print(failures == 0 ? "\nall \(checks) checks passed" : "\n\(failures) of \(checks) checks FAILED")
 exit(failures == 0 ? 0 : 1)

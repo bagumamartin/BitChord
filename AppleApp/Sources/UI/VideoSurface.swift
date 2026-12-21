@@ -42,10 +42,33 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
 
     private override init() { super.init() }
 
-    var player: AVPlayer { controller.player }
+    // Live HLS already carries synchronized picture and sound. Never seek
+    // a separate VOD player against the broadcast's moving time window.
+    private weak var livePlayer: AVPlayer?
+    private var liveVideoId: String?
+
+    func attachLive(_ player: AVPlayer, videoId: String) {
+        stop()
+        if aheadId == videoId {
+            aheadTask?.cancel()
+            aheadTask = nil
+            aheadId = nil
+        }
+        preparedAhead = nil
+        liveVideoId = videoId
+        livePlayer = player
+        finishSourceResolution(videoId)
+    }
+
+    private var activeLivePlayer: AVPlayer? {
+        guard liveVideoId == gate.trackId, livePlayer?.currentItem != nil else { return nil }
+        return livePlayer
+    }
+
+    var player: AVPlayer { activeLivePlayer ?? controller.player }
     var state: VideoSideController.State { controller.state }
     /// Whether a surface should draw the picture instead of the artwork.
-    var showsVideo: Bool { side != nil && controller.state == .ready }
+    var showsVideo: Bool { activeLivePlayer != nil ? gate.canRequest && networkAllowed : side != nil && controller.state == .ready }
     /// Until the picture is on screen, not just until it is chosen: the
     /// player can still be filling its buffer after the map is ready.
     var isLoading: Bool { preparing || (side != nil && controller.state == .loading) }
@@ -217,7 +240,23 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     /// A surface asked to show a track: resolve only the one it needs, and only
     /// once. A nil side (an art track) or a failure is remembered for this
     /// track, so a body pass cannot turn into a request loop.
+    func beginSourceResolution(_ id: String?) {
+        gate.resolvingId = id
+        if gate.awaitingSource { stop() }
+    }
+
+    func finishSourceResolution(_ id: String?) {
+        guard let id, gate.resolvingId == id else { return }
+        gate.resolvingId = nil
+        if gate.trackId == id { reconcile() }
+    }
+
     private func reconcile() {
+        if gate.awaitingSource {
+            stop()
+            return
+        }
+        if activeLivePlayer != nil { return }
         if gate.enabled {
             let state = "surfaces=\(gate.surfaces) active=\(gate.active) track=\(gate.trackId ?? "none") mounted=\(mountedId ?? "none")"
             if state != lastGateLog {
@@ -812,8 +851,10 @@ extension PlaybackController {
     /// track change or when the switch is turned off.
     ///
     func playVideoShelfEntry(_ entry: QueueEntry, context: String? = nil, appModel: AppModel) {
-        VideoPlayback.shared.requestAutoVideo(for: entry.videoId)
+        // Establish the loading gate before a repeated tap can mount a
+        // prepared video for the previously selected station.
         playRadio(entry, context: context)
+        VideoPlayback.shared.requestAutoVideo(for: entry.videoId)
         appModel.nowPlayingPresented = true
     }
 }

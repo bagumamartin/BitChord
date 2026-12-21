@@ -45,6 +45,8 @@ extension PlaybackController {
 
         enum Origin: String, Sendable { case local, cache, youtube, substitute, other }
 
+        var isLiveHLS: Bool { origin == .youtube && codec == "Live HLS" }
+
         var format: QualityUpgrade.Format {
             QualityUpgrade.Format(
                 codec: codec,
@@ -526,6 +528,12 @@ extension PlaybackController {
         var resolvedAt = ProcessInfo.processInfo.systemUptime
         var rangeRetry = 0
         while true {
+            if stream.mimeType.lowercased() == "application/vnd.apple.mpegurl" {
+                // A rolling playlist has no final byte or fixed duration.
+                return ResolvedSource(source: stream.url, headers: [:], kbps: 0, codec: "Live HLS",
+                    clientName: stream.clientName, resolutionAt: resolvedAt,
+                    origin: .youtube, youtubeVideoId: videoId)
+            }
             if let seconds = stream.durationSeconds, seconds > 0 {
                 streamGate.lock.withLock { streamGate.durations[videoId] = seconds }
             }
@@ -819,6 +827,7 @@ extension PlaybackController {
         // Capture before the transfer starts. If the listener clears cache while
         // this transfer is in flight, its later callbacks cannot repopulate it.
         let cacheGeneration = await StreamFileCache.shared.generationToken()
+        let rangeStarted = ProcessInfo.processInfo.systemUptime
         let requestID = "playback:" + UUID().uuidString
         streamGate.lock.withLock { streamGate.requests[requestID] = (videoId, nil) }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
@@ -835,9 +844,13 @@ extension PlaybackController {
                     DiskCache.allowLockedPlayback(URL(fileURLWithPath: path))
                     streamGate.lock.withLock { streamGate.requests[requestID]?.path = path }
                     streamGate.lock.withLock { streamGate.growing[videoId] = path; streamGate.growingQuality[videoId] = qualityIdentity; streamGate.growingKbps[videoId] = kbps }
+                    // The gate already publishes the playable path. Cache
+                    // bookkeeping can queue behind a full-file verification.
+                    let elapsed = ProcessInfo.processInfo.systemUptime - rangeStarted
+                    continuation.resume(returning: path)
                     Task {
+                        PlaybackDebugLog.shared.record(String(format: "latency: opening range %.0fms", elapsed * 1000), about: videoId)
                         await StreamFileCache.shared.noteGrowing(videoId: videoId, path: path, kbps: kbps, quality: qualityIdentity, relativeLoudnessDb: relativeLoudnessDb, youtubeVideoId: youtubeVideoId, durationSeconds: durationSeconds, generation: cacheGeneration)
-                        continuation.resume(returning: path)
                     }
                 } else {
                     continuation.resume(throwing: InnertubeStreamResolver.StreamError(

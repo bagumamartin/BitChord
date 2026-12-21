@@ -298,7 +298,7 @@ extension NowPlayingView {
     /// The selected content pane, filling the portrait stage or the requested
     /// portion of a compact landscape layout.
     @ViewBuilder
-    func panel(showsQueueCurrentTrackHeader: Bool = true) -> some View {
+    func panel() -> some View {
         switch pane {
         case .main:
             Color.clear
@@ -338,7 +338,6 @@ extension NowPlayingView {
             )
         case .queue:
             UpNextPane(
-                showsCurrentTrackHeader: showsQueueCurrentTrackHeader,
                 onOpenLyrics: { pane = .lyrics }
             )
         }

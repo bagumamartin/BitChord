@@ -400,7 +400,7 @@ extension PlaybackController {
                 }
                 guard stillQueueTarget else { return }
                 let resolved = outcome.source
-                guard !PlaybackCodecCapabilities.shared.canRenderDolby(codec: resolved.codec, headers: resolved.headers) else { return }
+                guard !resolved.isLiveHLS, !PlaybackCodecCapabilities.shared.canRenderDolby(codec: resolved.codec, headers: resolved.headers) else { return }
                 let incomingDuration = next.durationSeconds > 0
                     ? next.durationSeconds : Double(resolved.durationSec ?? 0)
                 let declaredDuration = incomingDuration > 0 ? incomingDuration : nil

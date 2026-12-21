@@ -217,7 +217,7 @@ extension NowPlayingView {
                     }
                     .transition(.opacity)
                 case .lyrics, .queue:
-                    panel(showsQueueCurrentTrackHeader: true)
+                    panel()
                         .transition(.opacity)
                 }
             }
@@ -303,7 +303,6 @@ extension NowPlayingView {
                 Group {
                     if pane == .queue {
                         UpNextPane(
-                            showsCurrentTrackHeader: false,
                             onOpenLyrics: { pane = .lyrics }
                         )
                             .transition(.opacity)

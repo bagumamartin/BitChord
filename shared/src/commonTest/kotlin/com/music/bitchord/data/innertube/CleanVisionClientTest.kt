@@ -30,6 +30,24 @@ class CleanVisionClientTest {
         }
     }
 
+    @Test fun liveStationRequiresARollingPlaylist() = runTest {
+        fixture {
+            CleanVisionClient.mintVisitor = { "visitor" }
+            var manifest = "https://manifest.googlevideo.com/api/manifest/hls_playlist/test.m3u8"
+            CleanVisionClient.transport = { _, _ ->
+                """{"playabilityStatus":{"status":"OK"},
+                    "videoDetails":{"isLiveContent":true,"lengthSeconds":"0"},
+                    "streamingData":{"hlsManifestUrl":"$manifest",
+                    "adaptiveFormats":[${format(140, "audio/mp4", 144000, media + "140")}]}}"""
+            }
+            val live = assertIs<CleanVisionClient.Outcome.Served>(CleanVisionClient.resolve("station", 256))
+            assertEquals(manifest, live.stream.url)
+            assertEquals("application/vnd.apple.mpegurl", live.stream.mimeType)
+            manifest = "https://manifest.googlevideo.com.invalid/test.m3u8"
+            assertIs<CleanVisionClient.Outcome.Declined>(CleanVisionClient.resolve("station", 256))
+        }
+    }
+
     @Test fun servesThePlainAudioUrlAndKeepsItsVisitorWhileItWorks() = runTest {
         fixture {
             var minted = 0

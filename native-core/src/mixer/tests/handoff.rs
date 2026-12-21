@@ -1281,3 +1281,28 @@ fn loopmix_cancellation_bails_cleanly_mid_mix() {
         "outgoing should be retiring"
     );
 }
+
+#[test]
+fn failed_progressive_end_holds_current_for_recovery() {
+    let path = std::env::temp_dir().join(format!("bitchord-short-{}.wav", std::process::id()));
+    test_wav(&path, 0.1, 440.0);
+    let mut state = armed_test_state(&path, &path, Phase::Arming);
+    state.transition = None;
+    let events = std::sync::Arc::new(RecordedEvents::default());
+    state.events = events.clone();
+    state.queue_target_ms = 700;
+    let marker = format!("{}.failed", path.display());
+    std::fs::write(&marker, []).unwrap();
+    let (mut ring, _consumer) = rtrb::RingBuffer::new(65536);
+    for _ in 0..16 {
+        super::super::render::render_available(&mut state, &mut ring);
+    }
+    assert!(!state.playing);
+    assert!(state.current.as_ref().unwrap().finished);
+    assert!(state.incoming.is_some());
+    assert_eq!(&*events.errors.lock().unwrap(), &["progressive download failed"]);
+    assert!(events.ended.lock().unwrap().is_empty());
+    assert!(events.handoffs.lock().unwrap().is_empty());
+    std::fs::remove_file(marker).unwrap();
+    std::fs::remove_file(path).unwrap();
+}

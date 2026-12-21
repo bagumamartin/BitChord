@@ -80,6 +80,7 @@ extension PlaybackController {
         automixCueSeconds = nil
         let wasAudible = state == .playing || (state == .paused && engineLoadedId != nil)
         playingIndex = index
+        VideoPlayback.shared.beginSourceResolution(entry.videoId)
         current = entry
         historyVideoID = youtubeVideoID(for: entry)
         let outgoingPosition = position
@@ -122,7 +123,7 @@ extension PlaybackController {
         let loadSubmissionGate = self.loadSubmissionGate
         let prefs = ResolvePrefs.current()
         let resume = startAt ?? 0
-        let task = Task.detached(priority: .utility) {
+        let task = Task.detached(priority: .userInitiated) {
             do {
                 // In particular, after a cold restore the output task and the
                 // track resolver used to race. A quick local/cache resolve
@@ -139,6 +140,9 @@ extension PlaybackController {
                     )
                     outcome = try await Self.bufferPreparedSource(selected, mediaId: entry.id)
                 }
+                let sourceReady = ProcessInfo.processInfo.systemUptime
+                PlaybackDebugLog.shared.record(String(format: "latency: tap→playable source %.0fms",
+                    (sourceReady - latencyStartedAt) * 1000), about: entry.id)
                 let stillCurrent = await MainActor.run { [weak self] in
                     self?.playGeneration == generation
                 }
@@ -146,6 +150,9 @@ extension PlaybackController {
                 await MainActor.run { [weak self] in
                     guard let self, self.playGeneration == generation else { return }
                     self.noteResolved(entry, outcome: outcome, prefs: prefs)
+                    if !outcome.source.isLiveHLS {
+                        VideoPlayback.shared.finishSourceResolution(entry.videoId)
+                    }
                 }
                 let resolved = outcome.source
                 if OfflinePlaybackPolicy.isEnabled,
@@ -167,9 +174,9 @@ extension PlaybackController {
                         return
                     }
                 }
-                if PlaybackCodecCapabilities.shared.canRenderDolby(codec: resolved.codec, headers: resolved.headers) {
+                if resolved.isLiveHLS || PlaybackCodecCapabilities.shared.canRenderDolby(codec: resolved.codec, headers: resolved.headers) {
                     _ = try await AudioSessionManager.activate(preferredSampleRate: nil)
-                    try await self.loadDolby(resolved, entry: entry, index: index, start: resume, generation: generation)
+                    try await self.loadDolby(resolved, entry: entry, index: index, start: resolved.isLiveHLS ? 0 : resume, generation: generation)
                     return
                 }
                 // Manual loads cut: no Automix planning on this path. The
@@ -188,6 +195,8 @@ extension PlaybackController {
                     source: resolved.source,
                     headers: resolved.headers
                 )
+                PlaybackDebugLog.shared.record(String(format: "latency: source→probe complete %.0fms",
+                    (ProcessInfo.processInfo.systemUptime - sourceReady) * 1000), about: entry.id)
                 let currentAfterProbe = await MainActor.run { [weak self] in
                     self?.playGeneration == generation
                 }
@@ -281,8 +290,12 @@ extension PlaybackController {
         applySpatialPreference()
         do {
             let info = try await renderer.prepare(source: source.source, title: entry.title, artist: entry.artist,
-                codec: source.codec, headers: source.headers, startAt: start, claimedKbps: UInt32(max(0, source.kbps)))
+                codec: source.codec, headers: source.headers, startAt: start, claimedKbps: UInt32(max(0, source.kbps)),
+                formatFallback: source.isLiveHLS ? .init(codec: "Live HLS", sampleRate: 0, channels: 0, kbps: 0) : nil)
             guard playGeneration == generation, dolbyRenderer === renderer else { renderer.stop(); return }
+            if source.isLiveHLS, let player = renderer.player {
+                VideoPlayback.shared.attachLive(player, videoId: entry.videoId ?? entry.id)
+            }
             renderer.onEnd = { [weak self, weak renderer] in
                 guard let self, self.playGeneration == generation, self.dolbyRenderer === renderer else { return }
                 self.handleTrackEnded(.natural, source: source.source)
@@ -290,7 +303,7 @@ extension PlaybackController {
             renderer.onFailure = { [weak self, weak renderer] in
                 guard let self, self.playGeneration == generation, self.dolbyRenderer === renderer else { return }
                 self.pausePlayback()
-                self.lastError = "The Dolby source stopped serving playable audio."
+                self.lastError = source.isLiveHLS ? "The live broadcast stopped playing." : "The Dolby source stopped serving playable audio."
             }
             prepareNowPlayingForPlayback(entry: entry, duration: info.durationSeconds, position: start)
             let hold = holdAfterLoad

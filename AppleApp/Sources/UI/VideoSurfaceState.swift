@@ -16,6 +16,11 @@ struct VideoSurfaceState: Equatable {
     /// arrives or the switch is turned off.
     private(set) var autoVideoId: String?
 
+    // A broadcast supplies its own picture. Wait for the audio resolver
+    // before starting a separate, seekable video request.
+    var resolvingId: String?
+    var awaitingSource: Bool { resolvingId != nil && resolvingId == trackId }
+
     /// Whether a video-side request is allowed at all.
     var canRequest: Bool {
         (enabled || autoVideoId == trackId) && (surfaces > 0 || pictureInPictureActive) &&

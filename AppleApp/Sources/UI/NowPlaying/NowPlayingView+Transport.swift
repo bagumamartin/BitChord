@@ -20,25 +20,30 @@ extension NowPlayingView {
     /// times, instead of on a line of its own above the deck.
     func positionControls(showsStatus: Bool) -> some View {
         VStack(spacing: 6) {
-            ThinSlider(
-                value: controller.position,
-                maximum: controller.duration,
-                mixing: controller.smartMixInProgress,
-                transitionWindow: controller.smartTransitionWindow.flatMap { w in
-                    w.end > w.start ? w.start...w.end : nil
-                },
-                bestPartFraction: controller.bestPartMs.flatMap { ms in
-                    guard controller.duration > 0 else { return nil }
-                    let fraction = (Double(ms) / 1000.0) / controller.duration
-                    return fraction > 0 && fraction < 1 ? fraction : nil
-                },
-                onEditingChanged: { controller.seek(to: $0) },
-                onDraggingChanged: { dragging in
-                    lyricsScrubbing = dragging
-                    if !dragging { lyricsControlActivity += 1 }
-                }
-            )
-            .tint(.white)
+            if isLiveBroadcast {
+                Capsule().fill(.white.opacity(0.26)).frame(height: 2)
+                    .accessibilityHidden(true)
+            } else {
+                ThinSlider(
+                    value: controller.position,
+                    maximum: controller.duration,
+                    mixing: controller.smartMixInProgress,
+                    transitionWindow: controller.smartTransitionWindow.flatMap { w in
+                        w.end > w.start ? w.start...w.end : nil
+                    },
+                    bestPartFraction: controller.bestPartMs.flatMap { ms in
+                        guard controller.duration > 0 else { return nil }
+                        let fraction = (Double(ms) / 1000.0) / controller.duration
+                        return fraction > 0 && fraction < 1 ? fraction : nil
+                    },
+                    onEditingChanged: { controller.seek(to: $0) },
+                    onDraggingChanged: { dragging in
+                        lyricsScrubbing = dragging
+                        if !dragging { lyricsControlActivity += 1 }
+                    }
+                )
+                .tint(.white)
+            }
 
             HStack(spacing: 8) {
                 // Equal-width time columns keep the caption on the true centre.
@@ -74,13 +79,25 @@ extension NowPlayingView {
                         .accessibilityLabel(status)
                     Spacer(minLength: 0)
                 }
-                Text(trailingTimeLabel)
+                if isLiveBroadcast {
+                    HStack(spacing: 4) {
+                        Circle().fill(.red).frame(width: 6, height: 6)
+                        Text("LIVE").bold()
+                    }
                     .frame(minWidth: 48, alignment: .trailing)
+                } else {
+                    Text(trailingTimeLabel)
+                        .frame(minWidth: 48, alignment: .trailing)
+                }
             }
             .font(.caption.monospacedDigit().weight(.medium))
             .foregroundStyle(.white.opacity(0.7))
             .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
         }
+    }
+
+    private var isLiveBroadcast: Bool {
+        controller.dolbyRenderer != nil && controller.nerd?.codec == "Live HLS"
     }
 
     /// The trailing timestamp: remaining time by default, or the track's total
@@ -90,7 +107,7 @@ extension NowPlayingView {
     /// number they asked for.
     private var trailingTimeLabel: String {
         guard controller.duration > 0 else {
-            return showTotalDuration ? "0:00" : "-0:00"
+            return "—"
         }
         if showTotalDuration {
             return Self.timestamp(controller.duration)

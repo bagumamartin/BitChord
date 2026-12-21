@@ -11,15 +11,13 @@ import AVFAudio
 import AppKit
 #endif
 
-/// Queue column. The current song stays in the compact player header when
-/// there is no neighbouring player column (portrait); wide layouts already have
-/// that information beside the queue, so they omit the duplicate header.
+/// Queue column. The current song stays in the compact header at the top on
+/// every platform; the scrolling list contains only history and upcoming tracks.
 struct UpNextPane: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
 
-    var showsCurrentTrackHeader = true
     var onOpenLyrics: () -> Void = {}
     @State private var hasScrolledOnce = false
     @State private var queueSearch = ""
@@ -43,8 +41,8 @@ struct UpNextPane: View {
     @State private var playlistPickerEntries: [QueueEntry] = []
     @State private var showingPlaylistPicker = false
 
-    /// The queue list, one layout on every platform: "Queue" with its search
-    /// pill and Clear, a "Now playing" section for the current track, "Up next"
+    /// The queue list, one layout on every platform: the current-track header,
+    /// playback pills, "Queue" with its search pill and Clear, then "Up next"
     /// with drag handles left and remove buttons right, and the AutoPlay
     /// section. iPad and mac used to render a separate "Continue Playing"
     /// list (no sections, swipe-only delete); the two layouts disagreed about
@@ -56,13 +54,9 @@ struct UpNextPane: View {
 
     private var queueList: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // The big current-track header (artwork, like, menu) only where
-            // the artwork column is absent. iPad landscape and mac show all
-            // of that on the left already; repeating it here doubles the
-            // song, the like and the menu.
-            if showsCurrentTrackHeader {
-                queueHeader
-            }
+            // The current-track header (artwork, like, menu) stays at the top
+            // on every platform. The list below never repeats the current song.
+            queueHeader
             playbackControlPills
             // "Queue" with its search pill and Clear on one row, every
             // platform. The pill morphs into the field in place rather than
@@ -149,15 +143,10 @@ struct UpNextPane: View {
                                 }
                             }
                         }
-                        if controller.current != nil {
-                            Text("Now playing")
-                                .font(.headline.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .padding(.top, 12)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                                .listRowInsets(EdgeInsets(top: 12, leading: 24, bottom: 6, trailing: 24))
-                            currentQueueRow
+                        if showQueueHistory {
+                            // History used to end at the current-track row.
+                            // Keep that scroll boundary without drawing the song twice.
+                            queueUpcomingAnchor
                         }
                         if !filteredManualUpcoming.isEmpty {
                             sectionHeader("Up next", accessibilityTitle: "Up next", count: filteredManualUpcoming.count, expanded: $manualExpanded, topPadding: 16, section: .manual)
@@ -212,10 +201,10 @@ struct UpNextPane: View {
                     .onChange(of: controller.playingIndex) { _, _ in
                         if hasScrolledOnce {
                             withAnimation {
-                                proxy.scrollTo(showQueueHistory ? "nowPlaying" : "queueTop", anchor: .top)
+                                proxy.scrollTo(showQueueHistory ? "queueUpcomingAnchor" : "queueTop", anchor: .top)
                             }
                         } else {
-                            proxy.scrollTo(showQueueHistory ? "nowPlaying" : "queueTop", anchor: .top)
+                            proxy.scrollTo(showQueueHistory ? "queueUpcomingAnchor" : "queueTop", anchor: .top)
                             hasScrolledOnce = true
                         }
                     }
@@ -223,13 +212,13 @@ struct UpNextPane: View {
                         guard showQueueHistory else { return }
                         Task { @MainActor in
                             await Task.yield()
-                            proxy.scrollTo("nowPlaying", anchor: .top)
+                            proxy.scrollTo("queueUpcomingAnchor", anchor: .top)
                             hasScrolledOnce = true
                         }
                     }
                     .onChange(of: showQueueHistory) { _, enabled in
                         guard enabled else { return }
-                        withAnimation { proxy.scrollTo("nowPlaying", anchor: .top) }
+                        withAnimation { proxy.scrollTo("queueUpcomingAnchor", anchor: .top) }
                     }
                 }
             }
@@ -381,45 +370,15 @@ struct UpNextPane: View {
         showingPlaylistPicker = true
     }
 
-    private var currentQueueRow: some View {
-        Button {
-            let at = controller.playingIndex
-            if controller.queue.indices.contains(at) {
-                controller.playQueueItem(at: at)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                ArtworkView(entry: controller.current, side: 40)
-                    .clipShape(.rect(cornerRadius: 6, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(controller.current?.title ?? "")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if controller.current?.isExplicit == true {
-                            ExplicitMark(color: .white.opacity(0.65), size: 12)
-                        }
-                    }
-                    ArtistCreditText(
-                        credit: controller.current?.artist ?? "",
-                        artistId: controller.current?.artistId,
-                        font: .caption,
-                        color: .white.opacity(0.65)
-                    )
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "waveform")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white)
-                    .accessibilityLabel("Now playing")
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .id("nowPlaying")
+    /// Keeps the history-to-upcoming scroll boundary without rendering a
+    /// second current-track row.
+    private var queueUpcomingAnchor: some View {
+        Color.clear
+            .frame(height: 0)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            .id("queueUpcomingAnchor")
     }
 
     private var historyRows: [QueueRow] {

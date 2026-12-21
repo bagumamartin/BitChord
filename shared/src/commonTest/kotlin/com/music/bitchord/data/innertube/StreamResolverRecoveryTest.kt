@@ -24,6 +24,21 @@ class StreamResolverRecoveryTest {
     private fun stream(id: String) = StreamResolver.ResolvedStream(
         "https://media.invalid/$id", 128, "audio/mp4", mapOf("User-Agent" to "synthetic-profile"))
 
+    @Test
+    fun webmRequiresSegmentAtDeclaredHeaderEnd() {
+        val bytes = ByteArray(MIN_FIRST_RANGE_BYTES)
+        val response = RawHttpBytes(206, bytes, "audio/webm")
+        assertFailsWith<InvalidFirstMediaRangeException> { validateFirstMediaRange(response) }
+        byteArrayOf(0x1a, 0x45, 0xdf.toByte(), 0xa3.toByte(), 0x40, 2, 0, 0,
+            0x18, 0x53, 0x80.toByte(), 0x67).copyInto(bytes)
+        assertContentEquals(bytes, validateFirstMediaRange(response))
+        bytes[5] = 3
+        assertFailsWith<InvalidFirstMediaRangeException> { validateFirstMediaRange(response) }
+        bytes[4] = 0x01
+        bytes[5] = 0xff.toByte()
+        assertFailsWith<InvalidFirstMediaRangeException> { validateFirstMediaRange(response) }
+    }
+
     @Test fun openingRangeMustBePartialMediaAndCannotAcceptTruncatedFullBody() {
         val bytes = ByteArray(MIN_FIRST_RANGE_BYTES) { 7 }
         assertContentEquals(bytes, validateFirstMediaRange(RawHttpBytes(206, bytes, "audio/mp4")))

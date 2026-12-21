@@ -82,6 +82,24 @@ fn diagnostic_stage_signature(state: &MixerState) -> u32 {
     signature
 }
 
+// A failed progressive download publishes .complete to wake blocked readers.
+// Even a clean packet boundary can therefore be a transport failure. Keep
+// the current source selected until the controller drains the recovery event.
+fn hold_failed_download(state: &mut MixerState) -> bool {
+    let Some(voice) = state.current.as_ref().filter(|v| v.finished) else {
+        return false;
+    };
+    let source = &voice.info.source;
+    if !source.starts_with('/') || !std::path::Path::new(&format!("{source}.failed")).exists() {
+        return false;
+    }
+    if state.playing {
+        state.playing = false;
+        state.events.source_error(source.clone(), "progressive download failed".into());
+    }
+    true
+}
+
 /// Renders while the ring has room for a chunk.
 pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>) {
     if state.underrun_counter.is_some()
@@ -102,6 +120,9 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
     let mut dry_scratch = std::mem::take(&mut state.effect_dry_scratch);
     let mut retiring_storage = std::mem::take(&mut state.retiring_scratch);
     loop {
+        if hold_failed_download(state) {
+            break;
+        }
         // Maintenance, evaluated per chunk rather than once per top-up.
         //
         // These decisions are about where the *audible* playhead is — arm the
@@ -233,6 +254,9 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                     voice.mix_into(&frames, &mut scratch, voice.gain, state.loudness_enabled);
                 }
             }
+        }
+        if hold_failed_download(state) {
+            break;
         }
         for voice in state.current.iter_mut().chain(state.incoming.iter_mut()) {
             if let Some(error) = voice.decode_error.take() {
@@ -532,6 +556,9 @@ pub(super) fn render_bitperfect_available(state: &mut MixerState, ring: &mut Pro
                 0
             }
         };
+        if hold_failed_download(state) {
+            break;
+        }
         if let Some(voice) = &mut state.current {
             if let Some(error) = voice.decode_error.take() {
                 state.events.source_error(voice.info.source.clone(), error);

@@ -111,6 +111,20 @@ internal object CleanVisionClient {
             ?: return Outcome.Declined("response:not_json")
         val status = ((response["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull
         if (status != "OK") return Outcome.Declined("playability:${status ?: "missing"}")
+        // An adaptive URL for an active broadcast returns a single fragment.
+        // Archived broadcasts have a duration and still use ordinary playback.
+        val video = response["videoDetails"] as? JsonObject
+        if ((video?.get("isLive") as? JsonPrimitive)?.contentOrNull == "true" ||
+            ((video?.get("isLiveContent") as? JsonPrimitive)?.contentOrNull == "true" &&
+                ((video?.get("lengthSeconds") as? JsonPrimitive)?.longOrNull ?: 0) == 0L)) {
+            val data = response["streamingData"] as? JsonObject
+            val manifest = (data?.get("hlsManifestUrl") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.startsWith("https://manifest.googlevideo.com/") }
+                ?: return Outcome.Declined("live:no_manifest")
+            return Outcome.Served(StreamResolver.ResolvedStream(
+                manifest, 0, "application/vnd.apple.mpegurl", emptyMap(), clientName = PROFILE
+            ))
+        }
         val format = StreamResolver.rankForPlayback(response, maxKbps, signatureBroken = false, codecPreference = codecPreference).firstOrNull {
             it.mimeType.startsWith("audio/") && it.url != null && UpstreamPlaybackExtractor.isReadyMediaUrl(it.url)
         } ?: return Outcome.Declined("formats:no_ready_audio_url")

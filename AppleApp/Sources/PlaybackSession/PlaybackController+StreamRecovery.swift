@@ -45,7 +45,10 @@ extension PlaybackController {
     private func stopAfterFailedRecovery(source: String) {
         guard let entry = current, source == loadedSourcePath,
               PlaybackRecoveryPolicy.canRecover(entrySource: entry.source, loadedSource: source, origin: resolvedOrigin[entry.id]?.rawValue),
-              duration <= 0 || playbackPosition < duration - 3 else { return }
+              // A confirmed transfer failure holds the mixer even inside
+              // the final three seconds where automatic retries are disabled.
+              duration <= 0 || playbackPosition < duration - 3 ||
+                FileManager.default.fileExists(atPath: source + ".failed") else { return }
         wakeGrowingReader(source)
         let at = playbackPosition
         pausePlayback()

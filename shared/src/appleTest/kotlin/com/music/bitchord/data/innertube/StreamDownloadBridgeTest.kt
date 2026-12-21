@@ -2,6 +2,7 @@ package com.music.bitchord.data.innertube
 
 import com.music.bitchord.data.settings.YtmCodecPreference
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.delay
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -9,6 +10,37 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StreamDownloadBridgeTest {
+    @Test fun smallOpeningThenShortRefillOnlyForWebmPlayback() {
+        val chunk = 1024L * 1024
+        assertEquals(49152L, StreamDownloadBridge.rangeSize(0, chunk, true))
+        assertEquals(131072L, StreamDownloadBridge.rangeSize(49152, chunk, true))
+        assertEquals(chunk, StreamDownloadBridge.rangeSize(180224, chunk, true))
+        assertEquals(131072L, StreamDownloadBridge.rangeSize(0, chunk, false))
+    }
+
+    @Test fun slowOpeningCanLoseButFastOpeningIsNeverDuplicated() = runTest {
+        var count = 0
+        assertEquals(1, StreamDownloadBridge.openingRange { ++count })
+        assertEquals(1, count)
+        count = 0
+        val winner = StreamDownloadBridge.openingRange {
+            val n = ++count
+            delay(if (n == 1) 8400 else 100)
+            n
+        }
+        assertEquals(2, winner)
+        assertEquals(1300L, testScheduler.currentTime)
+    }
+
+    @Test fun failedSecondAttemptKeepsTheOriginalAlive() = runTest {
+        var count = 0
+        assertEquals(42, StreamDownloadBridge.openingRange {
+            if (++count == 2) error("bad response")
+            delay(1800)
+            42
+        })
+    }
+
     private suspend fun fixture(body: suspend () -> Unit) {
         val extract = StreamResolver.extraction
         val rebuild = StreamResolver.rebuild

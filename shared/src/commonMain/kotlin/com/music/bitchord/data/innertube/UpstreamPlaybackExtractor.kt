@@ -222,6 +222,10 @@ internal object UpstreamPlaybackExtractor {
         codecPreference: YtmCodecPreference,
     ): StreamResolver.ResolvedStream? {
         val stream = extractStream(videoId, maxKbps, codecPreference) ?: return null
+        // A signed-in client may only return a rolling fragment. Ask the
+        // visionOS client for the live playlist before issuing a file URL.
+        val metadata = stream.mediaMetadata
+        if (metadata?.isLive == true && (metadata.durationSeconds ?: 0) <= 0) return null
         check(stream.sabrBootstrap == null) { "This audio engine requires a progressive stream" }
         if (!withinBudget(stream.bitrate, maxKbps)) {
             DebugLog.d("$videoId: upstream ${stream.profileId} exceeded the ${maxKbps}kbps budget")

@@ -23,6 +23,8 @@ require AppleApp/Sources/UI/AccountProfileSheet.swift 'var host: AvatarHost = .f
 require AppleApp/Sources/UI/AccountProfileSheet.swift 'host.drawsOwnPane(liquidGlassOS:'
 require AppleApp/Sources/UI/AccountProfileSheet.swift '.scaledToFill()'
 require AppleApp/Sources/UI/MacShell.swift 'side: 24, host: .macToolbar'
+require AppleApp/Sources/UI/MacShell.swift "Self.toolbarIcon(image)"
+require AppleApp/Sources/UI/MacShell.swift "NSImage(cgImage: pixels, size: NSSize(width: 24, height: 24))"
 require AppleApp/tests/AvatarHostTests.swift 'testMacToolbarAvatarDrawsNoSecondPaneOnLiquidGlass'
 
 binary="$(mktemp "${TMPDIR:-/tmp}/bitchord-avatar-host-tests.XXXXXX")"

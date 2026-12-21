@@ -97,7 +97,7 @@ final class AppleDolbyRenderer {
         guard preparation == revision else { throw CancellationError() }
         guard item.status == .readyToPlay, player === instance else { throw Failure.unavailable }
         var tracks = try await asset.loadTracks(withMediaType: .audio)
-        if tracks.isEmpty {
+        if tracks.isEmpty && codec != "Live HLS" {
             instance.volume = 0
             instance.play()
             for _ in 0..<100 {

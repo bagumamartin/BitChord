@@ -23,6 +23,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.Foundation.NSMutableData
 import platform.Foundation.NSFileManager
@@ -210,24 +211,32 @@ object StreamDownloadBridge {
         }
     }
 
-    /** One bounded opening request; its response is the validation and audio read. */
-    private suspend fun fetchFirstRange(url: String, headers: Map<String, String>): RawHttpBytes? {
-        val startGeneration = networkGeneration.value
-        return coroutineScope {
-            val fetch = async { Http.getBytesRaw(url, headers, FIRST_RANGE_BYTES.toInt(), CHUNK_TIMEOUT_MS) }
-            val watcher = launch {
-                networkGeneration.first { it != startGeneration }
-                fetch.cancel(CancellationException("network changed"))
+    // Only the first playback range gets a second attempt. Both requests
+    // use identical credentials and byte offsets. Only validated bytes win.
+    internal suspend fun <T : Any> openingRange(fetch: suspend () -> T): T = coroutineScope {
+        val first = async { runCatching { fetch() } }
+        val fast = withTimeoutOrNull(1_200) { first.await() }
+        if (fast != null) return@coroutineScope fast.getOrThrow()
+        val second = async { runCatching { fetch() } }
+        try {
+            val (result, other) = select {
+                first.onAwait { it to second }
+                second.onAwait { it to first }
             }
-            try {
-                fetch.await()
-            } catch (e: CancellationException) {
+            result.getOrElse { original ->
                 currentCoroutineContext().ensureActive()
-                null
-            } finally {
-                watcher.cancel()
+                other.await().getOrElse { throw original }
             }
+        } finally {
+            first.cancel()
+            second.cancel()
         }
+    }
+
+    internal fun rangeSize(offset: Long, chunk: Long, webmPlayback: Boolean): Long = when {
+        offset == 0L && webmPlayback -> minOf(chunk, 48L * 1024)
+        offset == 0L || (webmPlayback && offset < FIRST_RANGE_BYTES) -> minOf(chunk, FIRST_RANGE_BYTES)
+        else -> chunk
     }
 
     /** Sleep [millis], or less if the network path changes first. */
@@ -259,6 +268,8 @@ object StreamDownloadBridge {
                 var currentUrl = url
                 var currentHeaders = headers
                 val chunkSize = minOf(PlayerClient.rangeBytesFor(url), 1024L * 1024)
+                val playback = downloadId?.startsWith("playback:") == true && videoId != null
+                val webmPlayback = playback && expectedMimeType?.startsWith("audio/webm", ignoreCase = true) == true
                 var declaredLength = PlayerClient.lengthFromUrl(url)
                 check(declaredLength == null || declaredLength in 1..MAX_BYTES) { "Invalid audio download size" }
                 val tmpDir = NSTemporaryDirectory()
@@ -302,7 +313,7 @@ object StreamDownloadBridge {
                     // The first range is small so the decoder has its header and
                     // first frames in a fraction of the time a full range takes;
                     // first sound waits on this one request and nothing else.
-                    val want = minOf(if (offset == 0L) minOf(FIRST_RANGE_BYTES, chunkSize) else chunkSize,
+                    val want = minOf(rangeSize(offset, chunkSize, webmPlayback),
                         declaredLength?.let { it - offset } ?: chunkSize)
                     check(want > 0) { "Invalid audio range offset" }
                     val rangeEnd = offset + want - 1
@@ -310,11 +321,15 @@ object StreamDownloadBridge {
 
                     val data = try {
                         if (offset == 0L) {
-                            val response = fetchFirstRange(currentUrl, rangeHeaders) ?: throw NetworkChanged()
-                            if (response.status in REFUSAL_CODES) throw HttpStatusException(response.status)
-                            if (response.status !in 200..299) throw HttpStatusException(response.status)
-                            val bytes = validateFirstMediaRange(response, expectedMimeType)
-                            declaredLength = validateAppendedRange(response, offset, want, declaredLength)
+                            suspend fun opening(): Pair<ByteArray, Long?> {
+                                val response = fetchRange(currentUrl, rangeHeaders, want.toInt() + 1)
+                                    ?: throw NetworkChanged()
+                                if (response.status !in 200..299) throw HttpStatusException(response.status)
+                                val bytes = validateFirstMediaRange(response, expectedMimeType)
+                                return bytes to validateAppendedRange(response, offset, want, declaredLength)
+                            }
+                            val (bytes, total) = if (playback && failures == 0) openingRange { opening() } else opening()
+                            declaredLength = total
                             bytes
                         } else {
                             val response = fetchRange(currentUrl, rangeHeaders, want.toInt() + 1) ?: throw NetworkChanged()
