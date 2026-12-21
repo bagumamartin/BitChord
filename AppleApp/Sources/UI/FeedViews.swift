@@ -840,8 +840,8 @@ struct ShelfVideoCard: View {
             .contentShape(.rect)
             .onHover { hovering = $0 }
             .modifier(MacCardHoverLift())
-            .shelfCardContextMenu(card)
         }
+        .shelfCardContextMenu(card)
     }
 }
 
