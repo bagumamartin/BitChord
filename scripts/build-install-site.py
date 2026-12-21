@@ -9,6 +9,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 repo = "bagumamartin/BitChord"
 base = "https://bagumamartin.github.io/BitChord/"
@@ -65,7 +66,8 @@ shutil.copy("artwork/readme/icon.png", out)
 (out / "source.json").write_text(json.dumps(source, indent=2, ensure_ascii=False))
 page = Path("install/index.html").read_text()
 for key, value in dict(version=version, build=build, os=entry["minOSVersion"],
-                       ipa=entry["downloadURL"], source=source["sourceURL"],
+                       ipa=entry["downloadURL"], encoded=quote(entry["downloadURL"], safe=""),
+                       source=source["sourceURL"],
                        size=f'{ipa["size"]/1e6:.1f}', release=release["html_url"]).items():
     page = page.replace("@"+key+"@", html.escape(value))
 (out / "index.html").write_text(page)
