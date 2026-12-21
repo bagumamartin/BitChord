@@ -31,16 +31,6 @@ struct HomeView: View {
             content
                 .navigationTitle(greetingTitle)
                 .toolbar {
-                    if !appModel.nowPlayingPresented && Calendar.current.component(.month, from: Date()) >= 11 {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button {
-                                appModel.replayPresented = true
-                            } label: {
-                                Text("Replay \(String(Calendar.current.component(.year, from: Date())))")
-                                    .font(.caption.bold())
-                            }
-                        }
-                    }
                     #if os(iOS)
                     // Upstream FrostedTopBar's root-page leading BitChord logo.
                     TopBarLeadingItems()
