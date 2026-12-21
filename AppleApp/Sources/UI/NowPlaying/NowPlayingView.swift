@@ -345,24 +345,17 @@ struct NowPlayingView: View {
         PlatformSettings.shared.getBoolean(key: "legacy_mesh_gradient", default: false)
     }
 
-    /// The playback-origin caption under the credits: upstream's
-    /// `playbackOriginText` ("Playing from …"), falling back to the nerd line
-    /// while a lossless lookup is still racing. Nil when hidden or unknown.
-    var songStatusLine: String? {
-        guard !hideSongStatus else { return nil }
-        var parts: [String] = []
-        if let source = controller.playbackSourceName { parts.append(source) }
-        if let nerd = controller.nerd {
-            // The quality badge names the source format: a DSD track shows its
-            // rate and container rather than a generic codec string.
-            if let dsd = DsdTrackFormat.label(codec: nerd.codec, sourcePath: controller.current?.source) {
-                parts.append(dsd)
-            } else {
-                parts.append(QualityUpgrade.Format.isLosslessCodec(nerd.codec) ? "Lossless" : nerd.codec)
-            }
-        }
-        if controller.racingLossless { parts.append("Checking for better audio…") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    var qualityBadge: PlaybackQualityBadge? {
+        guard !hideSongStatus, let entry = controller.current else { return nil }
+        let stats = controller.engineLoadedId == entry.id ? controller.nerd : nil
+        let codec = stats?.codec ?? ""
+        return PlaybackQualityBadge.resolve(
+            codec: codec, kbps: Int(stats?.kbps ?? 0), depth: Int(stats?.bitDepth ?? 0),
+            rate: Int(stats?.sampleRate ?? 0), source: controller.playbackSourceName,
+            dsd: DsdTrackFormat.label(codec: codec, sourcePath: entry.source),
+            lossless: QualityUpgrade.Format.isLosslessCodec(codec),
+            searching: controller.racingLossless && controller.upgradeFor == entry.id
+        )
     }
 
     /// The compact source caption that sits over upstream's full-bleed cover.

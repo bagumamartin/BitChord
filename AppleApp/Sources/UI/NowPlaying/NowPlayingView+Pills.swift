@@ -273,6 +273,18 @@ extension NowPlayingView {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Audio output")
+            .contextMenu {
+                if AudioRouteState.shared.earbuds != nil {
+                    @Bindable var route = AudioRouteState.shared
+                    Picker("Earbud icon", selection: $route.earbudSide) {
+                        Text("Automatic").tag(EarbudIcon.Side.automatic)
+                        Text("Left only").tag(EarbudIcon.Side.left)
+                        Text("Right only").tag(EarbudIcon.Side.right)
+                        Text("Both").tag(EarbudIcon.Side.both)
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
 
             pillDivider
 

@@ -496,3 +496,39 @@ private enum PlayerArtworkBlurCache {
         #endif
     }
 }
+
+#if os(iOS)
+/// Reflect the first rows above the sleeve. The material samples the rendered
+/// hero (including a moving Canvas) across the join without another decoder.
+struct HeroCrown: View {
+    let entry: QueueEntry?
+    let width: CGFloat
+    let inset: CGFloat
+
+    var body: some View {
+        let overlap: CGFloat = 38
+        ZStack(alignment: .top) {
+            ArtworkView(entry: entry, side: width)
+                .frame(width: width, height: inset, alignment: .top)
+                .clipped()
+                .scaleEffect(x: 1, y: -1)
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .frame(height: inset + overlap)
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .white, location: 0),
+                        .init(color: .white, location: inset / (inset + overlap)),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+            LinearGradient(colors: [.black.opacity(0.33), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: inset + overlap)
+        }
+        .frame(width: width, height: inset + overlap)
+        .offset(y: -inset)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif

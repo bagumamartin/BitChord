@@ -50,33 +50,20 @@ extension NowPlayingView {
                 Text(Self.timestamp(controller.position))
                     .frame(minWidth: 48, alignment: .leading)
                 Spacer(minLength: 0)
-                // One understated status slot between the timestamps. Exactly
-                // one of three states shows at a time, by priority: an active
-                // mix, then a lossless lookup in flight, then the settled
-                // source/quality caption (tappable to open the pipeline).
-                if controller.smartMixInProgress {
+                if controller.smartMixInProgress && controller.isPlaying {
                     Text("Mixing…")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                         .accessibilityLabel("Mixing transition in progress")
                     Spacer(minLength: 0)
-                } else if controller.racingLossless {
-                    Text("Checking for better audio…")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityLabel("Checking for better audio")
-                    Spacer(minLength: 0)
-                } else if showsStatus, showsPlaybackStatusLine, let status = songStatusLine {
-                    Button { showPipeline = true } label: { Text(status) }
-                        .buttonStyle(.plain)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityLabel(status)
+                } else if showsStatus, showsPlaybackStatusLine, let badge = qualityBadge {
+                    Button { showPipeline = true } label: {
+                        QualityCaption(badge: badge, reducedMotion: motionReduced)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(badge.title)
+                    .accessibilityHint("Shows the audio pipeline")
                     Spacer(minLength: 0)
                 }
                 if isLiveBroadcast {
@@ -351,7 +338,7 @@ extension NowPlayingView {
         if let tier = controller.analysisTier, !tier.isEmpty { parts.append(tier) }
         if let sources = controller.analysisSources, !sources.isEmpty { parts.append(sources) }
         if let conf = controller.analysisConfidence { parts.append(String(format: "%.0f%% mix", conf * 100)) }
-        if controller.smartMixInProgress { parts.append("Automix") }
+        if controller.smartMixInProgress && controller.isPlaying { parts.append("Automix") }
         // Only when the transition actually cued the track somewhere other than
         // the top — which is now the minority of transitions, so a non-nil value
         // is the interesting one.
@@ -359,5 +346,42 @@ extension NowPlayingView {
             parts.append(String(format: "in at %@", QueueEntry.formatDuration(cue)))
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+private struct QualityCaption: View {
+    let badge: PlaybackQualityBadge
+    let reducedMotion: Bool
+
+    @State private var active = false
+
+    private var label: some View {
+        HStack(spacing: 4) {
+            Image(systemName: badge.symbol).font(.system(size: 13, weight: .medium))
+            Text(badge.title).font(.system(size: 12.5, weight: .medium))
+                .lineLimit(1).minimumScaleFactor(0.82)
+        }
+    }
+
+    var body: some View {
+        label
+        .foregroundStyle(.white.opacity(badge.premium ? 0.7 : 0.45))
+        .opacity(badge.searching && active ? 0.48 : 1)
+        .overlay {
+            if badge.premium && !reducedMotion {
+                GeometryReader { area in
+                    LinearGradient(colors: [.clear, .white.opacity(0.7), .clear],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .offset(x: area.size.width * (active ? 1 : -1))
+                }
+                .mask { label }
+            }
+        }
+        .task(id: [badge.searching, badge.premium, reducedMotion]) {
+            active = false
+            guard !reducedMotion, badge.searching || badge.premium else { return }
+            withAnimation(.easeInOut(duration: badge.searching ? 0.9 : 2.8)
+                .repeatForever(autoreverses: badge.searching)) { active = true }
+        }
     }
 }

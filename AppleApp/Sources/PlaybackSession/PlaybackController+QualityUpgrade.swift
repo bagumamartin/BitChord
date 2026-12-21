@@ -74,7 +74,7 @@ extension PlaybackController {
         let below = prefs.wantLossless && !outcome.source.lossless
         let youtubeWon = outcome.source.origin == .youtube
         let leftover = outcome.leftover
-        if youtubeWon || (outcome.source.origin == .substitute && below) {
+        if !outcome.source.isLiveHLS && (youtubeWon || (outcome.source.origin == .substitute && below)) {
             let pending = QualityUpgrade.settledForLess(
                 mediaId: entry.id,
                 target: QualityUpgrade.Target(
@@ -103,13 +103,15 @@ extension PlaybackController {
                 // stay set forever. Clear it after the timeout if no job took
                 // over.
                 let trackedId = entry.id
+                let selection = playGeneration
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: UInt64(QualityUpgrade.raceTimeoutSeconds * 1_000_000_000))
                     guard let self, !Task.isCancelled else { return }
-                    guard self.current?.id == trackedId, self.upgradeFor != trackedId else { return }
-                    guard QualityUpgrade.isRacing(trackedId) else { return }
-                    QualityUpgrade.onRaceEnd(trackedId)
-                    self.racingLossless = false
+                    guard self.playGeneration == selection, self.current?.id == trackedId,
+                          self.upgradeFor != trackedId else { return }
+                    // isRacing expires stale entries itself. Always publish the result.
+                    self.racingLossless = QualityUpgrade.isRacing(trackedId)
+                    guard !self.racingLossless else { return }
                     self.debugLog.record("racing state cleared: no upgrade job started", about: trackedId)
                 }
             } else {
@@ -173,6 +175,12 @@ extension PlaybackController {
                 return
             }
         }
+        // lookAgain only consumes a pending lookup. Eligibility alone
+        // does not mean there is a source actually being queried.
+        guard QualityUpgrade.isPending(mediaId) else {
+            if upgradeFor != mediaId { racingLossless = false }
+            return
+        }
         if upgradeFor == mediaId { return }
         if QualityUpgrade.isPending(mediaId) {
             debugLog.record("looking again for a better copy", about: mediaId)
@@ -196,6 +204,8 @@ extension PlaybackController {
             return
         }
         let mediaId = entry.id
+        upgradeJobID &+= 1
+        let jobID = upgradeJobID
         upgradeFor = mediaId
         let generation = playGeneration
         // The account session this job started under. An account or channel
@@ -216,7 +226,7 @@ extension PlaybackController {
         let watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(QualityUpgrade.raceTimeoutSeconds * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
-            guard self.upgradeFor == mediaId else { return }
+            guard self.upgradeJobID == jobID, self.upgradeFor == mediaId else { return }
             // Cancel the hung task first, then release the references.
             self.qualityUpgradeTask?.cancel()
             self.upgradeFor = nil
@@ -273,6 +283,7 @@ extension PlaybackController {
                 watchdog.cancel()
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    guard self.upgradeJobID == jobID, self.playGeneration == generation else { return }
                     if self.upgradeFor == mediaId {
                         self.upgradeFor = nil
                         self.qualityUpgradeTask = nil

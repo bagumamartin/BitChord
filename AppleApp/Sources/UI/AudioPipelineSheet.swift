@@ -960,7 +960,7 @@ struct OutputDeviceSheet: View {
             OutputRouteRowModel(
                 name: outputDisplayName(output),
                 kind: outputLabel(output.portType),
-                symbol: outputSymbol(output.portType, portName: output.portName)
+                symbol: output.uid == outputs.first?.uid ? AudioRouteState.shared.routeSymbol : outputSymbol(output.portType, portName: output.portName)
             )
         }
         #else

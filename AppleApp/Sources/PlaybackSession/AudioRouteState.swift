@@ -3,6 +3,8 @@ import Observation
 import BitChordShared
 #if os(iOS)
 import UIKit
+#else
+import AppKit
 #endif
 
 @MainActor @Observable
@@ -16,6 +18,9 @@ final class AudioRouteState {
     /// Capability alone does not establish whether Apple is spatializing audio.
     private(set) var systemSpatialEnabled: Bool?
     private var uid = ""
+    var earbudSide = EarbudIcon.Side.automatic
+    var earbuds: EarbudIcon? { EarbudIcon(name) }
+
 
     func refresh(systemSpatialEnabled reported: Bool? = nil) {
         let oldKind = kind
@@ -23,7 +28,7 @@ final class AudioRouteState {
         monoAudioEnabled = UIAccessibility.isMonoAudioEnabled
         let port = AVAudioSession.sharedInstance().currentRoute.outputs.first
         let newUID = port?.uid ?? ""
-        if newUID != uid { systemSpatialEnabled = nil; uid = newUID }
+        if newUID != uid { systemSpatialEnabled = nil; uid = newUID; earbudSide = .automatic }
         name = port?.portName ?? "System output"
         kind = port?.portType.rawValue ?? ""
         spatialCapable = port?.isSpatialAudioEnabled ?? false
@@ -31,6 +36,7 @@ final class AudioRouteState {
         if !spatialCapable { systemSpatialEnabled = false }
         #else
         let route = MacAudioRoutes.current()
+        if route.name != name || route.kind != kind { earbudSide = .automatic }
         name = route.name; kind = route.kind
         // macOS does not expose AVAudioSession's confirmed spatial state.
         systemSpatialEnabled = nil
@@ -61,9 +67,16 @@ final class AudioRouteState {
         let kindLowered = kind.lowercased()
 
         // Named devices first — the name is the most specific signal we have.
-        if lowered.contains("airpods pro") { return "airpodspro" }
+        if let earbuds {
+            return earbuds.symbol(earbudSide) { symbol in
+                #if os(iOS)
+                UIImage(systemName: symbol) != nil
+                #else
+                NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
+                #endif
+            }
+        }
         if lowered.contains("airpods max") { return "airpodsmax" }
-        if lowered.contains("airpods") { return "airpods" }
         if lowered.contains("beats") {
             return lowered.contains("studio") || lowered.contains("solo") || lowered.contains("fit")
                 ? "beats.headphones" : "beats.earphones"

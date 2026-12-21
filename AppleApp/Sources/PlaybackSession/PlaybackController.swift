@@ -502,6 +502,7 @@ final class PlaybackController {
 
     let debugLog = PlaybackDebugLog.shared
     var pendingAutomixPlan: TransitionPlanRec?
+    var upgradeJobID: UInt64 = 0
     var upgradeFor: String?
     @ObservationIgnored var qualityUpgradeTask: Task<Void, Never>?
     var mixFadeUntil: Date?
@@ -824,6 +825,9 @@ final class PlaybackController {
                 for event in drainTechnicalEvents() { self.debugLog.record(event) }
                 self.pollWidgetCommands()
                 self.pollStreamRecovery()
+                if self.racingLossless && !QualityUpgrade.isRacing(self.current?.id) {
+                    self.racingLossless = false
+                }
                 guard self.state == .playing else { return }
                 // Load/handoff snapshots precede the first rendered chunk. Refresh
                 // engine evidence as playback changes; do not display that stale snapshot.

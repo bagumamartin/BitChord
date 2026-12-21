@@ -51,9 +51,6 @@ extension NowPlayingView {
                     MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData)
                         .ignoresSafeArea()
                     if !isIPad && pane == .main && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
-                        // Extend only the backdrop behind the status bar.
-                        FullArtworkBlurBackdrop(entry: controller.current)
-                            .ignoresSafeArea()
                         ArtworkContinuation(entry: controller.current, seam: geo.size.width)
                             .ignoresSafeArea(edges: .bottom)
                     }
@@ -94,6 +91,15 @@ extension NowPlayingView {
                         }
                     }
                     .padding(.top, isIPad ? 16 : (pane == .main ? 0 : 14))
+                    #if os(iOS)
+                    .overlay(alignment: .top) {
+                        if !isIPad, pane == .main, fullBleedOn, !videoShowing,
+                           geo.safeAreaInsets.top > 0,
+                           !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
+                            HeroCrown(entry: controller.current, width: geo.size.width, inset: geo.safeAreaInsets.top)
+                        }
+                    }
+                    #endif
                     .animation(isIPad ? .easeInOut(duration: 0.22) : nil, value: pane)
                 }
             }
