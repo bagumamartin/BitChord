@@ -188,6 +188,16 @@ extension PlaybackController {
         startUpgradeJob(entry: entry, prefs: prefs, shelved: nil)
     }
 
+    /// Lets the player name the upgrade for a few seconds. Called only once the
+    /// mixer has accepted the copy as the same recording.
+    private func announceUpgrade(_ mediaId: String) {
+        justUpgradedId = mediaId
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.justUpgradedId == mediaId { self?.justUpgradedId = nil }
+        }
+    }
+
     private func cachedFloor(kbps: UInt32) -> QualityUpgrade.Format? {
         let codec = nerd?.codec
         guard kbps > 0 || codec != nil else { return nil }
@@ -664,6 +674,7 @@ extension PlaybackController {
                 self.positionSampledAt = Date()
                 self.nerd = engine.nerdStats()
                 self.racingLossless = false
+                self.announceUpgrade(mediaId)
                 // No syncEngineQueueNext here on purpose: the armed blend
                 // survives the swap untouched — the mixer renders the current
                 // voice (now the new file, same recording, aligned), and the

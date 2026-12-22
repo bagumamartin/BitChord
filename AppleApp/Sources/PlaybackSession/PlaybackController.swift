@@ -397,6 +397,9 @@ final class PlaybackController {
     var transitionReason: String?
     /// Analysis backends for the last planned pair: outgoing / incoming
     /// (`music_understanding`, `beat_this`, `dsp`, `disk_cache`).
+    /// The track whose better copy has just taken over, for as long as the
+    /// player says so.
+    var justUpgradedId: String?
     var analysisSources: String?
     /// Beat-grid confidence when native-core exposes it. Nil until then.
     var analysisConfidence: Double?

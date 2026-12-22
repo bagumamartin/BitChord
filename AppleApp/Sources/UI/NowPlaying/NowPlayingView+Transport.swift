@@ -62,7 +62,7 @@ extension NowPlayingView {
                         QualityCaption(badge: badge, reducedMotion: motionReduced)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(badge.title)
+                    .accessibilityLabel([badge.title, badge.activity].compactMap { $0 }.joined(separator: ", "))
                     .accessibilityHint("Shows the audio pipeline")
                     Spacer(minLength: 0)
                 }
@@ -363,7 +363,35 @@ private struct QualityCaption: View {
         }
     }
 
+    private var activitySymbol: String {
+        badge.upgraded ? "checkmark.circle.fill" : "arrow.up.circle"
+    }
+
     var body: some View {
+        // Between the two times there is rarely room for a sentence on a
+        // phone. The words go first; the measured format never does.
+        Group {
+            if let activity = badge.activity {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        caption
+                        Label(activity, systemImage: activitySymbol)
+                            .labelStyle(CompactActivityLabelStyle())
+                    }
+                    .fixedSize()
+                    HStack(spacing: 5) {
+                        caption
+                        Image(systemName: activitySymbol).font(.system(size: 12, weight: .semibold))
+                    }
+                }
+            } else {
+                caption
+            }
+        }
+        .animation(reducedMotion ? nil : .easeInOut(duration: 0.3), value: badge)
+    }
+
+    private var caption: some View {
         label
         .foregroundStyle(.white.opacity(badge.premium ? 0.7 : 0.45))
         .opacity(badge.searching && active ? 0.48 : 1)
@@ -382,6 +410,15 @@ private struct QualityCaption: View {
             guard !reducedMotion, badge.searching || badge.premium else { return }
             withAnimation(.easeInOut(duration: badge.searching ? 0.9 : 2.8)
                 .repeatForever(autoreverses: badge.searching)) { active = true }
+        }
+    }
+}
+
+private struct CompactActivityLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) {
+            configuration.icon.font(.system(size: 12, weight: .semibold))
+            configuration.title.font(.system(size: 12, weight: .medium)).lineLimit(1)
         }
     }
 }

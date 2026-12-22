@@ -354,7 +354,8 @@ struct NowPlayingView: View {
             rate: Int(stats?.sampleRate ?? 0), source: controller.playbackSourceName,
             dsd: DsdTrackFormat.label(codec: codec, sourcePath: entry.source),
             lossless: QualityUpgrade.Format.isLosslessCodec(codec),
-            searching: controller.racingLossless && controller.upgradeFor == entry.id
+            searching: controller.racingLossless && controller.upgradeFor == entry.id,
+            upgraded: controller.justUpgradedId == entry.id
         )
     }
 
