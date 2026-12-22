@@ -1,6 +1,8 @@
 import Foundation
 #if canImport(UIKit)
 import UIKit
+#elseif os(macOS)
+import IOKit.ps
 #endif
 
 /// A snapshot of the live signals the analysis budget is computed from.
@@ -24,10 +26,6 @@ struct AnalysisSignalSnapshot: Sendable {
     /// Frames the playback buffer currently holds; low values mean the stream
     /// is under pressure and analysis should not compete for bandwidth/CPU.
     var bufferedFrames: UInt64
-    /// Whether the network path is metered (cellular / constrained).
-    var isNetworkMetered: Bool
-    /// Whether the network path is up at all.
-    var isNetworkConnected: Bool
     /// Seconds until the next planned transition, or nil when no transition is
     /// planned. Drives urgency: work for an imminent transition is not
     /// speculative and keeps its budget under mild pressure.
@@ -37,6 +35,8 @@ struct AnalysisSignalSnapshot: Sendable {
     /// The user's chosen Automix tier as an upper-bound thread count (1/2/4).
     /// The governor may clamp below this, never above.
     var userThreadUpperBound: Int
+    /// The app is not on screen (iOS), where the system limits its CPU.
+    var isInBackground = false
 
     static let `default` = AnalysisSignalSnapshot(
         isLowPowerMode: false,
@@ -45,8 +45,6 @@ struct AnalysisSignalSnapshot: Sendable {
         isCharging: true,
         isVideoActive: false,
         bufferedFrames: .max,
-        isNetworkMetered: false,
-        isNetworkConnected: true,
         secondsUntilNextTransition: nil,
         isNextTrackAnalysed: false,
         userThreadUpperBound: 4
@@ -88,8 +86,11 @@ struct AnalysisBudget: Sendable, Equatable {
     /// Whether Core ML may use the Neural Engine / GPU for analysis.
     var allowCoreMLAccelerator: Bool
     /// How many queue items ahead of the current track speculative analysis
-    /// may look. Zero pauses speculative work entirely.
+    /// may look. Zero holds work for a transition that is still far off.
     var allowSpeculativeLookahead: Int
+    /// Whether inference rests between evaluations, to stay under the
+    /// background CPU limit.
+    var isPaced = false
     /// Human-readable reason for the current budget, for diagnostics.
     var reason: String
 
@@ -111,6 +112,9 @@ struct AnalysisBudget: Sendable, Equatable {
 ///
 /// The rules, in order of precedence:
 ///
+/// 0. **In the background** (iOS) — the minimum budget, and paced: the system
+///    kills an app that averages over 80% of a core for a minute, and a single
+///    unpaced inference thread does.
 /// 1. **Critical thermal or Low Power Mode** — speculative work stops
 ///    entirely, concurrent jobs drop to one, inference drops to a single
 ///    thread, the Core ML accelerator is off, and jobs run at `.background`.
@@ -154,6 +158,19 @@ enum AnalysisResourcePolicy {
             else { return false }
             return true
         }()
+
+        // --- Background: under the system's CPU limit, whatever else is true ---
+        if snapshot.isInBackground {
+            return AnalysisBudget(
+                maxConcurrentJobs: 1,
+                inferenceThreads: 1,
+                taskPriority: urgent ? .utility : .background,
+                allowCoreMLAccelerator: false,
+                allowSpeculativeLookahead: 0,
+                isPaced: true,
+                reason: "In the background"
+            )
+        }
 
         // --- Critical: Low Power Mode or critical thermal ---
         if critical {
@@ -222,7 +239,7 @@ enum AnalysisResourcePolicy {
         }
 
         // --- Playback pressure: video active or buffer low ---
-        if videoActive || bufferPressure || snapshot.isNetworkMetered && !snapshot.isNetworkConnected {
+        if videoActive || bufferPressure {
             if urgent {
                 return AnalysisBudget(
                     maxConcurrentJobs: 2,
@@ -284,19 +301,20 @@ enum AnalysisResourcePolicy {
 /// Signal sources:
 /// - `ProcessInfo.isLowPowerModeEnabled` + `NSProcessInfoPowerStateDidChange`
 /// - `ProcessInfo.thermalState` + `thermalStateDidChange`
-/// - `UIDevice.batteryLevel` / `batteryState` on iOS; treated as charging on
-///   macOS (desktops have no battery; laptops are usually plugged in when
-///   doing heavy work, and IOKit power-source polling is avoided here)
+/// - `UIDevice.batteryLevel` / `batteryState` on iOS; the internal battery's
+///   IOKit power source on macOS, read once per re-evaluation
 /// - Playback state (video active, buffer health, transition urgency) fed in
 ///   by `PlaybackController` via the `note…` methods
 ///
-/// Changes are debounced by `debounceInterval` so a flurry of thermal or
-/// battery notifications collapses into one re-evaluation.
+/// Changes are coalesced: the first one schedules a re-evaluation
+/// `coalesceInterval` later and the rest join it. The deadline never moves.
+/// It used to restart on every change, and playback feeds a changed buffer
+/// level four times a second, so the budget was never recomputed mid-song.
 final class AnalysisResourceGovernor: @unchecked Sendable {
     static let shared = AnalysisResourceGovernor()
 
-    /// How long to wait after the last signal change before re-evaluating.
-    private static let debounceInterval: TimeInterval = 2.0
+    /// The longest a signal change waits before it is acted on.
+    private static let coalesceInterval: TimeInterval = 2.0
 
     private let lock = NSLock()
     private var _budget: AnalysisBudget
@@ -335,8 +353,9 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
     private var batteryLevelObserver: NSObjectProtocol?
     private var batteryStateObserver: NSObjectProtocol?
     #endif
-    private var debounceWorkItem: DispatchWorkItem?
-    private let debounceQueue = DispatchQueue(label: "bitchord.analysis-governor", qos: .utility)
+    /// Set while a re-evaluation is scheduled. Guarded by `lock`.
+    private var reevaluationPending = false
+    private let evaluationQueue = DispatchQueue(label: "bitchord.analysis-governor", qos: .utility)
     private var isStarted = false
 
     /// Playback-state inputs fed by `PlaybackController`. Guarded by `lock`.
@@ -345,6 +364,7 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
     private var fedSecondsUntilTransition: Double?
     private var fedIsNextTrackAnalysed = false
     private var fedUserThreadUpperBound = 4
+    private var fedInBackground = false
 
     private init() {
         let snapshot = Self.collectSystemSnapshot(
@@ -404,8 +424,6 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
         if let observer = batteryLevelObserver { center.removeObserver(observer); batteryLevelObserver = nil }
         if let observer = batteryStateObserver { center.removeObserver(observer); batteryStateObserver = nil }
         #endif
-        debounceWorkItem?.cancel()
-        debounceWorkItem = nil
     }
 
     // MARK: - Playback-state inputs (fed by PlaybackController)
@@ -443,6 +461,16 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
         if changed { scheduleReevaluation() }
     }
 
+    /// The app left or returned to the screen. Acted on at once: the CPU limit
+    /// starts counting straight away.
+    func noteInBackground(_ inBackground: Bool) {
+        lock.lock()
+        let changed = fedInBackground != inBackground
+        fedInBackground = inBackground
+        lock.unlock()
+        if changed { evaluationQueue.async { [weak self] in self?.reevaluate() } }
+    }
+
     /// The user's Automix tier as an upper-bound thread count (1/2/4).
     func noteUserThreadUpperBound(_ threads: Int) {
         let clamped = max(1, min(4, threads))
@@ -455,34 +483,40 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
 
     // MARK: - Re-evaluation
 
-    /// Schedules a debounced re-evaluation of the budget.
+    /// Schedules a re-evaluation unless one is already on its way.
     private func scheduleReevaluation() {
-        debounceQueue.async { [weak self] in
-            guard let self else { return }
-            self.debounceWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.reevaluate() }
-            self.debounceWorkItem = work
-            self.debounceQueue.asyncAfter(deadline: .now() + Self.debounceInterval, execute: work)
+        lock.lock()
+        let alreadyPending = reevaluationPending
+        reevaluationPending = true
+        lock.unlock()
+        guard !alreadyPending else { return }
+        evaluationQueue.asyncAfter(deadline: .now() + Self.coalesceInterval) { [weak self] in
+            self?.reevaluate()
         }
     }
 
     /// Re-collects signals and recomputes the budget immediately.
     func reevaluate() {
         lock.lock()
+        // Cleared before the inputs are read, so a change landing after this
+        // point schedules its own pass.
+        reevaluationPending = false
         let videoActive = fedVideoActive
         let bufferedFrames = fedBufferedFrames
         let secondsUntilTransition = fedSecondsUntilTransition
         let isNextTrackAnalysed = fedIsNextTrackAnalysed
         let userThreadUpperBound = fedUserThreadUpperBound
+        let inBackground = fedInBackground
         lock.unlock()
 
-        let snapshot = Self.collectSystemSnapshot(
+        var snapshot = Self.collectSystemSnapshot(
             videoActive: videoActive,
             bufferedFrames: bufferedFrames,
             secondsUntilTransition: secondsUntilTransition,
             isNextTrackAnalysed: isNextTrackAnalysed,
             userThreadUpperBound: userThreadUpperBound
         )
+        snapshot.isInBackground = inBackground
         let newBudget = AnalysisResourcePolicy.budget(for: snapshot)
 
         lock.lock()
@@ -496,7 +530,7 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
         }
     }
 
-    /// Called on the debounce queue when the budget changes. Set by the app
+    /// Called on the evaluation queue when the budget changes. Set by the app
     /// to propagate the new inference-thread cap to the native engine.
     var onBudgetChange: ((AnalysisBudget) -> Void)?
 
@@ -520,9 +554,9 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
             default: return true // .unknown — assume plugged in
             }
         }()
+        #elseif os(macOS)
+        let (batteryLevel, isCharging) = macBattery()
         #else
-        // macOS: desktops have no battery; laptops are treated as plugged in
-        // rather than polling IOKit on every evaluation.
         let batteryLevel: Float = -1
         let isCharging = true
         #endif
@@ -534,11 +568,30 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
             isCharging: isCharging,
             isVideoActive: videoActive,
             bufferedFrames: bufferedFrames,
-            isNetworkMetered: false, // fed separately if needed
-            isNetworkConnected: true,
             secondsUntilNextTransition: secondsUntilTransition,
             isNextTrackAnalysed: isNextTrackAnalysed,
             userThreadUpperBound: userThreadUpperBound
         )
     }
+
+    #if os(macOS)
+    /// The internal battery's level and whether external power is connected.
+    /// A Mac without one reports no battery, always powered.
+    private static func macBattery() -> (level: Float, charging: Bool) {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
+        else { return (-1, true) }
+        for source in sources {
+            guard let details = IOPSGetPowerSourceDescription(info, source)?
+                    .takeUnretainedValue() as? [String: Any],
+                  details[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+                  let current = details[kIOPSCurrentCapacityKey] as? Int,
+                  let maximum = details[kIOPSMaxCapacityKey] as? Int, maximum > 0
+            else { continue }
+            let powered = details[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
+            return (Float(current) / Float(maximum), powered)
+        }
+        return (-1, true)
+    }
+    #endif
 }

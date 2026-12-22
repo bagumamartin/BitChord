@@ -21,7 +21,7 @@ mod tempo;
 mod vocal;
 
 pub use beat::Grid;
-pub use models::analyzer_ready;
+pub use models::{analyzer_ready, set_paced};
 pub(crate) use models::InferenceBudget;
 pub use plan::{
     last_analysis_sources, last_transition_edges, next_energy_dip, plan_pair,

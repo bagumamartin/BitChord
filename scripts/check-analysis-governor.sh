@@ -20,7 +20,6 @@ trap 'rm -f "$binary"' EXIT
 swiftc -parse-as-library \
   -module-cache-path /tmp/bitchord-swift-module-cache \
   "$repo/AppleApp/Sources/PlaybackSession/AnalysisResourceGovernor.swift" \
-  "$repo/AppleApp/Sources/PlaybackSession/AnalysisHeadReader.swift" \
   "$repo/AppleApp/tests/AnalysisGovernor/AnalysisGovernorTests.swift" \
   -o "$binary"
 

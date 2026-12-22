@@ -1017,6 +1017,12 @@ impl PlayerEngine {
     /// Set the fixed effect phrase length (0 = adaptive, 8 or 16 bars).
     pub fn set_automix_phrase_bars(&self, bars: u32) {
         *self.automix_phrase_bars.lock().unwrap() =
+    /// Paces analysis for the background, where the system limits an app's
+    /// average CPU. Applies to work already running.
+    pub fn set_analysis_paced(&self, paced: bool) {
+        crate::analyzer::set_paced(paced);
+    }
+
             if matches!(bars, 8 | 16) { bars } else { 0 };
     }
 

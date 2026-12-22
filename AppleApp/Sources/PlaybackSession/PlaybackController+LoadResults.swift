@@ -477,8 +477,10 @@ extension PlaybackController {
                     // every track. The safety overlap is already queued, so
                     // while the song has a minute or more to run, wait for the
                     // finished files; only a transition that is close plans
-                    // from what has arrived.
-                    while !(Self.fileSettled(currentSource) && Self.fileSettled(resolved.source)) {
+                    // from what has arrived. A hot or low-power device holds
+                    // finished files to the same deadline.
+                    while !(Self.fileSettled(currentSource) && Self.fileSettled(resolved.source))
+                        || Self.holdsEarlyAnalysis {
                         let remaining = outgoingDuration - engine.positionSeconds()
                         if outgoingDuration <= 0 || remaining < safetyFade + 60 { break }
                         if PageSession.generation() != accountGeneration { return }

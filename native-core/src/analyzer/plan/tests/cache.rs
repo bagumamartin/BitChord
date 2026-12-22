@@ -329,6 +329,35 @@ fn partial_whole_track_decode_is_not_published_as_a_silent_tail() {
     assert!(analyzed.analysis_source.is_empty());
 }
 
+/// A file still downloading is read no further than the head window. The
+/// whole-track pass would be refused and run again on every replan.
+#[test]
+fn a_downloading_file_is_analysed_from_its_head_only() {
+    let path = std::env::temp_dir().join(format!("bitchord-head-only-{}.bin", std::process::id()));
+    let path = path.display().to_string();
+    let grow = format!("{path}.grow");
+    let complete = format!("{path}.complete");
+    let furthest = std::cell::Cell::new(0.0f64);
+    let decode = |_: &str, start: f64, length: f64, _: bool| -> Option<(Vec<f32>, u32, f64)> {
+        furthest.set(furthest.get().max(start + length));
+        None
+    };
+    std::fs::write(&grow, []).unwrap();
+    analyze(&path, false, &decode, 600.0);
+    assert!(furthest.get() > 0.0, "the head is still worth reading");
+    assert!(
+        furthest.get() <= crate::analyzer::beat::head_window_seconds(),
+        "read to {:.0}s of a file still arriving",
+        furthest.get()
+    );
+    // Finished: the whole track is read, as before.
+    std::fs::write(&complete, []).unwrap();
+    analyze(&path, false, &decode, 600.0);
+    assert_eq!(furthest.get(), 600.0);
+    std::fs::remove_file(grow).unwrap();
+    std::fs::remove_file(complete).unwrap();
+}
+
 #[test]
 fn supplied_stream_duration_beats_local_tag_probe_fallback() {
     let outgoing = "https://audio.example.test/outgoing.m4a";

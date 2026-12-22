@@ -214,6 +214,9 @@ struct BitChordApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     appModel.scenePhase = phase
                     LoadingMonitor.shared.setActive(phase == .active)
+                    #if os(iOS)
+                    AnalysisResourceGovernor.shared.noteInBackground(phase == .background)
+                    #endif
                     if phase == .background {
                         // No GPU work back here: a Music Understanding inference
                         // caught mid-flight aborts with

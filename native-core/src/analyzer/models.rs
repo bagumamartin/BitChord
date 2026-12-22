@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::cell::Cell;
 
@@ -48,11 +49,37 @@ impl Drop for InferenceBudget {
     fn drop(&mut self) { INFERENCE_THREADS.with(|value| value.set(self.previous)); }
 }
 
+/// Set while the host app is in the background.
+static PACED: AtomicBool = AtomicBool::new(false);
+
+/// Background pacing: one thread, resting as long as it works.
+///
+/// iOS kills an app that averages over 80% of a core for a minute in the
+/// background, and one inference thread flat out is 100%. It has done so.
+pub fn set_paced(paced: bool) {
+    PACED.store(paced, Ordering::Relaxed);
+}
+
+/// Runs one graph evaluation, then rests for as long as it took if paced.
+pub(super) fn paced<T>(run: impl FnOnce() -> T) -> T {
+    rest_after(PACED.load(Ordering::Relaxed), run)
+}
+
+fn rest_after<T>(rest: bool, run: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let output = run();
+    if rest {
+        std::thread::sleep(started.elapsed().min(std::time::Duration::from_secs(5)));
+    }
+    output
+}
+
 pub(super) fn run_options() -> rten::RunOptions {
     static ONE: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static TWO: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static FOUR: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
-    let requested = INFERENCE_THREADS.with(|value| value.get());
+    // Read per evaluation, so work begun in the foreground slows down too.
+    let requested = if PACED.load(Ordering::Relaxed) { 1 } else { INFERENCE_THREADS.with(|value| value.get()) };
     let (slot, threads) = match requested { 1 => (&ONE, 1), 4 => (&FOUR, 4), _ => (&TWO, 2) };
     let pool = slot.get_or_init(|| {
         let available = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -324,5 +351,20 @@ mod tests {
                 eprintln!("vocal model did not load ({err}); Automix continues without a mask");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn paced_work_rests_as_long_as_it_ran() {
+        let busy = || std::thread::sleep(Duration::from_millis(40));
+        let started = Instant::now();
+        rest_after(true, busy);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(80), "ran for {elapsed:?}");
     }
 }
