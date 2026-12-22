@@ -25,6 +25,7 @@ struct DownloadsView: View {
     @State private var store = DownloadStore.shared
     @State private var local = LocalLibrary.shared
     @State private var selectedTab: Tab = .songs
+    @AppStorage("show_cached_songs_in_library") private var showCachedSongs = false
     @State private var searchQuery: String = ""
     @State private var searchActive = false
     @State private var sort: SortOption = .titleAsc
@@ -46,6 +47,7 @@ struct DownloadsView: View {
         case albums = "Albums"
         case artists = "Artists"
         case local = "Local"
+        case cached = "Cached"
         var id: String { rawValue }
     }
 
@@ -131,7 +133,7 @@ struct DownloadsView: View {
         VStack(spacing: 0) {
             heroHeader
             segmentPillBar
-            if searchActive, selectedTab != .local {
+            if searchActive, selectedTab != .local, selectedTab != .cached {
                 inlineSearchField
             }
             tabContent
@@ -376,7 +378,13 @@ struct DownloadsView: View {
 
     /// The tabs shown in the picker: Local only appears when a folder is scanned.
     private var visibleTabs: [Tab] {
-        local.scanned ? Tab.allCases : Tab.allCases.filter { $0 != .local }
+        Tab.allCases.filter { tab in
+            switch tab {
+            case .local: return local.scanned
+            case .cached: return showCachedSongs
+            default: return true
+            }
+        }
     }
 
     private func count(for tab: Tab) -> Int {
@@ -385,6 +393,7 @@ struct DownloadsView: View {
         case .albums: return albumCount
         case .artists: return artistCount
         case .local: return local.tracks.count
+        case .cached: return 0
         }
     }
 
@@ -395,7 +404,7 @@ struct DownloadsView: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) { selectedTab = tab }
                     } label: {
-                        Text("\(tab.rawValue) \(count(for: tab))")
+                        Text(tab == .cached ? tab.rawValue : "\(tab.rawValue) \(count(for: tab))")
                             .font(.subheadline.weight(selectedTab == tab ? .semibold : .regular))
                             .foregroundStyle(selectedTab == tab ? Color.primary : Color.secondary)
                             .padding(.horizontal, 14)
@@ -415,6 +424,9 @@ struct DownloadsView: View {
         .padding(.bottom, 12)
         .onChange(of: local.scanned) { _, scanned in
             if !scanned, selectedTab == .local { selectedTab = .songs }
+        }
+        .onChange(of: showCachedSongs) { _, shown in
+            if !shown, selectedTab == .cached { selectedTab = .songs }
         }
     }
 
@@ -447,7 +459,7 @@ struct DownloadsView: View {
 
     @ViewBuilder
     private var tabContent: some View {
-        if selectedTab != .local, store.items.isEmpty {
+        if selectedTab != .local, selectedTab != .cached, store.items.isEmpty {
             ScrollView {
                 VStack(spacing: 20) {
                     downloadQueueSection
@@ -466,6 +478,8 @@ struct DownloadsView: View {
                 artistsContent
             case .local:
                 localContent
+            case .cached:
+                CachedSongsView()
             }
         }
     }

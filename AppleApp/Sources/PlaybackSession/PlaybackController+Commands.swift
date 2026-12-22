@@ -149,6 +149,18 @@ extension PlaybackController {
         engine.setSkipMixEnabled(enabled: enabled)
     }
 
+    /// Asks for the session every five seconds, for two minutes: Last.fm
+    /// answers only once the listener has pressed Allow in the browser, and
+    /// nothing tells the app when that was.
+    nonisolated private static func completeLastFm(token: String, attemptsLeft: Int) {
+        guard attemptsLeft > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            ScrobbleBridge.shared.lastFmComplete(token: token, callback: AuthAdapter { ok, _ in
+                if !ok { completeLastFm(token: token, attemptsLeft: attemptsLeft - 1) }
+            })
+        }
+    }
+
     func authoriseLastFm() {
         ScrobbleBridge.shared.lastFmAuthUrl(callback: AuthAdapter { ok, message in
             guard ok, let message else { return }
@@ -159,9 +171,7 @@ extension PlaybackController {
             #else
             UIApplication.shared.open(url)
             #endif
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                ScrobbleBridge.shared.lastFmComplete(token: parts[1], callback: AuthAdapter { _, _ in })
-            }
+            Self.completeLastFm(token: parts[1], attemptsLeft: 24)
         })
     }
 

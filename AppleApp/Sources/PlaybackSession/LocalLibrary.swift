@@ -46,6 +46,7 @@ final class LocalLibrary {
 
     private var scanTask: Task<Void, Never>?
     private var scanID = UUID()
+    private var scannedFolder: URL?
     private var folderAccess: SecurityScopedResourceLease?
 
     /// Restores the persisted bookmark and rescans. BITCHORD_LIBRARY_PATH is
@@ -133,6 +134,7 @@ final class LocalLibrary {
         scanTask?.cancel()
         scanID = UUID()
         scanTask = nil
+        scannedFolder = nil
         folderAccess = nil
         tracks = []
         scanned = false
@@ -143,15 +145,25 @@ final class LocalLibrary {
     private func scan(folder: URL) {
         scanTask?.cancel()
         let id = UUID(); scanID = id
+        scannedFolder = folder
         let access = folderAccess
+        let musicOnly = PlatformSettings.shared.getBoolean(key: "filter_non_music_audio", default: true)
         let work = Task.detached(priority: .utility) {
-            withExtendedLifetime(access) { Self.readTracks(folder: folder) }
+            withExtendedLifetime(access) {
+                let found = Self.readTracks(folder: folder)
+                return musicOnly ? found.filter { LocalMusicEligibility.isEligible($0, in: folder) } : found
+            }
         }
         scanTask = Task {
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard scanID == id, !Task.isCancelled else { return }
             tracks = result; scanned = true; onChange?()
         }
+    }
+
+    /// Reads the chosen folder again, for a setting that changes what counts.
+    func rescan() {
+        if let folder = scannedFolder { scan(folder: folder) }
     }
 
     func waitForScan() async { await scanTask?.value }
