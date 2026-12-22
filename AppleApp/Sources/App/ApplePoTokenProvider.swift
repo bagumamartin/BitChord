@@ -69,9 +69,20 @@ final class ApplePoTokenProvider: NSObject, PlaybackTokenBridgeProvider, WKNavig
             self.web = view
             guard let url = Self.solverURL ?? Bundle.main.url(forResource: "po_token", withExtension: "html", subdirectory: "YouTubeSolver"),
                   let html = try? String(contentsOf: url, encoding: .utf8) else { throw Failure.unavailable }
-            try await withCheckedThrowingContinuation { continuation in
-                self.loading = continuation
-                view.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
+            guard self.context == key else { throw CancellationError() }
+            // A continuation that is overwritten without being resumed leaves
+            // its task suspended forever, which is how a cancelled or superseded
+            // solver load could wedge token minting for the rest of the process.
+            // A displaced continuation is resumed rather than dropped, and a
+            // cancelled wait resumes the parked continuation and stops its load.
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    self.loading?.resume(throwing: Failure.unavailable)
+                    self.loading = continuation
+                    view.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
+                }
+            } onCancel: {
+                Task { @MainActor in self.cancelLoading(view: view) }
             }
             let challenge = try Self.parseChallenge(await self.challenge(nil))
             let answer = try await self.js("window.bitChordSignal = await runBotGuard(challenge); return window.bitChordSignal.botguardResponse;", arguments: ["challenge": challenge], view: view)
@@ -140,6 +151,16 @@ final class ApplePoTokenProvider: NSObject, PlaybackTokenBridgeProvider, WKNavig
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(webView) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(webView) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed(webView) }
+    /// A cancelled wait must hand its continuation back rather than park it.
+    /// Only the load's own view may act, so a superseded solver never cancels
+    /// its replacement's wait.
+    private func cancelLoading(view: WKWebView) {
+        guard view === web else { return }
+        view.stopLoading()
+        loading?.resume(throwing: CancellationError())
+        loading = nil
+    }
+
     private func failed(_ view: WKWebView) {
         guard view === web else { return }
         expires = .distantPast
