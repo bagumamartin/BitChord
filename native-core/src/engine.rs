@@ -985,6 +985,9 @@ impl PlayerEngine {
     pub fn set_sound_mode(&self, mode: SoundMode) -> Result<(), EngineError> {
         self.send(Command::SetSoundMode(mode))
     }
+    pub fn set_loudness_match(&self, enabled: bool) -> Result<(), EngineError> {
+        self.send(Command::SetLoudnessMatch(enabled))
+    }
     pub fn set_clarity_tuning(&self, tuning: ClarityTuning) -> Result<(), EngineError> {
         self.send(Command::SetClarityTuning(tuning))
     }
@@ -1014,15 +1017,15 @@ impl PlayerEngine {
         *self.automix_thread_cap.lock().unwrap() = threads;
     }
 
-    /// Set the fixed effect phrase length (0 = adaptive, 8 or 16 bars).
-    pub fn set_automix_phrase_bars(&self, bars: u32) {
-        *self.automix_phrase_bars.lock().unwrap() =
     /// Paces analysis for the background, where the system limits an app's
     /// average CPU. Applies to work already running.
     pub fn set_analysis_paced(&self, paced: bool) {
         crate::analyzer::set_paced(paced);
     }
 
+    /// Set the fixed effect phrase length (0 = adaptive, 8 or 16 bars).
+    pub fn set_automix_phrase_bars(&self, bars: u32) {
+        *self.automix_phrase_bars.lock().unwrap() =
             if matches!(bars, 8 | 16) { bars } else { 0 };
     }
 

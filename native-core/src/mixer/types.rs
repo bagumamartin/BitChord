@@ -412,6 +412,8 @@ pub enum Command {
     /// needs no reload.
     SetLoudnessEnabled(bool),
     SetSoundMode(SoundMode),
+    /// Play every profile at the loudness Transparent would have.
+    SetLoudnessMatch(bool),
     ObserveUnderruns(Arc<AtomicU64>),
     SetDecodeChunk(usize),
     SetPreferAppleAac(bool),

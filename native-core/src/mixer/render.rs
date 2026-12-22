@@ -1,9 +1,9 @@
 //! Rendering the decks into the output ring, mixed or bit-perfect.
 
 use super::curves::fall_gain;
-use super::deck::normalization_gain;
+use super::deck::{normalization_gain, normalization_gain_for};
 use super::state::{MixerState, Phase};
-use super::voice::CHUNK_FRAMES;
+use super::voice::{Voice, CHUNK_FRAMES};
 use super::BAIL_MS;
 use crate::sound::SoundMode;
 use rtrb::Producer;
@@ -348,10 +348,19 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
             if state.sing.active() {
                 state.sing.process(&mut scratch[..produced]);
             }
+            // Transparent is the reference the others are matched to.
+            let matching = state.loudness_match.enabled() && state.sound_mode != SoundMode::Transparent;
+            if matching {
+                state.loudness_match.before(&scratch[..produced]);
+            }
             if state.sound_mode == SoundMode::Enhanced {
                 state.eq.process(&mut scratch[..produced]);
             }
             state.clarity.process(&mut scratch[..produced]);
+            if matching {
+                let deck_db = primary_voice(state).map_or(0.0, |v| profile_gain_db(v, state.loudness_enabled));
+                state.loudness_match.after(&mut scratch[..produced], deck_db);
+            }
             // Dynamic uses the Enhanced ceiling (−0.5 dBFS): the +3 dB
             // normalization boost needs the headroom, and the per-deck
             // compressor has already controlled the peaks before the sum.
@@ -376,11 +385,7 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
             if publish_diagnostics {
                 if let Ok(mut nerd) = state.nerd.lock() {
                     let mut stages = Vec::new();
-                    let primary = if state.transition.as_ref().is_some_and(|t| t.handed_off) {
-                        state.incoming.as_ref().or(state.current.as_ref())
-                    } else {
-                        state.current.as_ref()
-                    };
+                    let primary = primary_voice(state);
                     if let Some(v) = primary {
                         if !v.resampler.passthrough() {
                             stages.push("Rate conversion (libsoxr HQ)".into());
@@ -428,11 +433,14 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                         }
                         stages.push("True-peak protection".into());
                     }
+                    if matching {
+                        stages.push(format!("Loudness matched for comparison ({:+.1} dB)", state.loudness_match.gain_db()));
+                    }
                     if state.sing.active() {
                         stages.push("Sing vocal reduction".into());
                     }
                     if state.sound_mode == SoundMode::Dynamic {
-                        stages.push("Dynamic loudness (+3 dB boost)".into());
+                        stages.push("Dynamic loudness".into());
                         // Report the compressor's current gain reduction from
                         // the primary voice; it is cheap to read and tells the
                         // listener the stage is actually working.
@@ -517,6 +525,28 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
     state.voice_output_scratch = voice_scratch;
     state.effect_dry_scratch = dry_scratch;
     state.retiring_scratch = retiring_storage;
+}
+
+/// The voice the listener is meant to be following.
+fn primary_voice(state: &MixerState) -> Option<&Voice> {
+    if state.transition.as_ref().is_some_and(|t| t.handed_off) {
+        state.incoming.as_ref().or(state.current.as_ref())
+    } else {
+        state.current.as_ref()
+    }
+}
+
+/// What the Dynamic profile has done to this deck beyond what Transparent
+/// would have: the extra normalization and makeup, less what its compressor
+/// takes back.
+fn profile_gain_db(voice: &Voice, normalized: bool) -> f64 {
+    if !voice.dynamic {
+        return 0.0;
+    }
+    let plain = normalization_gain_for(voice, normalized, false).0;
+    20.0 * (voice.smoothed_normalization as f64 / plain as f64).max(1e-6).log10()
+        + crate::sound::DynamicCompressor::MAKEUP_DB
+        - voice.compressor.reduction_db as f64
 }
 
 /// Direct one-voice render for the qualified integer output path. It avoids

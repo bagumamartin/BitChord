@@ -134,11 +134,17 @@ struct AudioSettingsPageView: View {
                     case "TRANSPARENT":
                         return "Transparent preserves the recording. Normalization, speed and transitions retain their own preferences."
                     case "DYNAMIC":
-                        return "Dynamic lifts quiet tracks by up to +3 dB and controls peaks with a per-deck compressor for fuller, consistent loudness."
+                        return "Dynamic plays a little louder and fuller, lifts quiet tracks further, and evens out peaks with a compressor."
                     default:
                         return readout.stageStatus("Enhanced clarity (4× exciter)")
                     }
                 }())
+                Toggle("Match loudness while comparing", isOn: Binding(
+                    get: { controller.matchesSoundModeLoudness },
+                    set: { controller.matchesSoundModeLoudness = $0 }
+                ))
+                .disabled(readout.processingBypass != nil)
+                note("The louder of two versions tends to sound better. This plays every mode at Transparent’s loudness so you can judge the sound itself. Turns off when BitChord quits.")
             }
         case .clarityPreset:
             VStack(alignment: .leading, spacing: 6) {

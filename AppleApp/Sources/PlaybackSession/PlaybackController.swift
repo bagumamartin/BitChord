@@ -455,6 +455,12 @@ final class PlaybackController {
     /// counts are upstream's ORT numbers, reported for the analysis path.
     var automixPerformanceMode = PlatformSettings.shared.getString(key: "automix_performance", default: "BALANCED")
     /// Fixed effect phrase length in bars; zero keeps the analyzer's adaptive windows.
+    /// Plays every sound mode at the loudness Transparent would have, so
+    /// switching between them compares the sound and not the level. For this
+    /// session only: it is a way to choose a mode, not a mode.
+    var matchesSoundModeLoudness = false {
+        didSet { try? engine.setLoudnessMatch(enabled: matchesSoundModeLoudness) }
+    }
     var automixPhraseBars: Int = {
         let stored = Int(PlatformSettings.shared.getInt(key: "automix_phrase_bars", default: 0))
         return stored == 8 || stored == 16 ? stored : 0

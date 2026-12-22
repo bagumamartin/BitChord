@@ -12,7 +12,7 @@ use super::types::{
 };
 use super::voice::Voice;
 use super::{
-    accepts_analyzed_plan, automix_winner_record, fx, prime_voice, ARM_LEAD_MS, ARM_TIMEOUT_MS,
+    accepts_analyzed_plan, automix_plan_winner, automix_winner_record, fx, prime_voice, ARM_LEAD_MS, ARM_TIMEOUT_MS,
 };
 use crate::sound::SoundMode;
 use crate::transition_filter::TransitionFilter;

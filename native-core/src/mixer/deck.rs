@@ -242,6 +242,11 @@ pub(super) fn silence_exceeds_floor(silent_dev_frames: u64, device_rate: u32) ->
 /// path goes through [`loudness_gain`], which caps positive gain at 0 dB —
 /// or +3 dB when `voice.dynamic` is set (Dynamic profile).
 pub(super) fn normalization_gain(voice: &Voice, enabled: bool) -> (f32, Option<f32>) {
+    normalization_gain_for(voice, enabled, voice.dynamic)
+}
+
+/// [`normalization_gain`] as the Dynamic profile, or any other, would have it.
+pub(super) fn normalization_gain_for(voice: &Voice, enabled: bool, dynamic: bool) -> (f32, Option<f32>) {
     if !enabled {
         return (1.0, None);
     }
@@ -257,7 +262,7 @@ pub(super) fn normalization_gain(voice: &Voice, enabled: bool) -> (f32, Option<f
     }
     // YouTube relative loudness: attenuation only; no invented LUFS value.
     // Dynamic lifts the cap to +3 dB.
-    loudness_gain(voice.loudness_db, true, voice.dynamic)
+    loudness_gain(voice.loudness_db, true, dynamic)
 }
 
 /// A cue in the last few seconds is the outro, not a mix-in. Fall back to

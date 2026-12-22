@@ -562,6 +562,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
         Command::SetSoundMode(mode) => {
             state.sound_mode = mode;
             state.clarity.set(mode, state.clarity_tuning.clone());
+            state.loudness_match.reset();
             state.protector.reset();
             state.eq.flush();
             state.sing.reset();
@@ -588,6 +589,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 ret.voice.dynamic = dynamic;
             }
         }
+        Command::SetLoudnessMatch(enabled) => state.loudness_match.set_enabled(enabled),
         Command::SetClarityTuning(tuning) => {
             state.clarity_tuning = tuning.clone();
             state.clarity.set(state.sound_mode, tuning);
@@ -664,6 +666,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 state.device_rate = rate;
                 state.eq.retarget(rate, 2);
                 state.clarity.retarget(rate);
+                state.loudness_match.retarget(rate);
                 state.protector = Protector::new(rate);
                 state.sing.retarget(rate);
                 let spatial = state.spatial_enabled;

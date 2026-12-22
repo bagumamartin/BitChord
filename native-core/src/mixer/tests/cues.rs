@@ -261,6 +261,7 @@ fn the_recording_duration_takes_precedence_over_its_mix_out_anchor() {
         sound_mode: SoundMode::Transparent,
         clarity_tuning: ClarityTuning::default(),
         clarity: Clarity::new(44_100),
+        loudness_match: crate::sound::LoudnessMatch::new(44_100),
         protector: Protector::new(44_100),
         pipeline_tail_frames: 0,
         output_generation: 0,

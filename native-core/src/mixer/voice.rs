@@ -355,9 +355,11 @@ impl Voice {
         self.applied_gain = fade_gain;
         let frames = (samples.len() / 2).max(1) as f32;
         if self.dynamic {
+            let makeup = db_to_gain(DynamicCompressor::MAKEUP_DB) as f32;
             // Dynamic profile: the normalization boost (up to +3 dB) is applied
             // first, then the per-deck compressor catches the peaks it created,
-            // then the fade gain sums this deck into the mix. Each deck is
+            // then the makeup gain restores the level that cost, and the fade
+            // gain sums this deck into the mix. Each deck is
             // compressed independently before the two are summed, so a
             // crossfade never stacks two uncontrolled peaks.
             for (index, (source, mix)) in samples
@@ -378,8 +380,8 @@ impl Voice {
                 let (comp_l, comp_r) =
                     self.compressor
                         .process_frame(post_norm_l, post_norm_r, true);
-                mix[0] += comp_l * fade;
-                mix[1] += comp_r * fade;
+                mix[0] += comp_l * makeup * fade;
+                mix[1] += comp_r * makeup * fade;
             }
         } else {
             // Transparent/Enhanced: bit-identical to the original path — no

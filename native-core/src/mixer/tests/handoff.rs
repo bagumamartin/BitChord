@@ -706,6 +706,7 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
         let ms = nearest as f64 / rate as f64 * 1000.0;
         worst = worst.max(ms);
     }
+    // 12 ms when the start was left on whichever chunk boundary came next.
     assert!(
         worst < 5.0,
         "beats drifted by {worst:.1} ms during the blend"
@@ -730,7 +731,6 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
     }
 }
 
-#[test]
 /// A fade begins on the first chunk boundary after the planned beat, or whole
 /// beats late when its plan arrives late. Both have to leave the incoming cue
 /// on the outgoing grid; a join with no grid has to keep every sample.
@@ -767,6 +767,7 @@ fn a_late_fade_still_lands_the_cue_on_the_grid() {
     assert!(start_with(at(2.0) + 400, 0.5, "safety:").abs() < 1e-4);
 }
 
+#[test]
 fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
     let dir = std::env::temp_dir().join("bitchord-mixer-outgoing-eof");
     std::fs::create_dir_all(&dir).unwrap();
@@ -838,6 +839,7 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
         sound_mode: SoundMode::Transparent,
         clarity_tuning: ClarityTuning::default(),
         clarity: Clarity::new(44_100),
+        loudness_match: crate::sound::LoudnessMatch::new(44_100),
         protector: Protector::new(44_100),
         pipeline_tail_frames: 0,
         output_generation: 0,

@@ -6,7 +6,7 @@ use super::voice::Voice;
 use super::{fx, loudness_gain, ARM_LEAD_MS, SWAP_CROSSFADE_MS};
 use crate::eq::EqualizerProcessor;
 use crate::sing::SingProcessor;
-use crate::sound::{Clarity, ClarityTuning, LoudnessMode, Protector, SoundMode};
+use crate::sound::{Clarity, ClarityTuning, LoudnessMatch, LoudnessMode, Protector, SoundMode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -94,6 +94,7 @@ pub(super) struct MixerState {
     pub(super) skip_silence: bool,
     pub(super) eq: EqualizerProcessor,
     pub(super) sound_mode: SoundMode,
+    pub(super) loudness_match: LoudnessMatch,
     pub(super) clarity_tuning: ClarityTuning,
     pub(super) clarity: Clarity,
     pub(super) protector: Protector,

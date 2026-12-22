@@ -48,7 +48,7 @@ use rtrb::Producer;
 
 use crate::eq::EqualizerProcessor;
 use crate::sing::SingProcessor;
-use crate::sound::{Clarity, ClarityTuning, LoudnessMode, Protector, SoundMode};
+use crate::sound::{Clarity, ClarityTuning, LoudnessMatch, LoudnessMode, Protector, SoundMode};
 
 use commands::handle_command;
 use render::render_available;
@@ -196,6 +196,7 @@ pub fn run_mixer(
         sound_mode: SoundMode::Transparent,
         clarity_tuning: ClarityTuning::default(),
         clarity: Clarity::new(device_rate),
+        loudness_match: LoudnessMatch::new(device_rate),
         protector: Protector::new(device_rate),
         sing: SingProcessor::new(device_rate),
         pipeline_tail_frames: 0,
