@@ -1,0 +1,454 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSLocalNetworkUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord uses the local network to find your other devices for BitChord Connect remote control and playback handoff."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord verwendet das lokale Netzwerk, um deine anderen Geräte für die Fernsteuerung und Wiedergabeübergabe mit BitChord Connect zu finden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord usa la red local para encontrar tus otros dispositivos y ofrecer el control remoto y la transferencia de reproducción de BitChord Connect."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord utilise le réseau local pour trouver vos autres appareils, afin de permettre le contrôle à distance et le transfert de lecture avec BitChord Connect."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‏BitChord משתמש ברשת המקומית כדי למצוא את המכשירים האחרים שלך לשליטה מרחוק ולהעברת השמעה עם BitChord Connect."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord Connect से रिमोट कंट्रोल और प्लेबैक हैंडऑफ़ के लिए, BitChord लोकल नेटवर्क पर आपके दूसरे डिवाइस ढूँढता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord menggunakan jaringan lokal untuk menemukan perangkat Anda yang lain guna kontrol jarak jauh dan pengalihan pemutaran BitChord Connect."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord usa la rete locale per trovare gli altri tuoi dispositivi e consentire il controllo remoto e il passaggio della riproduzione con BitChord Connect."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChordはローカルネットワークを使ってほかのデバイスを見つけ、BitChord Connectのリモート操作や再生の引き継ぎに利用します。"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord używa sieci lokalnej, aby znaleźć inne Twoje urządzenia na potrzeby zdalnego sterowania i przekazywania odtwarzania w BitChord Connect."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O BitChord usa a rede local para encontrar seus outros dispositivos e permitir o controle remoto e a transferência de reprodução do BitChord Connect."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord использует локальную сеть, чтобы находить другие ваши устройства для удалённого управления и передачи воспроизведения через BitChord Connect."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord ใช้เครือข่ายภายในเพื่อค้นหาอุปกรณ์อื่นของคุณสำหรับการควบคุมระยะไกลและการส่งต่อการเล่นด้วย BitChord Connect"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord, BitChord Connect ile uzaktan denetim ve çalmayı aktarma için diğer aygıtlarınızı bulmak üzere yerel ağı kullanır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord dùng mạng cục bộ để tìm các thiết bị khác của bạn, phục vụ điều khiển từ xa và chuyển phát qua BitChord Connect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用本地网络查找你的其他设备，以便通过 BitChord Connect 进行远程控制和播放接力。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用本地網路尋找你的其他裝置，以便透過 BitChord Connect 進行遠端控制和播放接力。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用本地網路尋找你的其他裝置，以便透過 BitChord Connect 進行遠端控制和播放接力。"
+          }
+        }
+      }
+    },
+    "NSMotionUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord uses headphone motion to keep its spatial effect anchored when you turn your head."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord verwendet die Bewegungen deiner Kopfhörer, damit der Raumklang an seinem Platz bleibt, wenn du den Kopf drehst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord usa el movimiento de los auriculares para mantener fijo el efecto espacial cuando giras la cabeza."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord utilise les mouvements du casque pour maintenir l’effet spatial en place lorsque vous tournez la tête."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‏BitChord משתמש בתנועת האוזניות כדי שהאפקט המרחבי יישאר במקומו כשהראש מסתובב."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सिर घुमाने पर भी स्पेशियल इफ़ेक्ट अपनी जगह रहे, इसके लिए BitChord हेडफ़ोन की गति का इस्तेमाल करता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord menggunakan gerakan headphone untuk menjaga efek spasial tetap di tempatnya saat Anda menoleh."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord usa il movimento delle cuffie per mantenere fermo l’effetto spaziale quando giri la testa."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChordはヘッドフォンの動きを使い、頭の向きを変えても空間エフェクトの位置を保ちます。"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord używa ruchu słuchawek, aby efekt przestrzenny pozostawał na miejscu, gdy obracasz głowę."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O BitChord usa o movimento dos fones para manter o efeito espacial no lugar quando você vira a cabeça."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord использует движения наушников, чтобы пространственный эффект оставался на месте при повороте головы."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord ใช้การเคลื่อนไหวของหูฟังเพื่อให้เอฟเฟกต์เสียงรอบทิศทางอยู่กับที่เมื่อคุณหันศีรษะ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord, başınızı çevirdiğinizde uzamsal efekti yerinde tutmak için kulaklık hareketini kullanır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord dùng chuyển động của tai nghe để giữ hiệu ứng không gian đúng vị trí khi bạn quay đầu."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用耳机的运动数据，让空间音效在你转头时保持原位。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用耳機的運動資料，讓空間音效在你轉頭時保持原位。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用耳機的運動資料，讓空間音效在你轉頭時保持原位。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord saves the lyric share cards you choose to add to Photos."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord sichert die Songtext-Karten, die du zu Fotos hinzufügst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord guarda las tarjetas de letras que decides añadir a Fotos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord enregistre les cartes de paroles que vous choisissez d’ajouter à Photos."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‏BitChord שומר את כרטיסי המילים שבחרת להוסיף לתמונות."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord वे लिरिक कार्ड सहेजता है जिन्हें आप फ़ोटो में जोड़ना चुनते हैं।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord menyimpan kartu lirik yang Anda pilih untuk ditambahkan ke Foto."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord salva le schede dei testi che scegli di aggiungere a Foto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChordは、写真に追加するために選んだ歌詞カードを保存します。"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord zapisuje karty z tekstami, które dodajesz do aplikacji Zdjęcia."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O BitChord salva os cartões de letras que você escolhe adicionar ao app Fotos."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord сохраняет карточки с текстами песен, которые вы добавляете в «Фото»."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord บันทึกการ์ดเนื้อเพลงที่คุณเลือกเพิ่มลงในรูปภาพ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord, Fotoğraflar’a eklemeyi seçtiğiniz şarkı sözü kartlarını kaydeder."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord lưu các thẻ lời bài hát mà bạn chọn thêm vào Ảnh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 会将你选择添加的歌词卡片存储到“照片”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 會將你選擇加入的歌詞卡片儲存到「照片」。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 會將你選擇加入的歌詞卡片儲存到「照片」。"
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord uses on-device speech recognition to align fetched lyrics with the playing audio. Audio is not sent to a server for alignment."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord verwendet die Spracherkennung auf dem Gerät, um geladene Songtexte an das laufende Audio anzupassen. Dafür wird kein Audio an einen Server gesendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord usa el reconocimiento de voz en el dispositivo para alinear las letras con el audio que suena. El audio no se envía a ningún servidor para ello."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord utilise la reconnaissance vocale sur l’appareil pour aligner les paroles sur l’audio en cours. Aucun audio n’est envoyé à un serveur pour cet alignement."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‏BitChord משתמש בזיהוי דיבור במכשיר כדי להתאים את המילים לשמע המתנגן. השמע לא נשלח לשרת לצורך ההתאמה."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord बोलों को चल रहे ऑडियो से मिलाने के लिए डिवाइस पर स्पीच रिकग्निशन इस्तेमाल करता है। इसके लिए ऑडियो किसी सर्वर को नहीं भेजा जाता।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord menggunakan pengenalan ucapan di perangkat untuk menyelaraskan lirik dengan audio yang diputar. Audio tidak dikirim ke server untuk penyelarasan."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord usa il riconoscimento vocale sul dispositivo per allineare i testi all’audio in riproduzione. L’audio non viene inviato a un server per l’allineamento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChordはデバイス上の音声認識を使い、取得した歌詞を再生中のオーディオに合わせます。そのためにオーディオがサーバーへ送信されることはありません。"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord używa rozpoznawania mowy na urządzeniu, aby dopasować teksty do odtwarzanego dźwięku. Dźwięk nie jest w tym celu wysyłany na serwer."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O BitChord usa o reconhecimento de fala no dispositivo para alinhar as letras ao áudio que está tocando. O áudio não é enviado a um servidor para isso."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord распознаёт речь на устройстве, чтобы совместить тексты песен с играющим звуком. Для этого звук не отправляется на сервер."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord ใช้การจดจำเสียงพูดบนอุปกรณ์เพื่อจับคู่เนื้อเพลงกับเสียงที่กำลังเล่น โดยไม่ส่งเสียงไปยังเซิร์ฟเวอร์"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord, şarkı sözlerini çalan sesle hizalamak için aygıtta konuşma tanıma kullanır. Hizalama için ses sunucuya gönderilmez."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord dùng nhận dạng giọng nói trên thiết bị để khớp lời bài hát với âm thanh đang phát. Âm thanh không được gửi đến máy chủ cho việc này."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用设备端语音识别将歌词与正在播放的音频对齐。对齐时不会将音频发送到服务器。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用裝置端語音辨識將歌詞與正在播放的音訊對齊。對齊時不會將音訊發送到伺服器。"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 使用裝置端語音辨識將歌詞與正在播放的音訊對齊。對齊時不會將音訊發送到伺服器。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
