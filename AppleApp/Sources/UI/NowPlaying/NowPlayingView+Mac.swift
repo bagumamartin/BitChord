@@ -23,9 +23,13 @@ extension NowPlayingView {
         // two-column layout whose columns cannot hold what they are given.
         GeometryReader { geo in
             ZStack {
-                MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData)
+                MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData, artworkURL: controller.current?.thumbnailUrl)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
+                if needsReadabilityScrim(width: geo.size.width),
+                   !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
+                    readabilityFoot(width: geo.size.width)
+                }
                 if usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height) {
                     if pane == .lyrics {
                         CanvasBackdrop(

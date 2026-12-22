@@ -37,6 +37,10 @@ enum ArtworkPalette {
 #else
         guard let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
 #endif
+        return sample(image)
+    }
+
+    private static func sample(_ image: CGImage) -> [Color]? {
         let width = min(image.width, 24)
         let height = min(image.height, 24)
         guard width > 0, height > 0 else { return nil }
@@ -137,8 +141,49 @@ enum ArtworkPalette {
         Color(red: 0xFF / 255, green: 0xAF / 255, blue: 0x7B / 255),
     ]
 
+    private final class Box { let mesh: MeshBlobs; init(_ mesh: MeshBlobs) { self.mesh = mesh } }
+    private static let meshCache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    /// A cover's colours, if they have been worked out already.
+    static func knownMesh(data: Data?, url: String?, seed: Int) -> MeshBlobs? {
+        meshCache.object(forKey: meshKey(data: data, url: url, seed: seed))?.mesh
+    }
+
+    private static func meshKey(data: Data?, url: String?, seed: Int) -> NSString {
+        (url ?? "\(seed):\(data?.count ?? 0)") as NSString
+    }
+
+    /// The cover's colours, from its bytes or else from its address. Sampled
+    /// once and off the main thread. Nil when there is no cover to sample.
+    static func mesh(data: Data?, url: String?, seed: Int) async -> MeshBlobs? {
+        if let known = knownMesh(data: data, url: url, seed: seed) { return known }
+        var image: PlatformImage?
+        if data == nil, let url {
+            image = await ArtworkCache.shared.load(SharedArtwork.sized(url, 120) ?? url)
+        }
+        #if os(iOS)
+        let pixels = image?.cgImage
+        #else
+        let pixels = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #endif
+        let mesh = await Task.detached(priority: .userInitiated) { () -> MeshBlobs? in
+            (data.flatMap { sample($0) } ?? pixels.flatMap { sample($0) }).map { meshBlobs($0) }
+        }.value
+        if let mesh {
+            meshCache.setObject(Box(mesh), forKey: meshKey(data: data, url: url, seed: seed))
+        }
+        return mesh
+    }
+
     static func meshBlobs(from data: Data?, seed: Int) -> MeshBlobs {
-        let sampled = from(data: data, seed: seed)
+        meshBlobs(from(data: data, seed: seed))
+    }
+
+    private static func meshBlobs(_ sampled: [Color]) -> MeshBlobs {
         var distinct: [Color] = []
         for color in sampled where distinct.allSatisfy({ !isClose($0, color) }) {
             distinct.append(color)

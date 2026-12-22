@@ -1502,6 +1502,11 @@ struct NowPlayingTakeover: ViewModifier {
     func body(content: Content) -> some View {
         content.fullScreenCover(isPresented: $isPresented) {
             PlayerNavigationStack()
+                .background(ArtworkDockObserver {
+                    var atOnce = Transaction()
+                    atOnce.disablesAnimations = true
+                    withTransaction(atOnce) { isPresented = false }
+                })
                 .navigationTransition(.zoom(sourceID: NowPlayingZoom.sourceID, in: zoomNamespace))
         }
     }

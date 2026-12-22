@@ -18,8 +18,25 @@ import AppKit
 struct MeshBackdrop: View {
     var seed: Int
     var artwork: Data? = nil
+    /// Where the cover is when its bytes are not in hand: any streamed track.
+    var artworkURL: String? = nil
+
+    init(seed: Int, artwork: Data? = nil, artworkURL: String? = nil) {
+        self.seed = seed
+        self.artwork = artwork
+        self.artworkURL = artworkURL
+        // In the cover's colours from the first frame when they are known.
+        if let mesh = ArtworkPalette.knownMesh(data: artwork, url: artworkURL, seed: seed) {
+            _base = State(initialValue: mesh.base)
+            _blob0 = State(initialValue: mesh.blobs[0])
+            _blob1 = State(initialValue: mesh.blobs[1])
+            _blob2 = State(initialValue: mesh.blobs[2])
+            _blob3 = State(initialValue: mesh.blobs[3])
+        }
+    }
 
     @State private var phase: Double = 0
+    @State private var shownSeed: Int?
     @State private var base: Color = .black
     @State private var blob0 = Color.clear
     @State private var blob1 = Color.clear
@@ -49,17 +66,29 @@ struct MeshBackdrop: View {
                     }
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-                    .onAppear { base = ArtworkPalette.meshBlobs(from: artwork, seed: seed).base }
-                    .onChange(of: seed) { _, new in
-                        base = ArtworkPalette.meshBlobs(from: artwork, seed: new).base
-                    }
-                    .onChange(of: artwork) { _, data in
-                        base = ArtworkPalette.meshBlobs(from: data, seed: seed).base
-                    }
             } else {
                 animatedMesh
             }
         }
+        .task(id: Source(seed: seed, artwork: artwork, url: artworkURL)) { await follow() }
+    }
+
+    private struct Source: Equatable { let seed: Int; let artwork: Data?; let url: String? }
+
+    /// Moves the wash to the current artwork's colours.
+    private func follow() async {
+        let first = shownSeed == nil
+        let changedTrack = shownSeed != seed
+        shownSeed = seed
+        if changedTrack, !reduceAnimation, !legacyMesh {
+            withAnimation(.timingCurve(0.4, 0.0, 0.2, 1.0, duration: 8)) { phase += .pi * 0.45 }
+        }
+        // Whatever is on screen stays until the new cover has been sampled:
+        // made-up colours are for tracks that have no cover at all.
+        let mesh = await ArtworkPalette.mesh(data: artwork, url: artworkURL, seed: seed)
+            ?? ArtworkPalette.meshBlobs(from: nil, seed: seed)
+        guard !Task.isCancelled else { return }
+        apply(mesh, animated: !first && !legacyMesh)
     }
 
     private var legacyMesh: Bool {
@@ -104,17 +133,6 @@ struct MeshBackdrop: View {
         .clipped()
         .ignoresSafeArea()
         .allowsHitTesting(false)
-        .onAppear { settle(seed: seed, artwork: artwork, first: true) }
-        .onChange(of: seed) { _, new in settle(seed: new, artwork: artwork, first: false) }
-        .onChange(of: artwork) { _, data in apply(ArtworkPalette.meshBlobs(from: data, seed: seed), animated: true) }
-    }
-
-    private func settle(seed: Int, artwork: Data?, first: Bool) {
-        apply(ArtworkPalette.meshBlobs(from: artwork, seed: seed), animated: !first)
-        guard !reduceAnimation else { return }
-        withAnimation(.timingCurve(0.4, 0.0, 0.2, 1.0, duration: 8)) {
-            phase += .pi * 0.45
-        }
     }
 
     private func apply(_ mesh: ArtworkPalette.MeshBlobs, animated: Bool) {

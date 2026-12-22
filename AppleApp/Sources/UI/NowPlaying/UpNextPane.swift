@@ -939,6 +939,7 @@ struct UpNextPane: View {
         HStack(spacing: 12) {
             ArtworkView(entry: controller.current, side: 56)
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
+                .artworkDockRest(entry: controller.current, side: 56, radius: 8)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(controller.current?.title ?? "Nothing playing")

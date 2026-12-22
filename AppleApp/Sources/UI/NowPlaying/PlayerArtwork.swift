@@ -62,7 +62,7 @@ struct SleeveArt: View {
 
     var body: some View {
         ZStack {
-            ArtworkView(entry: entry, side: side)
+            DissolvingArtwork(entry: entry, side: side)
             // Always present so the handover can fade the previous track's
             // clip out to the still art instead of flashing it away.
             CanvasPlayer(
@@ -74,6 +74,7 @@ struct SleeveArt: View {
         }
         .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .artworkDockRest(entry: entry, side: side, radius: 12)
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
         .scaleEffect(isPlaying ? 1 : 0.86)
         .animation(
@@ -87,11 +88,9 @@ struct SleeveArt: View {
 /// Constants shared by the now-playing readability scrims. A bright cover —
 /// pure white included — leaves the white credits, explicit badge and lyric
 /// strip almost unreadable where the artwork dissolves into the lower
-/// controls, so the hero's foot, the stage's foot and the deck's head each
-/// carry one piece of a single dark scrim. `handoff` is the opacity each
-/// piece hands to the next at their seam, so the pieces read as one smooth
-/// scrim rather than stacked bands, and the ramp stays invisible on dark
-/// artwork.
+/// controls, so the hero's foot and the backdrop beneath it each carry a piece
+/// of a single dark scrim. They meet at `handoff`, so they read as one smooth
+/// ramp, and it stays invisible on dark artwork.
 enum ReadabilityScrim {
     static let handoff = 0.50
 
@@ -103,6 +102,22 @@ enum ReadabilityScrim {
         .init(color: .black.opacity(0.14), location: 0.45),
         .init(color: .black.opacity(0.32), location: 0.78),
         .init(color: .black.opacity(handoff), location: 1),
+    ]
+
+    /// From the hero's foot to the foot of the screen.
+    static let underHero: [Gradient.Stop] = [
+        .init(color: .black.opacity(handoff), location: 0),
+        .init(color: .black.opacity(0.55), location: 0.3),
+        .init(color: .black.opacity(0.66), location: 0.75),
+        .init(color: .black.opacity(0.72), location: 1),
+    ]
+
+    /// The same under a contained sleeve, which has no scrim to continue.
+    static let underSleeve: [Gradient.Stop] = [
+        .init(color: .black.opacity(0), location: 0),
+        .init(color: .black.opacity(handoff), location: 0.25),
+        .init(color: .black.opacity(0.66), location: 0.75),
+        .init(color: .black.opacity(0.72), location: 1),
     ]
 }
 
@@ -122,6 +137,9 @@ struct HeroArtwork: View {
     var readabilityScrim = false
 
     private let fadeFraction: CGFloat = 0.42
+    /// The scrim comes in with the backdrop it runs on into. Ahead of it, the
+    /// foot was a dark edge against the blur still up behind.
+    @State private var settled = false
 
     private var canvasToken: String? {
         canvasIdentityToken(for: entry)
@@ -130,7 +148,7 @@ struct HeroArtwork: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                ArtworkView(entry: entry, side: max(geo.size.width, geo.size.height))
+                DissolvingArtwork(entry: entry, side: max(geo.size.width, geo.size.height))
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                     .allowsHitTesting(false)
@@ -148,6 +166,7 @@ struct HeroArtwork: View {
                 VideoSurface(cornerRadius: 0, fillSlot: false, announcesLoading: true, presentation: .fill) { Color.clear }
             }
             .compositingGroup()
+            .artworkDockRest(entry: entry, side: max(geo.size.width, geo.size.height), radius: 0)
             .mask {
                 LinearGradient(
                     stops: [
@@ -170,11 +189,15 @@ struct HeroArtwork: View {
                         endPoint: .bottom
                     )
                     .frame(height: geo.size.height * 0.38)
+                    .opacity(settled ? 1 : 0)
                     .allowsHitTesting(false)
                 }
             }
         }
         .aspectRatio(1, contentMode: .fit)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.25).delay(0.2)) { settled = true }
+        }
     }
 }
 
@@ -183,37 +206,66 @@ struct HeroArtwork: View {
 struct ArtworkContinuation: View {
     var entry: QueueEntry?
     var seam: CGFloat
-    @State private var texture: CGImage?
+    @State private var texture: Texture?
+
+    private final class Texture {
+        let key: String
+        let image: CGImage
+        init(key: String, image: CGImage) { self.key = key; self.image = image }
+    }
 
     var body: some View {
         GeometryReader { geo in
-            if let texture, let edge = texture.cropping(to: CGRect(x: 0, y: 0, width: texture.width, height: 1)) {
-                VStack(spacing: 0) {
-                    Image(decorative: edge, scale: 1).resizable()
-                        .frame(height: min(seam, geo.size.height))
-                    Image(decorative: texture, scale: 1).resizable()
-                        .frame(height: max(0, geo.size.height - seam))
+            DissolveStack(item: texture, key: texture?.key) { texture in
+                if let edge = texture.image.cropping(to: CGRect(x: 0, y: 0, width: texture.image.width, height: 1)) {
+                    VStack(spacing: 0) {
+                        Image(decorative: edge, scale: 1).resizable()
+                            .frame(height: min(seam, geo.size.height))
+                        Image(decorative: texture.image, scale: 1).resizable()
+                            .frame(height: max(0, geo.size.height - seam))
+                    }
+                    .frame(width: geo.size.width)
                 }
-                .frame(width: geo.size.width)
             }
         }
         .allowsHitTesting(false)
-        .task(id: entry?.thumbnailUrl ?? entry?.id) {
-            guard let entry else { return }
-            let source: PlatformImage?
-            if let data = entry.artworkData {
-                source = PlatformImage(data: data)
-            } else if let url = entry.thumbnailUrl {
-                source = await ArtworkCache.shared.load(SharedArtwork.sized(url, 120) ?? url)
-            } else { source = nil }
-            guard let source else { return }
-            let key = entry.id
-            let result = await Task.detached(priority: .utility) {
-                Self.makeTexture(source, key: key)
-            }.value
-            guard !Task.isCancelled else { return }
-            texture = result
+        .task(id: entry.map(DissolvingArtwork.key)) {
+            guard let entry, let made = await Self.texture(for: entry), !Task.isCancelled else { return }
+            texture = made
         }
+    }
+
+    init(entry: QueueEntry?, seam: CGFloat) {
+        self.entry = entry
+        self.seam = seam
+        _texture = State(initialValue: entry.flatMap { Self.textures.object(forKey: DissolvingArtwork.key($0) as NSString) })
+    }
+
+    private static let textures: NSCache<NSString, Texture> = {
+        let cache = NSCache<NSString, Texture>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    /// Makes a cover's continuation ahead of the player that will draw it.
+    static func warm(_ entry: QueueEntry) async { _ = await texture(for: entry) }
+
+    private static func texture(for entry: QueueEntry) async -> Texture? {
+        let key = DissolvingArtwork.key(entry)
+        if let known = textures.object(forKey: key as NSString) { return known }
+        let source: PlatformImage?
+        if let data = entry.artworkData {
+            source = PlatformImage(data: data)
+        } else if let url = entry.thumbnailUrl {
+            source = await ArtworkCache.shared.load(SharedArtwork.sized(url, 120) ?? url)
+        } else { source = nil }
+        guard let source else { return nil }
+        let seed = entry.id
+        guard let image = await Task.detached(priority: .utility, operation: { makeTexture(source, key: seed) }).value
+        else { return nil }
+        let made = Texture(key: key, image: image)
+        textures.setObject(made, forKey: key as NSString)
+        return made
     }
 
     nonisolated private static func makeTexture(_ image: PlatformImage, key: String) -> CGImage? {
@@ -294,31 +346,50 @@ struct ArtworkContinuation: View {
 /// scaled across the screen under a dark readability wash.
 struct FullArtworkBlurBackdrop: View {
     let entry: QueueEntry?
-    @State private var image: PlatformImage?
+    @State private var cover: Cover?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var cacheKey: String? {
-        guard let entry else { return nil }
-        return entry.thumbnailUrl ?? "embedded:\(entry.id)"
+    private struct Cover { let key: String; let image: PlatformImage }
+
+    /// Starts from the blur already made for this cover, so opening a pane is
+    /// one cross-fade and not a dark frame followed by another.
+    init(entry: QueueEntry?) {
+        self.entry = entry
+        _cover = State(initialValue: entry.flatMap { entry in
+            let key = Self.cacheKey(entry)
+            return PlayerArtworkBlurCache.ready(key: key).map { Cover(key: key, image: $0) }
+        })
+    }
+
+    private static func cacheKey(_ entry: QueueEntry) -> String {
+        entry.thumbnailUrl ?? "embedded:\(entry.id)"
+    }
+
+    /// Blurs a cover ahead of the track that needs it.
+    static func warm(_ entry: QueueEntry) async {
+        _ = await PlayerArtworkBlurCache.image(
+            key: cacheKey(entry), url: entry.thumbnailUrl, data: entry.artworkData
+        )
     }
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                if let image {
+                DissolveStack(item: cover, key: cover?.key) { cover in
                     #if os(iOS)
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
+                    let picture = Image(uiImage: cover.image)
                     #else
-                    Image(nsImage: image)
+                    let picture = Image(nsImage: cover.image)
+                    #endif
+                    picture
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
-                    #endif
+                }
+                // One wash over both covers, so the text keeps its contrast
+                // through the change.
+                if cover != nil {
                     LinearGradient(
                         stops: [
                             .init(color: .black.opacity(0.34), location: 0),
@@ -330,21 +401,20 @@ struct FullArtworkBlurBackdrop: View {
                     )
                 }
             }
-            .opacity(image == nil ? 0 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: image != nil)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: cover != nil)
         }
-        .task(id: cacheKey) {
-            guard let entry, let cacheKey else {
-                image = nil
+        .task(id: entry.map(Self.cacheKey)) {
+            guard let entry else {
+                cover = nil
                 return
             }
             let prepared = await PlayerArtworkBlurCache.image(
-                key: cacheKey,
+                key: Self.cacheKey(entry),
                 url: entry.thumbnailUrl,
                 data: entry.artworkData
             )
             guard !Task.isCancelled else { return }
-            image = prepared
+            cover = prepared.map { Cover(key: Self.cacheKey(entry), image: $0) }
         }
         .accessibilityHidden(true)
     }
@@ -432,6 +502,8 @@ private enum PlayerArtworkBlurCache {
     private static let context = CIContext(options: [.cacheIntermediates: false])
     private static let pixelLimit: CGFloat = 256
 
+    static func ready(key: String) -> PlatformImage? { images.object(forKey: key as NSString) }
+
     static func image(key: String, url: String?, data: Data?) async -> PlatformImage? {
         if let cached = images.object(forKey: key as NSString) { return cached }
         let source: PlatformImage?
@@ -508,7 +580,7 @@ struct HeroCrown: View {
     var body: some View {
         let overlap: CGFloat = 38
         ZStack(alignment: .top) {
-            ArtworkView(entry: entry, side: width)
+            DissolvingArtwork(entry: entry, side: width)
                 .frame(width: width, height: inset, alignment: .top)
                 .clipped()
                 .scaleEffect(x: 1, y: -1)
@@ -532,3 +604,48 @@ struct HeroCrown: View {
     }
 }
 #endif
+
+/// The large cover travelling to and from its place in the lyrics header.
+///
+/// `progress` is 0 at full size and 1 docked. The cover stays solid for most of
+/// the way and gives over to the header's own thumbnail as it arrives.
+struct ArtworkDocking: ViewModifier, Animatable {
+    var progress: CGFloat
+    /// Travels as a plain card. The full-bleed cover's dissolve and scrim
+    /// belong to it at rest; in flight they are an edge with nothing beneath.
+    let entry: QueueEntry?
+    /// The cover's frame in this view, and where this view and the thumbnail
+    /// sit in the stage.
+    let cover: CGRect
+    let viewOrigin: CGPoint
+    let target: CGRect
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let end = target.width / max(1, cover.width)
+        let scale = 1 + (end - 1) * progress
+        let x = (target.minX - viewOrigin.x - cover.minX * end) * progress
+        let y = (target.minY - viewOrigin.y - cover.minY * end) * progress
+        let ramp = min(1, max(0, progress / 0.12))
+        let solid = ramp * ramp * (3 - 2 * ramp)
+        content
+            .opacity(solid < 1 ? 1 : 0)
+            .overlay(alignment: .topLeading) {
+                if progress > 0 {
+                    ArtworkView(entry: entry, side: cover.width)
+                        .frame(width: cover.width, height: cover.width)
+                        // In the cover's own points, to read as 12 on screen.
+                        .clipShape(.rect(cornerRadius: 12 * solid / scale, style: .continuous))
+                        .offset(x: cover.minX, y: cover.minY)
+                        .opacity(Double(solid))
+                }
+            }
+            .scaleEffect(scale, anchor: .topLeading)
+            .offset(x: x, y: y)
+            .opacity(1 - Double(max(0, min(1, (progress - 0.75) / 0.25))))
+    }
+}

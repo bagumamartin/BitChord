@@ -29,7 +29,7 @@ extension NowPlayingView {
                     isPlaying: controller.isPlaying,
                     side: PlayerLayout.sleeveCollapsedSide
                 )
-                .id(controller.current?.id)
+                .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: PlayerLayout.sleeveCollapsedSide))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to player")

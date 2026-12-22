@@ -48,35 +48,39 @@ extension NowPlayingView {
             // translation mode across instead of resetting them.
             GeometryReader { geo in
                 ZStack {
-                    MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData)
-                        .ignoresSafeArea()
-                    if !isIPad && pane == .main && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
-                        ArtworkContinuation(entry: controller.current, seam: geo.size.width)
-                            .ignoresSafeArea(edges: .bottom)
-                    }
-                    if usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height) {
-                        // The lyrics pane gets the fullscreen Canvas backdrop
-                        // when a clip is available; every other surface keeps
-                        // the static blurred cover. CanvasBackdrop falls back
-                        // to FullArtworkBlurBackdrop internally when the canvas
-                        // is missing or disabled.
-                        if pane == .lyrics {
-                            CanvasBackdrop(
-                                entry: controller.current,
-                                canvasURL: controller.canvasBackdropURL,
-                                fallbackURL: controller.canvasFallbackURL,
-                                isPlaying: controller.isPlaying,
-                                blurRadius: canvasBackdropBlur,
-                                enabled: canvasBackdropEnabled
-                            )
+                    // The blur goes up before the cover has moved and comes
+                    // away once it has landed. The backdrop beneath continues
+                    // the cover's lower edge, so it only makes sense with the
+                    // cover at rest over it.
+                    ZStack {
+                        MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData, artworkURL: controller.current?.thumbnailUrl)
                             .ignoresSafeArea()
-                            .transition(.opacity)
-                        } else {
-                            FullArtworkBlurBackdrop(entry: controller.current)
-                                .ignoresSafeArea()
-                                .transition(.opacity)
+                        if !isIPad && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
+                            ArtworkContinuation(entry: controller.current, seam: geo.size.width)
+                                .ignoresSafeArea(edges: .bottom)
                         }
+                        if !isIPad, !videoShowing, !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
+                            readabilityFoot(width: geo.size.width)
+                                .ignoresSafeArea(edges: .bottom)
+                        }
+                        // One blurred cover under every pane, with the lyrics'
+                        // fullscreen canvas over it when there is a clip.
+                        // Always mounted: a removed layer goes at once,
+                        // whatever its transition asks for.
+                        let blurred = usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height)
+                        CanvasBackdrop(
+                            entry: controller.current,
+                            canvasURL: controller.canvasBackdropURL,
+                            fallbackURL: controller.canvasFallbackURL,
+                            isPlaying: controller.isPlaying,
+                            blurRadius: canvasBackdropBlur,
+                            enabled: canvasBackdropEnabled && pane == .lyrics
+                        )
+                        .ignoresSafeArea()
+                        .opacity(blurred ? 1 : 0)
+                        .animation(blurred ? .easeOut(duration: 0.1) : .easeInOut(duration: 0.25).delay(0.2), value: blurred)
                     }
+                    .animation(.easeInOut(duration: 0.28), value: pane)
 
                     // One decision, then one of two arrangements. The
                     // cross-fade is bound to `pane` rather than to the shape,
@@ -90,13 +94,21 @@ extension NowPlayingView {
                                 .transition(.opacity)
                         }
                     }
-                    .padding(.top, isIPad ? 16 : (pane == .main ? 0 : 14))
+                    // The portrait phone's panes bring their own space at the
+                    // top. Moving the whole stage for them shifted the cover's
+                    // start and end points as it set off.
+                    .padding(.top, isIPad ? 16 : (pane != .main && showsTwoColumns(size: geo.size) ? 14 : 0))
                     #if os(iOS)
                     .overlay(alignment: .top) {
-                        if !isIPad, pane == .main, fullBleedOn, !videoShowing,
+                        if !isIPad, fullBleedOn, !videoShowing,
                            geo.safeAreaInsets.top > 0,
                            !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
                             HeroCrown(entry: controller.current, width: geo.size.width, inset: geo.safeAreaInsets.top)
+                                .opacity(pane == .main ? 1 : 0)
+                                .animation(
+                                    pane == .main ? .easeInOut(duration: 0.2).delay(0.15) : .easeOut(duration: 0.1),
+                                    value: pane == .main
+                                )
                         }
                     }
                     #endif
@@ -115,16 +127,6 @@ extension NowPlayingView {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 24)
-                    .onEnded { value in
-                        guard value.translation.height > 100,
-                              abs(value.translation.width) < 80,
-                              value.startLocation.y < (isIPad ? 120 : 48)
-                        else { return }
-                        dismiss()
-                    }
-            )
             .toolbar(.hidden, for: .navigationBar)
             .toolbarTitleDisplayMode(.inline)
             // While the queue pane is up the keyboard overlays the player

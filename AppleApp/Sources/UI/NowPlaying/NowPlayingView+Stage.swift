@@ -87,39 +87,26 @@ extension NowPlayingView {
         !usesBlurredArtworkBackdrop(width: width, height: width + 1)
     }
 
-    /// The scrim across the foot of the stage: the stretch between the
-    /// artwork and the deck, where the raw mesh would otherwise show through
-    /// un-scrimmed between the hero's own foot scrim and the deck's head. It
-    /// meets both at `ReadabilityScrim.handoff`, so hero foot, stage foot and
-    /// deck head read as one continuous scrim. Draws nothing when the blurred
-    /// backdrop is up or the artwork fills the stage.
-    @ViewBuilder
-    private func stageFootScrim(width: CGFloat, height: CGFloat, hero: Bool, artworkSide: CGFloat) -> some View {
-        if needsReadabilityScrim(width: width) {
-            // The artwork block's foot in stage coordinates: the hero is
-            // top-aligned and side tall; the contained sleeve carries 12pt
-            // above and 20pt below it.
-            let artworkFoot = hero ? artworkSide : artworkSide + 32
-            let gap = height - artworkFoot
-            if gap > 0 {
-                LinearGradient(
-                    stops: hero
-                        ? [
-                            .init(color: .black.opacity(ReadabilityScrim.handoff), location: 0),
-                            .init(color: .black.opacity(ReadabilityScrim.handoff), location: 1),
-                        ]
-                        : [
-                            .init(color: .black.opacity(0), location: 0),
-                            .init(color: .black.opacity(ReadabilityScrim.handoff * 0.55), location: 0.55),
-                            .init(color: .black.opacity(ReadabilityScrim.handoff), location: 1),
-                        ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: gap)
-                .allowsHitTesting(false)
-            }
+    /// The scrim over the raw mesh from the cover's foot to the foot of the
+    /// screen, under the blurred backdrop. It belongs to the backdrop and to the
+    /// window rather than to the stage and the deck: their shared edge moves as
+    /// the credits come and go with the panes, and a scrim cut there showed
+    /// that edge sliding across the picture.
+    func readabilityFoot(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: width)
+            LinearGradient(
+                stops: usesHero(width: width) ? ReadabilityScrim.underHero : ReadabilityScrim.underSleeve,
+                startPoint: .top, endPoint: .bottom
+            )
         }
+        .allowsHitTesting(false)
+    }
+
+    /// Full Bleed remains a phone preference; the iPad keeps its contained
+    /// sleeve even when the preference is enabled.
+    private func usesHero(width: CGFloat) -> Bool {
+        !isIPad && PlayerLayout.usesFullBleedArtwork(width: width, preferenceEnabled: fullBleedOn)
     }
 
     /// Everything above the deck: the artwork, or whichever panel is open.
@@ -144,66 +131,66 @@ extension NowPlayingView {
                     )
                     : nil
             )
-            // Full Bleed remains a phone preference; the iPad keeps its
-            // contained sleeve even when the preference is enabled.
-            let hero = !isIPad && !collapsed && PlayerLayout.usesFullBleedArtwork(
-                width: geo.size.width, preferenceEnabled: fullBleedOn
-            )
+            let hero = !collapsed && usesHero(width: geo.size.width)
             // On iPad portrait, the panel takes the whole stage above the
             // pinned transport; it is part of the player page, not a nested sheet.
             VStack(spacing: 0) {
                 if pane == .lyrics {
                     lyricsHeader
+                        .padding(.top, paneInset)
                 } else if pane == .main {
                     if isIPad {
                         artworkStage(side: full, collapsed: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .transition(docking(side: full, stage: geo.size))
                     } else {
                         artworkStage(
                             side: hero ? geo.size.width : full,
                             collapsed: false,
                             hero: hero
                         )
+                        .transition(docking(side: hero ? geo.size.width : full, stage: geo.size, hero: hero))
                     }
                 }
                 if collapsed {
                     panel(collapsesQueueDeck: collapsesQueuePlaybackDeck)
+                        .padding(.top, pane == .queue ? paneInset : 0)
+                        // Puts the words under the header's own leading edge.
+                        .padding(.horizontal, pane == .lyrics && !isIPad ? 12 : 0)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .animation(.snappy(duration: 0.28), value: pane)
-            .overlay(alignment: .bottom) {
-                stageFootScrim(
-                    width: geo.size.width,
-                    height: geo.size.height,
-                    hero: hero,
-                    artworkSide: hero ? geo.size.width : full
-                )
-            }
-            // Additive sleeve swipe, upstream's vertical drag: up past 60pt
-            // opens Up Next, down while a panel is up returns to the player.
-            // The pane buttons stay the primary control; this never replaces
-            // them. A plain `gesture` so an open panel's own scroll wins the
-            // touch first.
-            .gesture(
-                DragGesture(minimumDistance: 30)
-                    .onEnded { value in
-                        let dy = value.translation.height
-                        let dx = value.translation.width
-                        // Clearly vertical before it counts.
-                        guard abs(dy) > abs(dx) else { return }
-                        if dy < -60 && pane == .main {
-                            Haptics.play(.expand)
-                            pane = .queue
-                        } else if dy > 60 && pane != .main {
-                            Haptics.play(.tap)
-                            pane = .main
-                        }
-                    }
-            )
-            .accessibilityHint("Swipe up for Up Next, swipe down to return to the player.")
+            // Additive sleeve swipe; the pane buttons stay the primary control.
+            .modifier(StageSwipe(pane: $pane))
         }
+    }
+
+    /// Clears the grabber above a pane on an upright phone.
+    private var paneInset: CGFloat { isIPad ? 0 : 14 }
+
+    /// How the large cover leaves for, and returns from, the thumbnail at the
+    /// head of the lyrics and of the queue. Both sit in the same corner.
+    private func docking(side: CGFloat, stage: CGSize, hero: Bool = false) -> AnyTransition {
+        guard !motionReduced, !videoShowing else { return .opacity }
+        let target = CGRect(
+            x: 24, y: 8 + paneInset,
+            width: PlayerLayout.sleeveCollapsedSide, height: PlayerLayout.sleeveCollapsedSide
+        )
+        let cover: CGRect, origin: CGPoint
+        if isIPad {
+            // Centred in a view that fills the stage, 12 above and 20 below.
+            cover = CGRect(x: (stage.width - side) / 2, y: (stage.height - side - 32) / 2 + 12, width: side, height: side)
+            origin = .zero
+        } else {
+            cover = CGRect(x: 0, y: hero ? 0 : 12, width: side, height: side)
+            origin = CGPoint(x: (stage.width - side) / 2, y: 0)
+        }
+        func state(_ progress: CGFloat) -> ArtworkDocking {
+            ArtworkDocking(progress: progress, entry: controller.current, cover: cover, viewOrigin: origin, target: target)
+        }
+        return .modifier(active: state(1), identity: state(0))
     }
 
     /// The artwork sleeve.
@@ -232,7 +219,6 @@ extension NowPlayingView {
                     isPlaying: controller.isPlaying,
                     side: side
                 )
-                .id(controller.current?.id)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to player")
@@ -247,7 +233,7 @@ extension NowPlayingView {
                 canvasActive: !VideoPlayback.shared.showsVideo,
                 readabilityScrim: needsReadabilityScrim(width: side)
             )
-            .id(controller.current?.id)
+            .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
             // Hero size is the actual viewport width, independent of the
             // remaining height above the controls.
             .frame(width: side, height: side)
@@ -276,7 +262,7 @@ extension NowPlayingView {
                     side: side
                 )
             }
-            .id(controller.current?.id)
+            .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
             .padding(.top, 12)
             .padding(.bottom, 20)
             .overlay(alignment: .bottom) {
@@ -370,12 +356,18 @@ extension NowPlayingView {
             // queue screen goes Lyrics link straight to the scrubber — the song
             // title and the sung line sitting over the queue is this codebase's
             // invention, and it is what buried the list.
-            if pane == .main { creditsRow }
+            if pane == .main {
+                creditsRow
+                    .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+            }
             // The sung line sits above the scrubber whenever the lyrics pane
             // itself is not showing it — iPad included: a player that knows
             // the words and only shows them behind a button reads as having
             // none.
-            if pane != .lyrics { currentLyricStrip }
+            if pane != .lyrics {
+                currentLyricStrip
+                    .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+            }
             // The playback-origin caption rides in the timestamp row, on the
             // main player only, still hidden by `hide_song_status`.
             positionControls(showsStatus: pane == .main)
@@ -406,47 +398,20 @@ extension NowPlayingView {
             // A scrim rather than a blur: the backdrop is already a mesh, and a
             // material over it muddies the colours the artwork set up. Short
             // enough to read as the foot of the screen rather than a sheet.
-            //
-            // Over the raw mesh a bright cover leaves the white credits and
-            // lyric strip nothing to contrast against, so those layouts get a
-            // stronger multi-stop scrim whose head meets the stage foot scrim
-            // at `ReadabilityScrim.handoff` — one continuous scrim from the
-            // hero's dissolve to the transport. Layouts over the pre-darkened
-            // blurred backdrop keep the original lighter scrim.
+            // Over the raw mesh `readabilityFoot` does this work instead.
             GeometryReader { geo in
-                LinearGradient(
-                    stops: needsReadabilityScrim(width: geo.size.width)
-                        ? DeckScrim.strong
-                        : DeckScrim.mild,
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                let raw = needsReadabilityScrim(width: geo.size.width)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.30), location: 0.5),
+                    .init(color: .black.opacity(0.55), location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+                .opacity(raw ? 0 : 1)
+                // In step with the blur it sits over.
+                .animation(raw ? .easeInOut(duration: 0.25).delay(0.2) : .easeOut(duration: 0.1), value: raw)
             }
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
         }
     }
-}
-
-/// Stop sets for the deck's background scrim.
-private enum DeckScrim {
-    /// The original scrim, kept for layouts over the pre-darkened blurred
-    /// backdrop.
-    static let mild: [Gradient.Stop] = [
-        .init(color: .clear, location: 0),
-        .init(color: .black.opacity(0.30), location: 0.5),
-        .init(color: .black.opacity(0.55), location: 1),
-    ]
-
-    /// The strengthened scrim for layouts over the raw mesh: heads at the
-    /// handoff opacity the stage's foot scrim ends at, then deepens enough
-    /// that the white credits, explicit badge and lyric strip stay crisp even
-    /// over a pure-white cover.
-    static let strong: [Gradient.Stop] = [
-        .init(color: .black.opacity(ReadabilityScrim.handoff), location: 0),
-        .init(color: .black.opacity(0.55), location: 0.12),
-        .init(color: .black.opacity(0.60), location: 0.35),
-        .init(color: .black.opacity(0.66), location: 0.7),
-        .init(color: .black.opacity(0.72), location: 1),
-    ]
 }

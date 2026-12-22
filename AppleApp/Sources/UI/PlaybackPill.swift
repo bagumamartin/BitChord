@@ -110,6 +110,10 @@ struct PlaybackPill: View {
             value: pillDrag
         )
         .modifier(NowPlayingZoomSource())
+        // Opening the player then finds its backdrop ready.
+        .task(id: controller.current.map(DissolvingArtwork.key)) {
+            if let current = controller.current { await PlayerBackdrops.warm(current) }
+        }
         // One detector resolves the axis after the system's touch slop: an
         // upward pull opens Now Playing, while a 72 pt horizontal swipe skips.
         .gesture(
@@ -470,6 +474,7 @@ struct PlaybackPill: View {
                         .stroke(.white.opacity(0.10), lineWidth: 0.5)
                 }
                 .id(controller.current?.id)
+                .artworkDockRest(.pill, entry: controller.current, side: side, radius: 8)
         } else {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(.quaternary.opacity(0.6))
