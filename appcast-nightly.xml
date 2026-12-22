@@ -14,6 +14,42 @@ Version & Updates. Stable installs read appcast.xml and never see these.
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
+            <title>1.2.3</title>
+            <pubDate>Tue, 22 Dec 2026 11:50:38 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.3</sparkle:fullReleaseNotesLink>
+            <sparkle:version>23</sparkle:version>
+            <sparkle:shortVersionString>1.2.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.3 (Nightly)
+
+This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
+
+## What's new
+
+- The Mac main window is now single-instance. Every launch while BitChord was already running opened another full window, and each copy loaded the Home screen again on the main thread, which slowed both launch and track start. Any open, from the Dock, Finder or a link, now reaches the one window.
+- Settings rows have a new look: every row carries its own distinct icon, rows are one even height, and dependent settings are drawn inset under the setting that controls them.
+- Saving a diagnostic report now opens a proper save panel with a dated file name, confirms the saved location, and offers Share and Show in Finder.
+- Clearing the song cache or the image cache asks for confirmation first.
+- This nightly also carries the 1.2.2 fixes: playback recovery when a server stops serving a stream mid-track, credentials stored together in one Keychain item, and the playback token solver that could get stuck.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (Apple silicon, macOS 15 or later)**
+
+Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.3/BitChord-1.2.3-build23-mac-arm64.dmg" length="21329829" type="application/octet-stream" sparkle:edSignature="jWy6NIVzCxAWAsHSsP+VaWtw5lcZLCugb8RMhd4XCmkE/bNBLrvgvEhL0Hzo4GdHtNyVMTmVCPWryKj5laIbDA=="/>
+        </item>
+        <item>
             <title>1.2.2</title>
             <pubDate>Tue, 22 Dec 2026 11:24:04 +0100</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.2</sparkle:fullReleaseNotesLink>
@@ -49,7 +85,8 @@ Download the **DMG** from Assets, open it and drag BitChord into Applications. I
             <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.2/BitChord-1.2.2-build22-mac-arm64.dmg" length="21322940" type="application/octet-stream" sparkle:edSignature="jgS5DuN4RZHBjRLD74806uz5GDdcR3ojkkuJ8pChuz2Vc/v5O27Vbb3+hcPkWgHbh3BSPJfb921NWZPy6NUOCw=="/>
         </item>
     </channel>
-</rss><!-- sparkle-signatures:
-edSignature: 5grL08+YFwyHAel0wd9OmDnmAwEcjIwYZJ6Y58cF/2zb6jc9tSTCRQ9prZhfW774CeNexrCt6eQrdr9rPdBtCg==
-length: 4332
+</rss>
+<!-- sparkle-signatures:
+edSignature: jAwTIizJAD/hHgKIGhVaBjWz1Dwa/+olrVVtw8gaF9tjz/qoz6RIGVpvMGjQPccwdDWx/eUHODL8EdLnsoOlCw==
+length: 7695
 -->
