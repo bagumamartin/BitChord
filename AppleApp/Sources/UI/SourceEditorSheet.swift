@@ -216,11 +216,11 @@ struct SourceEditorSheet: View {
     private var urlHelp: String {
         switch config.kind {
         case "MODULE":
-            return "The address of a module index."
+            return String(localized: "The address of a module index.")
         case "CUSTOM_MODULE":
-            return "The address of a module index."
+            return String(localized: "The address of a module index.")
         default:
-            return "Paste an addon’s address or a share link."
+            return String(localized: "Paste an addon’s address or a share link.")
         }
     }
 
@@ -287,7 +287,7 @@ struct SourceEditorSheet: View {
         if SourceResolverBridge.shared.isDuplicate(
             url: normalised, exceptId: config.id.nilIfEmpty
         ) {
-            toast.show("That address is already configured", kind: .failure)
+            toast.show(String(localized: "That address is already configured"), kind: .failure)
             return
         }
         saving = true

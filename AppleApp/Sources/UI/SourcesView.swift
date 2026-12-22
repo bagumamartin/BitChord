@@ -351,11 +351,11 @@ struct SourcesView: View {
         SourceResolverBridge.shared.shareBlob(configId: id, callback: ShareBlobReader { blob in
             Task { @MainActor in
                 guard let blob, !blob.isEmpty else {
-                    toast.show("Could not create a share link for this source", kind: .failure)
+                    toast.show(String(localized: "Could not create a share link for this source"), kind: .failure)
                     return
                 }
                 PlayerParity.copyToPasteboard(blob)
-                toast.show("Share link copied", kind: .success)
+                toast.show(String(localized: "Share link copied"), kind: .success)
             }
         })
     }
@@ -506,18 +506,18 @@ private struct SourceRow: View {
 
     /// A concise one-line status: capability plus readiness, never a sentence.
     private var statusText: String {
-        if !config.enabled { return "Off" }
-        if !config.isComplete { return "Needs setup" }
-        if config.kind == "JIOSAAVN" { return "May play other versions" }
-        if skippedByQuality { return "Off at this streaming quality" }
-        if probing { return "Checking…" }
+        if !config.enabled { return String(localized: "Off") }
+        if !config.isComplete { return String(localized: "Needs setup") }
+        if config.kind == "JIOSAAVN" { return String(localized: "May play other versions") }
+        if skippedByQuality { return String(localized: "Off at this streaming quality") }
+        if probing { return String(localized: "Checking…") }
 
-        let capability = config.canServeLossless ? "Lossless" : "Lossy"
+        let capability = config.canServeLossless ? String(localized: "Lossless") : String(localized: "Lossy")
         if let health {
             switch health.name {
-            case "ok": return "\(capability) · Ready"
-            case "rejected": return "Needs attention"
-            default: return "Unreachable"
+            case "ok": return String(localized: "\(capability) · Ready")
+            case "rejected": return String(localized: "Needs attention")
+            default: return String(localized: "Unreachable")
             }
         }
         if config.needsServer { return capability }

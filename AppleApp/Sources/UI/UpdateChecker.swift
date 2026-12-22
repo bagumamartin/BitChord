@@ -27,9 +27,9 @@ import UIKit
     var comparableVersion: String { currentIdentity.version }
     var buildChannel: String {
         #if DEBUG
-        return "Development build"
+        return String(localized: "Development build")
         #else
-        return "Release build"
+        return String(localized: "Release build")
         #endif
     }
     var revision: String? {
@@ -39,15 +39,15 @@ import UIKit
     }
     var comparison: ReleaseIdentity.Comparison? { latest?.identity.compared(to: currentIdentity) }
     var status: String {
-        if checking { return "Checking the \(channel.label) channel for updates…" }
+        if checking { return String(localized: "Checking the \(channel.label) channel for updates…") }
         if let problem { return problem }
-        guard let latest else { return "The \(channel.label) channel has not been checked yet." }
+        guard let latest else { return String(localized: "The \(channel.label) channel has not been checked yet.") }
         switch comparison {
-        case .newer: return "Update available · \(latest.identity.label)"
-        case .same: return "You have the latest build on the \(channel.label) channel."
-        case .older: return "Your installed build is ahead of the \(channel.label) channel (\(latest.identity.label))."
-        case .unknownBuild: return "The \(channel.label) channel's version is \(latest.version). Its build number is not reported, so an exact build comparison is unavailable."
-        case nil: return "The \(channel.label) channel's version could not be compared with this build."
+        case .newer: return String(localized: "Update available · \(latest.identity.label)")
+        case .same: return String(localized: "You have the latest build on the \(channel.label) channel.")
+        case .older: return String(localized: "Your installed build is ahead of the \(channel.label) channel (\(latest.identity.label)).")
+        case .unknownBuild: return String(localized: "The \(channel.label) channel's version is \(latest.version). Its build number is not reported, so an exact build comparison is unavailable.")
+        case nil: return String(localized: "The \(channel.label) channel's version could not be compared with this build.")
         }
     }
     func pollOnce() async {
@@ -61,7 +61,7 @@ import UIKit
         problem = nil
         defer { checking = false }
         guard let release = await fetchLatest() else {
-            problem = "Couldn’t check GitHub. The last known release may be out of date; try again."
+            problem = String(localized: "Couldn’t check GitHub. The last known release may be out of date; try again.")
             return nil
         }
         latest = release

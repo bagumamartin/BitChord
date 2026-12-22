@@ -68,11 +68,11 @@ struct DiagnosticReportsView: View {
             try FileManager.default.copyItem(at: staged, to: target)
             try? FileManager.default.removeItem(at: staged)
             savedReport = target
-            message = "Saved to \(target.deletingLastPathComponent().lastPathComponent)."
+            message = String(localized: "Saved to \(target.deletingLastPathComponent().lastPathComponent).")
             problem = nil
             #else
             savedReport = staged
-            message = "Report ready to share."
+            message = String(localized: "Report ready to share.")
             problem = nil
             #endif
         } catch {

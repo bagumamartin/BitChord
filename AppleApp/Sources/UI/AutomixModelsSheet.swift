@@ -590,7 +590,7 @@ struct AutomixModelsSheet: View {
             guard was != now else { continue }
             switch now {
             case .installed:
-                toast?.show("\(spec.displayName) installed")
+                toast?.show(String(localized: "\(spec.displayName) installed"))
             case .failed(let message):
                 toast?.show(message, kind: .failure)
             default:

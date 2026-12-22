@@ -31,7 +31,7 @@ struct LyricsSourcesView: View {
                 ForEach(orderedIds, id: \.self) { id in
                     if let source = LyricsSourceOption.all.first(where: { $0.name == id }) {
                         Toggle(isOn: enabledBinding(source.id)) {
-                            SettingsLabel("\(source.label)", detail: "\(source.detail)")
+                            SettingsLabel("\(source.label)", detail: LocalizedStringKey(source.detail))
                         }
                     }
                 }

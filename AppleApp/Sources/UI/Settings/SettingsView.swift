@@ -330,19 +330,19 @@ struct SettingsView: View {
 
         var title: String {
             switch self {
-            case .account: return "Accounts"
-            case .listenTogether: return "Listen Together"
-            case .sources: return "Sources"
-            case .audioQuality: return "Audio"
-            case .playback: return "Playback"
-            case .transitions: return "Transitions"
-            case .lyrics: return "Lyrics"
-            case .appearance: return "Appearance"
-            case .nowPlaying: return "Now Playing"
-            case .downloads: return "Downloads & Storage"
-            case .yourData: return "Replay & Backup"
-            case .advanced: return "Advanced"
-            case .about: return "About"
+            case .account: return String(localized: "Accounts")
+            case .listenTogether: return String(localized: "Listen Together")
+            case .sources: return String(localized: "Sources")
+            case .audioQuality: return String(localized: "Audio")
+            case .playback: return String(localized: "Playback")
+            case .transitions: return String(localized: "Transitions")
+            case .lyrics: return String(localized: "Lyrics")
+            case .appearance: return String(localized: "Appearance")
+            case .nowPlaying: return String(localized: "Now Playing")
+            case .downloads: return String(localized: "Downloads & Storage")
+            case .yourData: return String(localized: "Replay & Backup")
+            case .advanced: return String(localized: "Advanced")
+            case .about: return String(localized: "About")
             }
         }
 

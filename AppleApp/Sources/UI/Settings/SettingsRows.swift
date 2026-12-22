@@ -305,7 +305,8 @@ struct SettingsRows {
             guard SettingsSearchBridge.shared.matches(
                 query: query,
                 title: sectionTitle,
-                termsCsv: ([sectionTitle, title] + keywords).joined(separator: Self.separator)
+                // The name on the screen too, so searching works in any language.
+                termsCsv: ([sectionTitle, title, Bundle.main.localizedString(forKey: title, value: nil, table: nil)] + keywords).joined(separator: Self.separator)
             ) else { return }
         }
         built[built.count - 1].rows.append(

@@ -125,7 +125,7 @@ struct WebDavSettingsSheet: View {
         // trimmed — so the field is re-read rather than left showing what was typed.
         // Otherwise the screen and the settings disagree until it is reopened.
         url = WebDavStore.shared.url
-        toast.show("WebDAV is now in your library", kind: .success)
+        toast.show(String(localized: "WebDAV is now in your library"), kind: .success)
         dismiss()
     }
 }

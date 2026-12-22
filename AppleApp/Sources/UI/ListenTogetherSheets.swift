@@ -156,7 +156,7 @@ struct CreatePartySheet: View {
             if maxMembers != 5 { party.setMaxMembers(Int32(maxMembers)) }
             dismiss()
             onCreated()
-            toast.show("Party \(party.code) created")
+            toast.show(String(localized: "Party \(party.code) created"))
         } catch {
             // The message is in `party.failure`, shown below the form.
         }
@@ -522,7 +522,7 @@ struct InviteSheet: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(party.code, forType: .string)
         #endif
-        toast.show("Copied \(party.code)")
+        toast.show(String(localized: "Copied \(party.code)"))
     }
 }
 
@@ -719,10 +719,10 @@ struct PartyServerEditor: View {
             guard testedAddress == target, trimmedAddress == target else { return }
             reached = true
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            result = "Answered in \(elapsed) ms."
+            result = String(localized: "Answered in \(elapsed) ms.")
         } catch {
             guard testedAddress == target, trimmedAddress == target else { return }
-            result = "Couldn’t verify this party server. Check the address and try again."
+            result = String(localized: "Couldn’t verify this party server. Check the address and try again.")
         }
     }
 
@@ -734,7 +734,7 @@ struct PartyServerEditor: View {
         dismiss()
         Task {
             await party.resolveServer()
-            toast.show("Party server saved")
+            toast.show(String(localized: "Party server saved"))
         }
     }
 
@@ -748,7 +748,7 @@ struct PartyServerEditor: View {
         dismiss()
         Task {
             await party.resolveServer()
-            toast.show("Custom server removed", kind: .info)
+            toast.show(String(localized: "Custom server removed"), kind: .info)
         }
     }
 }
