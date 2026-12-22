@@ -14,6 +14,37 @@ Version & Updates. Stable installs read appcast.xml and never see these.
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
+            <title>1.2.4</title>
+            <pubDate>Tue, 22 Dec 2026 14:11:26 +0100</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.4</sparkle:fullReleaseNotesLink>
+            <sparkle:version>24</sparkle:version>
+            <sparkle:shortVersionString>1.2.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
+
+## What's new
+
+- The mood tiles play again. Feeling Blue and Heartbreak, along with Love and the Party and Workout moods, had stopped with "Couldn't play this mood" because YouTube retired the category ids they were addressed by. BitChord now resolves each mood's category by its live name when you tap, so a future id rotation cannot break playback the same way.
+- Everything from 1.2.3 is included: the single-instance Mac main window and its launch speed-up, the Settings polish with distinct row icons and dependent settings shown inset under the setting that controls them, the diagnostic report save panel with a saved-location confirmation, and confirmation before clearing a cache.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (Apple silicon, macOS 15 or later)**
+
+Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.4/BitChord-1.2.4-build24-mac-arm64.dmg" length="21326770" type="application/octet-stream" sparkle:edSignature="nU2BAnOis7b5MF0loypJ1a2KH2XRisBLRIWV9gFwvaxksPW1nSjMY8S5/xTdaVaU7Mj9kegYnbn8GKKBPcG6CA=="/>
+        </item>
+        <item>
             <title>1.2.3</title>
             <pubDate>Tue, 22 Dec 2026 11:50:38 +0000</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.3</sparkle:fullReleaseNotesLink>
@@ -87,6 +118,6 @@ Download the **DMG** from Assets, open it and drag BitChord into Applications. I
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: jAwTIizJAD/hHgKIGhVaBjWz1Dwa/+olrVVtw8gaF9tjz/qoz6RIGVpvMGjQPccwdDWx/eUHODL8EdLnsoOlCw==
-length: 7695
+edSignature: G1UMnuyRVBZ227i0MXqA1X5tCa+xcmgGo8L/+tY7wFwz+pW+lB0V1sNsnk2fs8ogw3IU4MH7niiYCtGWcywzAA==
+length: 10793
 -->
