@@ -16,13 +16,19 @@ struct AppIconPicker: View {
         let name: String
         let iconName: String?
         let previewAsset: String
+        /// The Dock image on macOS: `applicationIconImage` displays an image
+        /// as-is — the system squircle that shapes the bundle icon never
+        /// touches it — so the Dock assets carry the system mask and margins
+        /// baked in, cut from the system's own rendering of the bundle icon.
+        /// Read only on macOS; iOS picks its icon through `iconName`.
+        let dockAsset: String?
     }
 
     private static let options: [IconOption] = [
-        IconOption(id: "default", name: "Default", iconName: nil, previewAsset: "AppIconPreviewDefaultPreview"),
-        IconOption(id: "monochrome", name: "Monochrome", iconName: "AppIconMonochrome", previewAsset: "AppIconMonochromePreview"),
-        IconOption(id: "glassDark", name: "Liquid Glass Dark", iconName: "AppIconGlassDark", previewAsset: "AppIconGlassDarkPreview"),
-        IconOption(id: "glassClear", name: "Liquid Glass Clear", iconName: "AppIconGlassClear", previewAsset: "AppIconGlassClearPreview"),
+        IconOption(id: "default", name: "Default", iconName: nil, previewAsset: "AppIconPreviewDefaultPreview", dockAsset: nil),
+        IconOption(id: "monochrome", name: "Monochrome", iconName: "AppIconMonochrome", previewAsset: "AppIconMonochromePreview", dockAsset: "AppIconMonochromeDock"),
+        IconOption(id: "glassDark", name: "Liquid Glass Dark", iconName: "AppIconGlassDark", previewAsset: "AppIconGlassDarkPreview", dockAsset: "AppIconGlassDarkDock"),
+        IconOption(id: "glassClear", name: "Liquid Glass Clear", iconName: "AppIconGlassClear", previewAsset: "AppIconGlassClearPreview", dockAsset: "AppIconGlassClearDock"),
     ]
 
     #if os(macOS)
@@ -78,8 +84,8 @@ struct AppIconPicker: View {
         #if os(iOS)
         UIApplication.shared.setAlternateIconName(option.iconName) { _ in }
         #else
-        if let iconName = option.iconName {
-            NSApplication.shared.applicationIconImage = NSImage(named: option.previewAsset)
+        if let dockAsset = option.dockAsset {
+            NSApplication.shared.applicationIconImage = NSImage(named: dockAsset)
         } else {
             NSApplication.shared.applicationIconImage = nil
         }
@@ -100,11 +106,11 @@ struct AppIconPicker: View {
     /// Restores the saved dock icon on launch. Call once from the app delegate.
     static func applySavedMacIcon() {
         let savedId = UserDefaults.standard.string(forKey: macIconDefaultsKey) ?? "default"
-        guard let option = options.first(where: { $0.id == savedId }), option.iconName != nil else {
+        guard let option = options.first(where: { $0.id == savedId }), let dockAsset = option.dockAsset else {
             NSApplication.shared.applicationIconImage = nil
             return
         }
-        NSApplication.shared.applicationIconImage = NSImage(named: option.previewAsset)
+        NSApplication.shared.applicationIconImage = NSImage(named: dockAsset)
     }
     #endif
 }
