@@ -107,6 +107,8 @@ struct SettingsView: View {
     @State private var offerModelsSheet = false
     @State var songCacheNote: String?
     @State var imageCacheNote: String?
+    @State var confirmClearSongCache = false
+    @State var confirmClearImageCache = false
     /// The settings search box. Empty means "no filter", not "nothing" — clearing
     /// it must bring the whole screen back.
     @State private var search = ""
@@ -155,6 +157,26 @@ struct SettingsView: View {
             Button("Turn On") { highPerf = true }
         } message: {
             Text("Holding a high refresh rate keeps the display working harder the whole time BitChord is open, and the battery drains faster for it. Turn it on anyway?")
+        }
+        .alert("Clear Song Cache?", isPresented: $confirmClearSongCache) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear Cache", role: .destructive) {
+                Task {
+                    await StreamFileCache.shared.clear()
+                    await MainActor.run { songCacheNote = "Song cache cleared" }
+                }
+            }
+        } message: {
+            Text("Audio kept for instant seeking is removed. Your library, playlists and saved downloads stay untouched.")
+        }
+        .alert("Clear Image Cache?", isPresented: $confirmClearImageCache) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear Cache", role: .destructive) {
+                ArtworkCache.shared.clear()
+                imageCacheNote = "Image cache cleared"
+            }
+        } message: {
+            Text("Cached album artwork is removed and downloaded again as it is needed.")
         }
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {

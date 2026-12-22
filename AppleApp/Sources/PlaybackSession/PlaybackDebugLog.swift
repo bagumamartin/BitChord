@@ -91,9 +91,19 @@ final class PlaybackDebugLog: @unchecked Sendable {
                 let state = file == runFile ? "current" : (text.contains("RUN CLEAN EXIT") ? "clean exit" : "interrupted; no clean-exit marker")
                 report += "\nRUN \(file.lastPathComponent) (\(state))\n" + Self.sanitize(text, limit: nil)
             }
-            let target = FileManager.default.temporaryDirectory.appendingPathComponent("BitChord-Diagnostics-\(UUID().uuidString).txt")
+            // A dated name rather than a UUID: the save panel offers it as
+            // the default and the listener should be able to tell two reports
+            // apart without opening either.
+            let stamp = Self.reportNameDateFormatter.string(from: Date())
+            let target = FileManager.default.temporaryDirectory.appendingPathComponent("BitChord-Diagnostics-\(stamp).txt")
             try Data(report.utf8).write(to: target, options: .atomic)
             return target
         }
     }
+
+    private static let reportNameDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmm"
+        return formatter
+    }()
 }

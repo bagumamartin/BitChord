@@ -135,7 +135,11 @@ struct SettingsLine<Trailing: View>: View {
             Spacer(minLength: 8)
             trailing()
         }
-        .padding(.vertical, 3)
+        // One height for every row: a title-only row must not sit shorter
+        // than its neighbours with subtitles, which was what made the pages
+        // read as uneven.
+        .padding(.vertical, 8)
+        .frame(minHeight: 52)
     }
 }
 
@@ -229,7 +233,6 @@ struct SettingsToggleLine: View {
         Toggle(isOn: $isOn) {
             line
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -403,7 +406,7 @@ struct SettingsSliderRow: View {
             Slider(value: $value, in: range, step: step)
                 .padding(.leading, 36)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }
 
@@ -422,6 +425,18 @@ struct SettingsGlyph: View {
         case precision, loudness, sharedFolder, cpu, musicOnly, models
         case performance, refreshRate, folder, localMusic, filter
         case songStatus, align, mesh
+        // One row, one shape: added while auditing every page so that no two
+        // rows on the same screen share a glyph, and each glyph names what its
+        // setting does rather than the section it happens to sit in.
+        case singleClick, smartSequence, mixOnSkip, loopMix, bestPart
+        case videoKeep
+        case artistSignature, lyricsPlayer, lyricsPreview, wordSynced
+        case lyricsBlur, translationLanguage, totalDuration
+        case hideStatusBar, queueHistory, stopBackgrounded, stopOnClose
+        case appLanguage, licenses
+        case forgetFolder, showCached
+        case matchSourceRate, bitPerfect, usbDac
+        case scrobbleMinDuration, scrobbleAfter, scrobbleDelayCap, primaryArtist
     }
 
     var kind: Kind
@@ -447,7 +462,7 @@ struct SettingsGlyph: View {
         case .automix: "sparkles"
         case .skipSilence: "speaker.slash.fill"
         case .dolby: "hifispeaker.2.fill"
-        case .spatial: "hifispeaker.2.fill"
+        case .spatial: "headphones"
         case .equalizer: "slider.vertical.3"
         case .nerd: "chart.bar.fill"
         case .video: "play.rectangle.fill"
@@ -467,7 +482,7 @@ struct SettingsGlyph: View {
         case .discord: "bubble.left.and.bubble.right.fill"
         case .listenBrainz: "cloud.fill"
         case .lastFm: "clock.arrow.circlepath"
-        case .replay: "chart.bar.fill"
+        case .replay: "trophy"
         case .genres: "tag.fill"
         case .export: "square.and.arrow.up.fill"
         case .importData: "square.and.arrow.down.fill"
@@ -493,6 +508,34 @@ struct SettingsGlyph: View {
         case .songStatus: "eye.slash.fill"
         case .align: "arrow.left.and.right"
         case .mesh: "paintbrush.pointed.fill"
+        case .singleClick: "hand.tap"
+        case .smartSequence: "shuffle"
+        case .mixOnSkip: "forward.fill"
+        case .loopMix: "repeat"
+        case .bestPart: "star.fill"
+        case .videoKeep: "film.stack"
+        case .artistSignature: "signature"
+        case .lyricsPlayer: "text.bubble"
+        case .lyricsPreview: "eye.slash"
+        case .wordSynced: "character.textbox"
+        case .lyricsBlur: "aqi.medium"
+        case .translationLanguage: "character.bubble"
+        case .totalDuration: "clock"
+        case .hideStatusBar: "rectangle.bottomthird.inset.filled"
+        case .queueHistory: "clock.arrow.circlepath"
+        case .stopBackgrounded: "pause.circle"
+        case .stopOnClose: "power"
+        case .appLanguage: "globe"
+        case .licenses: "doc.text"
+        case .forgetFolder: "folder.badge.minus"
+        case .showCached: "music.note.list"
+        case .matchSourceRate: "waveform"
+        case .bitPerfect: "checkmark.seal.fill"
+        case .usbDac: "cable.connector"
+        case .scrobbleMinDuration: "timer"
+        case .scrobbleAfter: "percent"
+        case .scrobbleDelayCap: "hourglass"
+        case .primaryArtist: "person.text.rectangle"
         }
     }
 }

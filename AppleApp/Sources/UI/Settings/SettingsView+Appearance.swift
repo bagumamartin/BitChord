@@ -77,7 +77,7 @@ extension SettingsView {
         rows.row("Artist Signatures", "artist", "signature", "wikimedia", "commons", "url", "logo") {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsToggleLine(
-                    glyph: .theme,
+                    glyph: .artistSignature,
                     title: "Artist Signatures",
                     subtitle: "Shows artist signatures from Wikimedia",
                     isOn: Binding(
@@ -115,7 +115,7 @@ extension SettingsView {
         }
         rows.row("Lyrics on Player", "lyrics", "inline", "player", "line", "hide") {
             SettingsToggleLine(
-                glyph: .lyrics,
+                glyph: .lyricsPlayer,
                 title: "Lyrics on Player",
                 subtitle: "Shows the current lyric line",
                 isOn: $playerLyricLine
@@ -123,7 +123,7 @@ extension SettingsView {
         }
         rows.row("Hide Lyrics Preview", "lyrics", "preview", "hide", "strip", "sung") {
             SettingsToggleLine(
-                glyph: .lyrics,
+                glyph: .lyricsPreview,
                 title: "Hide Lyrics Preview",
                 subtitle: "Hides the sung line under the track title",
                 isOn: Binding(
@@ -145,7 +145,7 @@ extension SettingsView {
         }
         rows.row("Show Total Duration", "time", "duration", "remaining", "elapsed", "total", "timestamp") {
             SettingsToggleLine(
-                glyph: .refreshRate,
+                glyph: .totalDuration,
                 title: "Show Total Duration",
                 subtitle: "Shows total track length instead of remaining time",
                 isOn: Binding(
@@ -156,20 +156,20 @@ extension SettingsView {
         }
         if syncedLyrics {
             rows.row("Blur Unfocused Lyrics", "blur", "lyrics", "focus") {
-                SettingsToggleLine(glyph: .reduceBlur, title: "Blur Unfocused Lyrics",
+                SettingsToggleLine(glyph: .lyricsBlur, title: "Blur Unfocused Lyrics",
                                    subtitle: "Softens unfocused lyric lines", isOn: $lyricsBlur)
             }
             rows.row("Translation Language", "translation", "language", "romanize", "lyrics") {
                 PushLink {
                     TranslationPreferenceView(selection: $translationLanguage, translator: controller.lyricsTranslator)
                 } label: {
-                    SettingsLine(glyph: .lyricsSources, title: "Translation Language",
+                    SettingsLine(glyph: .translationLanguage, title: "Translation Language",
                                  subtitle: translationLanguage.isEmpty ? "Follow the app language" : (Locale.current.localizedString(forIdentifier: translationLanguage) ?? translationLanguage)) { EmptyView() }
                 }
             }
             rows.row("Prefer Word-Synced Lyrics", "syllable", "word", "synced", "lyrics", "timing") {
                 SettingsToggleLine(
-                    glyph: .lyrics,
+                    glyph: .wordSynced,
                     title: "Prefer Word-Synced Lyrics",
                     subtitle: "Prefers word-synced timings",
                     isOn: $syllableSync
