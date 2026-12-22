@@ -148,7 +148,10 @@ extension PlaybackController {
     func handleTrackEnded(_ reason: TrackEndReason, source: String) {
         guard state != .paused else { return }
         if reason == .error {
-            _ = recoverInterruptedStream(source: source, explanation: "The audio decoder stopped; requesting a fresh stream at the same position.")
+            let explanation = PlaybackRecoveryPolicy.renditionChanged(source: source)
+                ? "The selected rendition changed; loading a fresh stream at the same position."
+                : "The audio decoder stopped; requesting a fresh stream at the same position."
+            _ = recoverInterruptedStream(source: source, explanation: explanation)
             return
         }
         guard reason == .natural else { return }
@@ -226,9 +229,15 @@ extension PlaybackController {
     private func resumeAfterFailedDownload(source: String?) -> Bool {
         guard let source else { return false }
         let failures = engine.drainSourceErrors()
-        let failed = FileManager.default.fileExists(atPath: source + ".failed") || failures.contains { $0.source == source }
+        let renditionChanged = PlaybackRecoveryPolicy.renditionChanged(source: source)
+        let failed = renditionChanged
+            || FileManager.default.fileExists(atPath: source + ".failed")
+            || failures.contains { $0.source == source }
         guard failed else { return false }
-        return recoverInterruptedStream(source: source, explanation: "Playback was interrupted; requesting a fresh stream at the same position.")
+        let explanation = renditionChanged
+            ? "The selected rendition changed; loading a fresh stream at the same position."
+            : "Playback was interrupted; requesting a fresh stream at the same position."
+        return recoverInterruptedStream(source: source, explanation: explanation)
     }
 
     /// Reopen the current queue item after a natural end. Seeking a finished

@@ -27,7 +27,10 @@ extension PlaybackController {
             return // Keep source failures queued until the listener resumes.
         }
         for failure in engine.drainSourceErrors() {
-            if recoverInterruptedStream(source: failure.source, explanation: "The audio stream failed; requesting a fresh stream.") { return }
+            let explanation = PlaybackRecoveryPolicy.renditionChanged(source: failure.source)
+                ? "The selected rendition changed; loading a fresh stream at the same position."
+                : "The audio stream failed; requesting a fresh stream."
+            if recoverInterruptedStream(source: failure.source, explanation: explanation) { return }
             if failure.source == loadedSourcePath { stopAfterFailedRecovery(source: failure.source) }
         }
         let stalled = streamRecovery.observe(
@@ -80,7 +83,15 @@ extension PlaybackController {
             lastError = "Waiting for the network to return."
             return true
         }
-        guard streamRecovery.claimRetry(position: at, duration: duration) else { return false }
+        // The bridge only reports `.rendition-changed` after it has already
+        // resolved a replacement whose byte layout cannot resume the old file.
+        // Reloading it is part of that successful hand-off, not a failed
+        // recovery, so it must not consume one of the listener's retry
+        // attempts. The bridge's resolver already returned the replacement URL
+        // to its short-lived cache, so keep it instead of forcing extraction.
+        let renditionChanged = PlaybackRecoveryPolicy.renditionChanged(source: source)
+        if !renditionChanged,
+           !streamRecovery.claimRetry(position: at, duration: duration) { return false }
         wakeGrowingReader(source)
         recoveringEntryID = entry.id
         sourceDecisionNotes[entry.id] = explanation
@@ -89,7 +100,9 @@ extension PlaybackController {
         // A fresh resolution bypasses growing/completed playback caches and clears
         // only issued URLs, preserving local downloads and the user's source order.
         SourceResolverBridge.shared.refreshPlaybackSources()
-        if let videoId = youtubeVideoID(for: entry) { PlayerBridge.shared.forgetPlaybackUrl(videoId: videoId) }
+        if !renditionChanged, let videoId = youtubeVideoID(for: entry) {
+            PlayerBridge.shared.forgetPlaybackUrl(videoId: videoId)
+        }
         engineLoadedId = nil
         loadCurrent(playingIndex, startAt: max(0, at - 0.25), refreshAutoplay: false, freshResolution: true)
         return true

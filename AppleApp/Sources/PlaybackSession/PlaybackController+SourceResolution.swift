@@ -786,7 +786,7 @@ extension PlaybackController {
             }
         }
         for (path, mediaID) in retired where !mediaIDs.contains(mediaID) && !sourceHasPlaybackReaders(source: path) {
-            for suffix in ["", ".grow", ".len", ".complete", ".failed", ".playback-cancelled"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+            for suffix in ["", ".grow", ".len", ".complete", ".failed", ".rendition-changed", ".playback-cancelled"] { try? FileManager.default.removeItem(atPath: path + suffix) }
             streamGate.lock.withLock { streamGate.retired[path] = nil }
         }
     }
@@ -886,7 +886,8 @@ extension PlaybackController {
                         releaseObsoleteStreams()
                     }
                 } else if let message {
-                    print("[Playback] stream tail failed for \(videoId): \(message)")
+                    let renditionChanged = StreamDownloadBridge.shared.isRenditionChanged(message: message)
+                    print("[Playback] stream tail failed for \(videoId)\(renditionChanged ? " (rendition changed; reloading fresh file)" : ""): \(message)")
                     if let failedPath {
                         streamGate.lock.withLock {
                             if streamGate.growing[videoId] == failedPath { streamGate.growing[videoId] = nil; streamGate.growingQuality[videoId] = nil; streamGate.growingKbps[videoId] = nil; streamGate.durations[videoId] = nil }
