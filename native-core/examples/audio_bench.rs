@@ -10,12 +10,19 @@
 //!     [--seconds 60] [--keep-wav DIR]
 //! cargo run --release --example audio_bench -- compare <a.wav> <b.wav> <out.json>
 //!     [--seconds 120]
+//! cargo run --release --example audio_bench -- soak <out.json> [input...]
+//!     [--minutes 30] [--rate 48000] [--fast]
 //! ```
 //!
 //! `bench` renders generated test signals (sine sweep, pink noise, quiet
 //! acoustic-like, hot mastered-like, transient clicks) through every sound
-//! mode, plus an equal-power crossfade between two of them.
+//! mode, plus an equal-power crossfade between two of them. Each signal is
+//! rendered twice: with normalization off, and (`+norm`) with the track's
+//! measured loudness supplied, as the app does. Only the second reaches the
+//! boost the Dynamic profile is allowed.
 //! `files` renders real input files the same way.
+//! `soak` plays a queue with a crossfade at every change, at real-time pace,
+//! and samples CPU, memory and clipping once a minute.
 //! `compare` is the recording-analysis mode: two WAV captures (e.g. our app
 //! vs another app from the same device output) are loudness-matched and
 //! reported with the same metrics plus a per-octave-band spectral difference.
@@ -496,6 +503,7 @@ fn band_deviation_db(input: &[f32], output: &[f32], rate: u32) -> Vec<f64> {
 
 struct BenchEvents {
     ended: AtomicBool,
+    handoffs: AtomicU64,
     errors: Mutex<Vec<String>>,
 }
 
@@ -508,7 +516,9 @@ impl EngineEvents for BenchEvents {
         eprintln!("engine error: {message}");
         self.errors.lock().unwrap().push(message);
     }
-    fn handoff(&self, _: TrackInfo) {}
+    fn handoff(&self, _: TrackInfo) {
+        self.handoffs.fetch_add(1, Ordering::Release);
+    }
     fn duration_changed(&self, _: f64) {}
 }
 
@@ -547,6 +557,7 @@ fn capture_through_mixer(
 ) -> Capture {
     let events = Arc::new(BenchEvents {
         ended: AtomicBool::new(false),
+        handoffs: AtomicU64::new(0),
         errors: Mutex::new(Vec::new()),
     });
     let buffered = Arc::new(AtomicU64::new(0));
@@ -578,7 +589,11 @@ fn capture_through_mixer(
         })
     };
     tx.send(Command::SetSoundMode(mode)).unwrap();
-    tx.send(Command::SetLoudnessMode(LoudnessMode::Off)).unwrap();
+    tx.send(Command::SetLoudnessMatch(load.title.ends_with(MATCHED))).unwrap();
+    // A supplied figure is only useful with normalization on, and the other
+    // way round, so the one implies the other.
+    let loudness_mode = if load.loudness_db.is_some() { LoudnessMode::Track } else { LoudnessMode::Off };
+    tx.send(Command::SetLoudnessMode(loudness_mode)).unwrap();
     let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
     tx.send(Command::Load {
         request: load,
@@ -703,6 +718,79 @@ fn bench_modes() -> Vec<SoundMode> {
     vec![SoundMode::Transparent, SoundMode::Enhanced, SoundMode::Dynamic]
 }
 
+/// The loudness YouTube's `loudnessDb` is measured against, in LUFS. The app
+/// passes that figure through, and the engine corrects towards it.
+const REFERENCE_LUFS: f64 = -14.0;
+
+/// Marks the runs that ask the engine to match the profiles' loudness.
+const MATCHED: &str = "+matched";
+
+/// Every profile, without a loudness figure, with the track's own, and with
+/// the engine's own loudness matching for comparisons on top.
+fn cells(name: &str, pcm: &[f32], rate: u32) -> Vec<(String, Option<f64>, SoundMode)> {
+    let measured = measure(pcm, rate).integrated_lufs;
+    let mut cells: Vec<_> = bench_modes().into_iter().map(|m| (name.to_string(), None, m)).collect();
+    if measured.is_finite() {
+        let db = Some(measured - REFERENCE_LUFS);
+        for suffix in ["+norm", MATCHED] {
+            cells.extend(bench_modes().into_iter().map(|m| (format!("{name}{suffix}"), db, m)));
+        }
+    }
+    cells
+}
+
+/// What is left of each profile once loudness is taken out: its band levels
+/// and dynamics against Transparent's, with the difference in integrated
+/// loudness removed. A louder version of the same sound comes out as zeros,
+/// so anything here is an actual change in the sound.
+fn matched_to_transparent(runs: &[RunRecord]) -> Vec<Value> {
+    let reference = mode_name(SoundMode::Transparent);
+    runs.iter()
+        .filter(|r| r.mode != reference)
+        .filter_map(|r| {
+            let base = runs.iter().find(|b| b.name == r.name && b.mode == reference)?;
+            let gain = base.output.integrated_lufs - r.output.integrated_lufs;
+            if !gain.is_finite() {
+                return None;
+            }
+            let bands: Vec<f64> = r
+                .output_bands_db
+                .iter()
+                .zip(&base.output_bands_db)
+                .map(|(a, b)| a + gain - b)
+                .collect();
+            Some(json!({
+                "name": r.name,
+                "mode": r.mode,
+                "louder_by_db": -gain,
+                "band_difference_db": bands,
+                "plr_difference_db": r.output.plr_db - base.output.plr_db,
+                "lra_difference_lu": r.output.lra_lu - base.output.lra_lu,
+            }))
+        })
+        .collect()
+}
+
+fn print_matched_summary(runs: &[RunRecord]) {
+    println!("\nagainst Transparent, loudness matched (dB):");
+    println!("  {:<28} {:<9} {:>7} {:>6} {:>6}  bands 31.5 Hz .. 16 kHz", "run", "mode", "louder", "PLR", "LRA");
+    for row in matched_to_transparent(runs) {
+        let number = |key: &str| row[key].as_f64().unwrap_or(f64::NAN);
+        let bands = row["band_difference_db"]
+            .as_array()
+            .map(|b| b.iter().map(|v| fmt(v.as_f64().unwrap_or(f64::NAN), 5, 1)).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        println!(
+            "  {:<28} {:<9} {} {} {}  {bands}",
+            row["name"].as_str().unwrap_or(""),
+            row["mode"].as_str().unwrap_or(""),
+            fmt(number("louder_by_db"), 7, 2),
+            fmt(number("plr_difference_db"), 6, 2),
+            fmt(number("lra_difference_lu"), 6, 2),
+        );
+    }
+}
+
 fn fmt(v: f64, width: usize, precision: usize) -> String {
     if v.is_finite() {
         format!("{v:width$.precision$}", width = width, precision = precision)
@@ -751,6 +839,10 @@ struct RunRecord {
     output: Metrics,
     input_metrics: Option<Metrics>,
     band_deviation_db: Option<Vec<f64>>,
+    /// Octave-band level of the output, for comparing profiles at one loudness.
+    output_bands_db: Vec<f64>,
+    /// The loudness figure handed to the mixer; `None` is normalization off.
+    loudness_db: Option<f64>,
     errors: Vec<String>,
 }
 
@@ -771,6 +863,8 @@ impl RunRecord {
             "input_metrics": self.input_metrics.as_ref().map(|m| m.to_json()),
             "octave_band_deviation_db": self.band_deviation_db,
             "octave_band_centers_hz": OCTAVE_CENTERS,
+            "output_octave_band_db": self.output_bands_db,
+            "loudness_db": self.loudness_db,
             "errors": self.errors,
         })
     }
@@ -788,6 +882,7 @@ fn run_one(
     input_pcm: Option<&[f32]>,
     keep_wav_dir: Option<&Path>,
 ) -> RunRecord {
+    let loudness_db = load.loudness_db;
     let capture = capture_through_mixer(rate, mode, load, next, capture_seconds);
     let seconds_captured = capture.pcm.len() as f64 / 2.0 / rate as f64;
     let rtf = if seconds_captured > 0.0 {
@@ -801,6 +896,7 @@ fn run_one(
         f64::NAN
     };
     let output = measure(&capture.pcm, rate);
+    let output_bands_db = octave_band_db(&capture.pcm, rate);
     let (input_metrics, band_deviation_db) = match input_pcm {
         Some(input) if !input.is_empty() => {
             let im = measure(input, rate);
@@ -831,6 +927,8 @@ fn run_one(
         output,
         input_metrics,
         band_deviation_db,
+        output_bands_db,
+        loudness_db,
         errors: capture.errors,
     }
 }
@@ -844,7 +942,7 @@ fn run_one(
 // ---------------------------------------------------------------------------
 
 /// Options that take a value; anything else starting with `--` is a flag.
-const VALUE_OPTIONS: [&str; 4] = ["--rate", "--seconds", "--out", "--keep-wav"];
+const VALUE_OPTIONS: [&str; 5] = ["--rate", "--seconds", "--out", "--keep-wav", "--minutes"];
 
 struct Parsed {
     positionals: Vec<String>,
@@ -919,16 +1017,17 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
     print_header();
     let mut runs = Vec::new();
     for (name, path, pcm) in &signal_files {
-        for mode in bench_modes() {
-            let load = track_source(
+        for (name, loudness_db, mode) in cells(name, pcm, rate) {
+            let mut load = track_source(
                 &path.to_string_lossy(),
-                name,
+                &name,
                 0.0,
                 seconds,
                 TransitionPlan::default(),
             );
+            load.loudness_db = loudness_db;
             runs.push(run_one(
-                name,
+                &name,
                 "signal",
                 &format!("generated:{name}"),
                 rate,
@@ -993,9 +1092,11 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
             .map(|d| d.as_secs())
             .unwrap_or(0),
         "runs": runs.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
+        "matched_to_transparent": matched_to_transparent(&runs),
     });
     write_report(&report, out.as_deref())?;
     print_deviation_summary(&runs);
+    print_matched_summary(&runs);
     Ok(())
 }
 
@@ -1024,8 +1125,9 @@ fn cmd_files(args: &[String]) -> Result<(), String> {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.clone());
-        for mode in bench_modes() {
-            let load = track_source(path, &name, 0.0, duration, TransitionPlan::default());
+        for (name, loudness_db, mode) in cells(&name, &input_pcm, rate) {
+            let mut load = track_source(path, &name, 0.0, duration, TransitionPlan::default());
+            load.loudness_db = loudness_db;
             runs.push(run_one(
                 &name,
                 "file",
@@ -1050,9 +1152,11 @@ fn cmd_files(args: &[String]) -> Result<(), String> {
             .map(|d| d.as_secs())
             .unwrap_or(0),
         "runs": runs.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
+        "matched_to_transparent": matched_to_transparent(&runs),
     });
     write_report(&report, Some(&out))?;
     print_deviation_summary(&runs);
+    print_matched_summary(&runs);
     Ok(())
 }
 
@@ -1140,6 +1244,182 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Resident memory of this process, in bytes.
+#[cfg(target_vendor = "apple")]
+fn resident_bytes() -> u64 {
+    let pid = std::process::id().to_string();
+    std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .map_or(0, |kb| kb * 1024)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn resident_bytes() -> u64 {
+    0
+}
+
+/// Plays a looping queue with a crossfade at each change, as the device would
+/// pull it, and samples the cost once a minute. What it looks for is drift: a
+/// number that is still climbing at the end.
+fn cmd_soak(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args);
+    if parsed.positionals.len() < 2 {
+        return Err("usage: audio_bench soak <out.json> [input...] [--minutes 30] [--rate 48000] [--fast]".into());
+    }
+    let out = parsed.positionals[1].clone();
+    let minutes: f64 = parsed.parse_option("--minutes", 30.0)?;
+    let rate: u32 = parsed.parse_option("--rate", 48000)?;
+    // Skips the pacing, to check the harness itself.
+    let fast = parsed.option("--fast").is_some();
+
+    let temp = std::env::temp_dir().join(format!("bitchord-audio-soak-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    let mut tracks: Vec<(String, f64, Option<f64>)> = Vec::new();
+    if parsed.positionals.len() > 2 {
+        for path in &parsed.positionals[2..] {
+            let (pcm, file_rate) = decode_file(path, 60.0)?;
+            let lufs = measure(&pcm, file_rate).integrated_lufs;
+            tracks.push((path.clone(), file_duration(path), lufs.is_finite().then_some(lufs - REFERENCE_LUFS)));
+        }
+    } else {
+        let seconds = 60.0;
+        for (name, pcm) in [
+            ("quiet", gen_quiet_acoustic(rate, seconds)),
+            ("hot", gen_hot_mastered(rate, seconds)),
+            ("pink", gen_pink(rate, seconds)),
+        ] {
+            let path = temp.join(format!("{name}.wav"));
+            native_core::diagnostics::write_float_wav(&path, rate, &pcm).map_err(|e| e.to_string())?;
+            let lufs = measure(&pcm, rate).integrated_lufs;
+            tracks.push((path.to_string_lossy().into_owned(), seconds, Some(lufs - REFERENCE_LUFS)));
+        }
+    }
+    let track = |index: usize| {
+        let (path, duration, loudness_db) = &tracks[index % tracks.len()];
+        let mut plan = TransitionPlan::default();
+        plan.fade_seconds = 6.0;
+        plan.reason = "audio-bench soak".into();
+        let mut source = track_source(path, &format!("soak-{index}"), 0.0, *duration, plan);
+        source.loudness_db = *loudness_db;
+        source
+    };
+
+    let events = Arc::new(BenchEvents {
+        ended: AtomicBool::new(false),
+        handoffs: AtomicU64::new(0),
+        errors: Mutex::new(Vec::new()),
+    });
+    let buffered = Arc::new(AtomicU64::new(0));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = crossbeam_channel::unbounded::<Command>();
+    let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
+    let worker = {
+        let (events, buffered, shutdown) = (events.clone(), buffered.clone(), shutdown.clone());
+        std::thread::spawn(move || {
+            run_mixer(
+                rx,
+                producer,
+                buffered,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicU64::new(0)),
+                rate,
+                events,
+                shutdown,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(Mutex::new(NerdSnapshot::default())),
+            )
+        })
+    };
+    tx.send(Command::SetSoundMode(SoundMode::Dynamic)).unwrap();
+    tx.send(Command::SetLoudnessMode(LoudnessMode::Track)).unwrap();
+    let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+    tx.send(Command::Load { request: track(0), reply: reply_tx }).unwrap();
+    reply_rx
+        .recv_timeout(Duration::from_secs(60))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("load failed: {e}"))?;
+    tx.send(Command::QueueNext { request: track(1) }).unwrap();
+
+    println!("{:>6} {:>6} {:>9} {:>9} {:>8} {:>6} {:>9}", "min", "cpu%", "alloc MB", "rss MB", "changes", "clip", "underrun");
+    let started = Instant::now();
+    let total = (minutes * 60.0 * rate as f64) as u64;
+    let block = (rate / 100) as u64;
+    let (mut played, mut queued, mut clipped, mut underruns, mut peak) = (0u64, 1u64, 0u64, 0u64, 0.0f32);
+    let mut samples = Vec::new();
+    let mut next_sample = 60 * rate as u64;
+    let (mut cpu_mark, mut wall_mark) = (process_cpu_seconds(), Instant::now());
+    while played < total && !events.ended.load(Ordering::Acquire) {
+        if fast {
+            while consumer.slots() < block as usize * 2 && !events.ended.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        } else {
+            let due = started + Duration::from_secs_f64(played as f64 / rate as f64);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+        let ready = (consumer.slots() / 2).min(block as usize) as u64;
+        if ready < block {
+            underruns += 1;
+        }
+        for _ in 0..ready * 2 {
+            let s = consumer.pop().unwrap_or(0.0).abs();
+            peak = peak.max(s);
+            clipped += (s >= 1.0) as u64;
+        }
+        buffered.fetch_sub(ready, Ordering::Relaxed);
+        // Time passes on a device whether or not the samples were there.
+        played += if fast { ready } else { block };
+        let done = events.handoffs.load(Ordering::Acquire);
+        if done >= queued {
+            queued = done + 1;
+            tx.send(Command::QueueNext { request: track(queued as usize) }).unwrap();
+        }
+        if played >= next_sample || played >= total {
+            next_sample += 60 * rate as u64;
+            let cpu = process_cpu_seconds();
+            let percent = 100.0 * (cpu - cpu_mark) / wall_mark.elapsed().as_secs_f64().max(1e-9);
+            (cpu_mark, wall_mark) = (cpu, Instant::now());
+            let minute = played as f64 / rate as f64 / 60.0;
+            let alloc = ALLOC_CURRENT.load(Ordering::Relaxed);
+            let rss = resident_bytes();
+            println!(
+                "{minute:>6.1} {percent:>6.2} {:>9.1} {:>9.1} {done:>8} {clipped:>6} {underruns:>9}",
+                alloc as f64 / 1e6,
+                rss as f64 / 1e6,
+            );
+            samples.push(json!({
+                "minute": minute, "cpu_percent": percent, "alloc_bytes": alloc,
+                "rss_bytes": rss, "track_changes": done, "clipped_samples": clipped, "underruns": underruns,
+            }));
+        }
+    }
+    let stopped_early = played < total;
+    tx.send(Command::Shutdown).ok();
+    shutdown.store(true, Ordering::Release);
+    let _ = worker.join();
+    let _ = std::fs::remove_dir_all(&temp);
+    let errors = events.errors.lock().unwrap().clone();
+    write_report(
+        &json!({
+            "tool": "audio_bench", "schema": 1, "mode": "soak", "rate": rate,
+            "realtime": !fast, "minutes": played as f64 / rate as f64 / 60.0,
+            "peak_dbfs": 20.0 * (peak as f64).log10(), "stopped_early": stopped_early,
+            "errors": errors, "samples": samples,
+        }),
+        Some(&out),
+    )?;
+    if stopped_early {
+        return Err("the queue ended before the time was up".into());
+    }
+    Ok(())
+}
+
 fn write_report(report: &Value, out: Option<&str>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
     match out {
@@ -1174,8 +1454,9 @@ fn main() {
         Some("bench") => cmd_bench(&args[1..]),
         Some("files") => cmd_files(&args),
         Some("compare") => cmd_compare(&args),
+        Some("soak") => cmd_soak(&args),
         _ => Err(
-            "usage:\n  audio_bench bench [--rate 48000] [--seconds 20] [--out result.json] [--keep-wav DIR]\n  audio_bench files <out.json> <input> [input...] [--seconds 60] [--keep-wav DIR]\n  audio_bench compare <a.wav> <b.wav> <out.json> [--seconds 120]"
+            "usage:\n  audio_bench bench [--rate 48000] [--seconds 20] [--out result.json] [--keep-wav DIR]\n  audio_bench files <out.json> <input> [input...] [--seconds 60] [--keep-wav DIR]\n  audio_bench compare <a.wav> <b.wav> <out.json> [--seconds 120]\n  audio_bench soak <out.json> [input...] [--minutes 30] [--fast]"
                 .into(),
         ),
     };

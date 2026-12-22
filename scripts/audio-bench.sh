@@ -9,6 +9,7 @@
 #   scripts/audio-bench.sh bench [--seconds N] [--rate HZ] [--keep-wav]
 #   scripts/audio-bench.sh files <report-name> <input> [input...] [--seconds N] [--keep-wav]
 #   scripts/audio-bench.sh compare <a.wav> <b.wav> [--seconds N]
+#   scripts/audio-bench.sh soak [input...] [--minutes N]
 #   scripts/audio-bench.sh diff <old.json> <new.json>
 #
 # diff compares two result JSONs with pass/fail thresholds (see
@@ -31,10 +32,10 @@ case "$cmd" in
   diff)
     exec python3 "$ROOT/scripts/audio_bench_compare.py" "$@"
     ;;
-  bench|files|compare)
+  bench|files|compare|soak)
     ;;
   *)
-    echo "unknown command: $cmd (expected bench|files|compare|diff)" >&2
+    echo "unknown command: $cmd (expected bench|files|compare|soak|diff)" >&2
     exit 2
     ;;
 esac
@@ -77,6 +78,10 @@ case "$cmd" in
     out="$out_dir/$name.json"
     forward "$@"
     args=("$out" ${FORWARDED[@]+"${FORWARDED[@]}"})
+    ;;
+  soak)
+    out="$out_dir/soak.json"
+    args=("$out" "$@")
     ;;
   compare)
     if [ $# -lt 2 ]; then
