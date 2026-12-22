@@ -322,12 +322,16 @@ enum LyricStyle {
     static let unsungAlpha = 0.45
     static let backingAlpha = 0.72
     static let backingScale: CGFloat = 23.0 / 34.0
+    static let subScale: CGFloat = 0.55
+    static let subAlpha = 0.72
     static let wipeFeather: CGFloat = 30
     static let wordRise: CGFloat = 2
     static let glowAlpha = 0.62
     static let glowRadius: CGFloat = 6
     /// A note held at least this long glows; quick syllables never do.
     static let heldNoteMs: Int64 = 900
+    /// The visible page of lyrics, for telling where a tap landed on it.
+    static let page = "lyricsPage"
     static let duetLane: CGFloat = 44
     static let rowInset: CGFloat = 10
 }
@@ -453,12 +457,14 @@ struct LyricsFocusTicker: View {
 /// What a tap on a row does. Part of the row's equality, so a row that is not
 /// redrawn never keeps an out-of-date tap.
 enum LyricTapMode: Equatable {
-    case reveal, pick, seek
+    case pick, seek
 }
 
 struct LyricRowView: View, Equatable {
     let row: LyricRow
     let document: ObjectIdentifier
+    /// The translation or romanization, small under the words it stands for.
+    let sub: String?
     let active: Bool
     let look: LyricRowLook
     let fontSize: CGFloat
@@ -468,10 +474,11 @@ struct LyricRowView: View, Equatable {
     let tapMode: LyricTapMode
     let offsetMs: Int32
     let clock: LyricsClock
-    let onTap: () -> Void
+    /// Where on the page the tap landed.
+    let onTap: (CGPoint) -> Void
 
     static func == (lhs: LyricRowView, rhs: LyricRowView) -> Bool {
-        lhs.row.id == rhs.row.id && lhs.document == rhs.document && lhs.active == rhs.active &&
+        lhs.row.id == rhs.row.id && lhs.document == rhs.document && lhs.sub == rhs.sub && lhs.active == rhs.active &&
             lhs.look == rhs.look && lhs.fontSize == rhs.fontSize && lhs.duet == rhs.duet &&
             lhs.picked == rhs.picked && lhs.picking == rhs.picking && lhs.tapMode == rhs.tapMode &&
             lhs.offsetMs == rhs.offsetMs && (!lhs.active || lhs.clock.playing == rhs.clock.playing)
@@ -486,6 +493,17 @@ struct LyricRowView: View, Equatable {
                 line(backing, swept: row.backingSwept, size: fontSize * LyricStyle.backingScale, glow: false)
                     .opacity(LyricStyle.backingAlpha)
             }
+            if let sub {
+                let rightToLeft = lyricTextIsRightToLeft(sub)
+                Text(verbatim: sub)
+                    .scaledFont(size: fontSize * LyricStyle.subScale, weight: .semibold, design: .default)
+                    .foregroundStyle(.white.opacity(LyricStyle.subAlpha))
+                    .multilineTextAlignment(row.secondVoice ? .trailing : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+                    .padding(.top, 2)
+                    .transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity, alignment: row.secondVoice ? .trailing : .leading)
         .padding(.leading, duet && row.secondVoice ? LyricStyle.duetLane : 0)
@@ -497,7 +515,7 @@ struct LyricRowView: View, Equatable {
                 .fill(.white.opacity(picked ? 0.16 : (picking ? 0.05 : 0)))
         )
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onTapGesture(perform: onTap)
+        .onTapGesture(coordinateSpace: .named(LyricStyle.page), perform: onTap)
         .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
         .scaleEffect(look.scale, anchor: trailingSide ? .trailing : .leading)
         .opacity(look.alpha)
@@ -536,7 +554,8 @@ struct LyricGapRow: View {
     let look: LyricRowLook
     let offsetMs: Int32
     let clock: LyricsClock
-    let onTap: () -> Void
+    /// Where on the page the tap landed.
+    let onTap: (CGPoint) -> Void
 
     private let dot: CGFloat = 13
     private let spacing: CGFloat = 5
@@ -555,14 +574,14 @@ struct LyricGapRow: View {
         .padding(.horizontal, LyricStyle.rowInset)
         .clipped()
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+        .onTapGesture(coordinateSpace: .named(LyricStyle.page), perform: onTap)
         .opacity(look.alpha)
         .blur(radius: look.blur)
         .animation(LyricStyle.settle, value: open)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Instrumental break")
         .accessibilityHint("Double-tap to seek to this break")
-        .accessibilityAction(named: Text("Seek to instrumental break")) { onTap() }
+        .accessibilityAction(named: Text("Seek to instrumental break")) { onTap(.zero) }
     }
 
     private func through(at date: Date) -> Double {

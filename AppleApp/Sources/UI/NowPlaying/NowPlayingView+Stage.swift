@@ -42,8 +42,7 @@ extension NowPlayingView {
 
     var desktopLyricsPane: some View {
             LyricsPane(
-                lines: controller.displayedLyrics,
-                originalLines: controller.lyrics,
+                lines: controller.lyrics,
                 loading: controller.lyricsLoading,
                 clock: lyricsClock,
                 hasTrack: controller.current != nil,
@@ -173,13 +172,6 @@ extension NowPlayingView {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .overlay(alignment: .bottomTrailing) {
-                if pane == .lyrics {
-                    lyricsToolsButton
-                        .padding(.trailing, 20)
-                        .padding(.bottom, 12)
-                }
-            }
             .animation(.snappy(duration: 0.28), value: pane)
             .overlay(alignment: .bottom) {
                 stageFootScrim(
@@ -309,8 +301,7 @@ extension NowPlayingView {
             // position from a frame-rate TimelineView redrew the whole list on
             // every display frame.
             LyricsPane(
-                lines: controller.displayedLyrics,
-                originalLines: controller.lyrics,
+                lines: controller.lyrics,
                 loading: controller.lyricsLoading,
                 clock: lyricsClock,
                 hasTrack: controller.current != nil,

@@ -11,32 +11,7 @@ import BitChordShared
 @MainActor
 @Observable
 final class LyricsTranslator {
-    enum Mode: String, CaseIterable, Identifiable {
-        case translate
-        case romanize
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .translate: return "Translate"
-            case .romanize: return "Romanise"
-            }
-        }
-
-        var subtitle: String {
-            switch self {
-            case .translate: return "Show the words in another language"
-            case .romanize: return "Show them in Latin script, as a pronunciation"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .translate: return "character.bubble"
-            case .romanize: return "textformat.abc"
-            }
-        }
-    }
+    enum Mode: CaseIterable { case translate, romanize }
 
     struct Language: Identifiable, Hashable, Decodable {
         var code: String
@@ -45,150 +20,159 @@ final class LyricsTranslator {
         var id: String { code }
     }
 
-    /// What the last request produced, so the pane can say so.
-    enum Outcome: Equatable {
+    enum Version {
         case idle
         case working
-        /// Translated. [fromCache] distinguishes "already done" from "just now".
-        case done(language: String, fromCache: Bool)
-        /// The lyric was already in that language, or already in Latin script.
-        case alreadyInLanguage(language: String)
-        /// Nothing — an empty lyric, a failure, a language the endpoint lacks.
-        ///
-        /// Not an error, and not reported as one: this is a normal outcome and the
-        /// pane says so plainly rather than showing a failure.
-        case unavailable
+        case ready([LyricLineDto])
+        /// Already in the target language, or already in Latin script.
+        case same
+        /// A failure or a language the endpoint lacks. Another tap asks again.
+        case failed
     }
 
-    private(set) var outcome: Outcome = .idle
-    private(set) var translatedLines: [LyricLineDto]?
+    private(set) var translation: Version = .idle
+    private(set) var romanization: Version = .idle
+    /// The version drawn under the original words, if any.
+    private(set) var shown: Mode?
+    /// What was last asked for, which is what the status line talks about.
+    private(set) var asked: Mode?
+    /// The name of the language last translated into.
+    private(set) var targetName = ""
 
-    /**
-     * Which side each line of the *original* was sung from, index for index.
-     *
-     * Held here rather than copied onto the translation, because the side is a
-     * property of the song and not of the translation — and because
-     * `LyricAlignment` is a Kotlin enum, which is not `Sendable` and so cannot be
-     * captured by the `@Sendable` completion that the translation arrives on. A
-     * plain `Bool` is, and "is this the second voice" is all the answer needs to
-     * be.
-     */
-    private var originalSides: [Bool] = []
+    /// Answers for a lyric that is no longer on screen are dropped.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var translated: [Language] = []
 
-    private var translateLanguages: [Language] = []
-    private var romanizeLanguages: [Language] = []
-    private var loaded = false
+    func version(_ mode: Mode) -> Version { mode == .translate ? translation : romanization }
 
-    /// Languages for [mode], with the platform's own name where it has one.
-    func languages(for mode: Mode) -> [Language] {
-        let list = mode == .translate ? translateLanguages : romanizeLanguages
-        return list.map { language in
+    /// The chosen version, line for line with the original.
+    var translatedLines: [LyricLineDto]? {
+        guard let shown, case .ready(let lines) = version(shown) else { return nil }
+        return lines
+    }
+
+    /// Languages lyrics can be translated into, in the platform's own names.
+    var languages: [Language] {
+        loadLanguages()
+        return translated.map {
             Language(
-                code: language.code,
-                // The platform's display name is localised into whatever the app is
-                // set to, and the shared list's is not — so the platform's wins.
-                name: Locale.current.localizedString(forIdentifier: language.code)
-                    ?? language.name,
-                romanizable: language.romanizable
+                code: $0.code,
+                name: Locale.current.localizedString(forIdentifier: $0.code) ?? $0.name,
+                romanizable: $0.romanizable
             )
         }
     }
 
-    /// Whether the lyric on screen is in a script that has a romanisation.
-    ///
-    /// A cheap all-Latin test, so the button can be absent rather than present
-    /// and apologising — the overwhelmingly common case is a lyric that has
-    /// nothing to romanise, and a control that always says "already romanised" is
-    /// a control nobody needs.
+    /// The language for a stored preference; blank follows the app's.
+    func target(preferred: String) -> Language? {
+        let app = UserDefaults.standard.string(forKey: "app_language") ?? ""
+        let code = [preferred, app].first { !$0.isEmpty } ?? Locale.current.identifier
+        let base = { (tag: String) in tag.split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased() }
+        let languages = languages
+        return languages.first { $0.code.caseInsensitiveCompare(code) == .orderedSame }
+            ?? languages.first { base($0.code) == base(code) }
+            ?? languages.first { base($0.code) == "en" }
+    }
+
+    /// Whether any of the words are in a script that has a romanisation.
     func canRomanize(lines: [LyricLineDto]) -> Bool {
         lines.contains { line in
-            line.text.unicodeScalars.contains { scalar in
-                CharacterSet.letters.contains(scalar) && !isLatin(scalar)
+            line.text.unicodeScalars.contains { CharacterSet.letters.contains($0) && !isLatin($0) }
+        }
+    }
+
+    /// Shows a version, hides it again, or fetches it the first time.
+    func toggle(_ mode: Mode, trackId: String, lines: [LyricLineDto]) {
+        asked = mode
+        switch version(mode) {
+        case .ready:
+            shown = shown == mode ? nil : mode
+        case .working, .same:
+            break
+        case .idle, .failed:
+            if mode == .romanize, !canRomanize(lines: lines) { return set(mode, .same) }
+            let preferred = UserDefaults.standard.string(forKey: "translation_language") ?? ""
+            guard !lines.isEmpty, let target = target(preferred: preferred), let document = encode(lines) else {
+                return set(mode, .failed)
+            }
+            if mode == .translate { targetName = target.name }
+            set(mode, .working)
+            let generation = generation
+            let count = lines.count
+            let callback = TranslationAdapter { status, body in
+                Task { @MainActor in
+                    guard self.generation == generation else { return }
+                    switch status {
+                    case "translated":
+                        guard let decoded = self.decode(body), decoded.count == count else {
+                            return self.set(mode, .failed)
+                        }
+                        self.set(mode, .ready(decoded))
+                        // The last button pressed wins when both are out.
+                        if self.asked == mode { self.shown = mode }
+                    case "same": self.set(mode, .same)
+                    default: self.set(mode, .failed)
+                    }
+                }
+            }
+            if mode == .translate {
+                LyricsBridge.shared.translate(
+                    trackId: trackId, linesJson: document, targetLanguageTag: target.code, callback: callback
+                )
+            } else {
+                LyricsBridge.shared.romanize(
+                    trackId: trackId, linesJson: document, targetLanguageTag: target.code, callback: callback
+                )
             }
         }
     }
 
-    /// Run one translation or romanisation and hand back the new lines.
-    func run(
-        mode: Mode,
-        target: Language,
-        trackId: String,
-        lines: [LyricLineDto],
-        then: @escaping ([LyricLineDto]?) -> Void,
-    ) {
-        originalSides = lines.map { $0.alignment == .end }
-        guard !lines.isEmpty else {
-            outcome = .unavailable
-            translatedLines = nil
-            then(nil)
-            return
-        }
-        guard let document = encode(lines) else {
-            outcome = .unavailable
-            then(nil)
-            return
-        }
-        outcome = .working
-        let settle: @Sendable (String, String, String, Bool) -> Void = { status, body, language, cached in
-            Task { @MainActor in
-                switch status {
-                case "translated":
-                    let decoded = self.decode(body)
-                    self.outcome = .done(language: language, fromCache: cached)
-                    then(decoded)
-                case "same":
-                    // Nothing to do, and nothing wrong. The original stays.
-                    self.translatedLines = nil
-                    self.outcome = language.isEmpty
-                        ? .alreadyInLanguage(language: "")
-                        : .alreadyInLanguage(language: language)
-                    then(nil)
-                default:
-                    self.translatedLines = nil
-                    self.outcome = .unavailable
-                    then(nil)
-                }
-            }
-        }
-        let callback = TranslationAdapter(settle)
-        if mode == .translate {
-            LyricsBridge.shared.translate(
-                trackId: trackId,
-                linesJson: document,
-                targetLanguageTag: target.code,
-                callback: callback
-            )
-        } else {
-            LyricsBridge.shared.romanize(
-                trackId: trackId,
-                linesJson: document,
-                targetLanguageTag: target.code,
-                callback: callback
-            )
+    /// Translates again, into the language just chosen.
+    func languageChanged(trackId: String, lines: [LyricLineDto]) {
+        reset()
+        toggle(.translate, trackId: trackId, lines: lines)
+    }
+
+    private func set(_ mode: Mode, _ version: Version) {
+        if mode == .translate { translation = version } else { romanization = version }
+    }
+
+    /// What the last button did, or nil when there is nothing to say.
+    var status: String? {
+        guard let asked else { return nil }
+        let translating = asked == .translate
+        switch version(asked) {
+        case .idle: return nil
+        case .working: return translating ? "Translating to \(targetName)…" : "Romanizing…"
+        case .ready:
+            guard shown == asked else { return nil }
+            return translating ? "Translated to \(targetName)" : "Romanized"
+        case .same: return translating ? "Already in \(targetName)" : "Already in Latin script"
+        case .failed: return translating ? "Couldn't translate these lyrics" : "Couldn't romanize these lyrics"
         }
     }
 
     /// Back to the lyric as fetched.
     func reset() {
-        translatedLines = nil
-        outcome = .idle
+        generation += 1
+        translation = .idle
+        romanization = .idle
+        shown = nil
+        asked = nil
     }
 
     // MARK: - Plumbing
 
-    func loadLanguages() {
-        guard !loaded else { return }
-        loaded = true
-        guard let data = LyricsBridge.shared.languagesJson().data(using: .utf8),
+    private func loadLanguages() {
+        guard translated.isEmpty,
+              let data = LyricsBridge.shared.languagesJson().data(using: .utf8),
               let listing = try? JSONDecoder().decode(LanguageListing.self, from: data)
         else { return }
-        translateLanguages = listing.translate
-        romanizeLanguages = listing.romanize
+        translated = listing.translate
     }
 
     private struct LanguageListing: Decodable {
         let translate: [Language]
-        let romanize: [Language]
     }
 
     private func encode(_ lines: [LyricLineDto]) -> String? {
@@ -222,7 +206,8 @@ final class LyricsTranslator {
     private final class Line: Codable {
         var timeMs: Int64
         var text: String
-        var words: [Word]
+        /// Absent, not empty, when a line has no word timings.
+        var words: [Word]?
         var sungUntilMs: Int64?
         var background: Line?
 
@@ -252,7 +237,7 @@ final class LyricsTranslator {
             LyricLineDto(
                 timeMs: timeMs,
                 text: text,
-                words: words.map {
+                words: (words ?? []).map {
                     LyricWordDto(startMs: $0.startMs, endMs: $0.endMs, text: $0.text)
                 },
                 sungUntilMs: sungUntilMs.map { KotlinLong(value: $0) },
@@ -276,16 +261,11 @@ final class LyricsTranslator {
 }
 
 private final class TranslationAdapter: TranslationCallback {
-    private let handler: @Sendable (String, String, String, Bool) -> Void
-    init(_ handler: @escaping @Sendable (String, String, String, Bool) -> Void) {
+    private let handler: @Sendable (String, String) -> Void
+    init(_ handler: @escaping @Sendable (String, String) -> Void) {
         self.handler = handler
     }
-    func onResult(
-        status: String,
-        document: String,
-        sourceLanguage: String,
-        fromCache: Bool
-    ) {
-        handler(status, document, sourceLanguage, fromCache)
+    func onResult(status: String, document: String, sourceLanguage: String, fromCache: Bool) {
+        handler(status, document)
     }
 }

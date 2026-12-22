@@ -324,7 +324,13 @@ final class PlaybackController {
     #if DEBUG
     @ObservationIgnored var recommendationFetchOverride: ((String, @escaping (String?, String?) -> Void) -> Void)?
     #endif
-    var lyrics: [LyricLineDto] = []
+    var lyrics: [LyricLineDto] = [] {
+        didSet {
+            // Another provider's words, or another track's. Re-timing the same
+            // words keeps the translation made from them.
+            if lyrics.map(\.text) != oldValue.map(\.text) { lyricsTranslator.reset() }
+        }
+    }
     /// Empty when lyrics came from the file itself (EmbeddedLyrics).
     var lyricsSourceLabel: String?
     var lyricsLoading = false
@@ -391,15 +397,15 @@ final class PlaybackController {
     /// True while a lossless/module lookup is still running for the playing track
     /// (upstream `NerdStats.racingLossless`).
     var racingLossless = false
+    /// The track whose better copy has just taken over, for as long as the
+    /// player says so.
+    var justUpgradedId: String?
     /// Automix analysis tier for stats-for-nerds: `beatmatched`, `dj`, or `plain`.
     var analysisTier: String?
     /// The planner's own words for why the next transition is what it is.
     var transitionReason: String?
     /// Analysis backends for the last planned pair: outgoing / incoming
     /// (`music_understanding`, `beat_this`, `dsp`, `disk_cache`).
-    /// The track whose better copy has just taken over, for as long as the
-    /// player says so.
-    var justUpgradedId: String?
     var analysisSources: String?
     /// Beat-grid confidence when native-core exposes it. Nil until then.
     var analysisConfidence: Double?
@@ -449,6 +455,12 @@ final class PlaybackController {
     /// catalogue figure per track (upstream's clamp); tracks without one play
     /// at unity and the readout says so.
     var soundMode = PlatformSettings.shared.getString(key: "sound_mode", default: "TRANSPARENT")
+    /// Plays every sound mode at the loudness Transparent would have, so
+    /// switching between them compares the sound and not the level. For this
+    /// session only: it is a way to choose a mode, not a mode.
+    var matchesSoundModeLoudness = false {
+        didSet { try? engine.setLoudnessMatch(enabled: matchesSoundModeLoudness) }
+    }
     var clarityPreset = PlatformSettings.shared.getString(key: "clarity_preset", default: "REFERENCE")
     var clarityWet = Double(PlatformSettings.shared.getFloat(key: "clarity_wet", default: 1))
     var loudnessMode = PlatformSettings.shared.getString(key: "loudness_mode", default: PlatformSettings.shared.getBoolean(key: "loudness_normalization", default: true) ? "TRACK" : "OFF")
@@ -458,12 +470,6 @@ final class PlaybackController {
     /// counts are upstream's ORT numbers, reported for the analysis path.
     var automixPerformanceMode = PlatformSettings.shared.getString(key: "automix_performance", default: "BALANCED")
     /// Fixed effect phrase length in bars; zero keeps the analyzer's adaptive windows.
-    /// Plays every sound mode at the loudness Transparent would have, so
-    /// switching between them compares the sound and not the level. For this
-    /// session only: it is a way to choose a mode, not a mode.
-    var matchesSoundModeLoudness = false {
-        didSet { try? engine.setLoudnessMatch(enabled: matchesSoundModeLoudness) }
-    }
     var automixPhraseBars: Int = {
         let stored = Int(PlatformSettings.shared.getInt(key: "automix_phrase_bars", default: 0))
         return stored == 8 || stored == 16 ? stored : 0

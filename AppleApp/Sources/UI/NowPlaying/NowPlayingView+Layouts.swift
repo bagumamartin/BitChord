@@ -322,13 +322,6 @@ extension NowPlayingView {
         }
         .frame(maxWidth: maximumWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) {
-            if pane == .lyrics {
-                lyricsToolsButton
-                    .padding(.trailing, gutter)
-                    .padding(.top, 18)
-            }
-        }
         .overlay(alignment: .bottomTrailing) {
             landscapePaneSwitcher
                 .padding(.trailing, gutter)
@@ -353,55 +346,5 @@ extension NowPlayingView {
                 pane = pane == .queue ? .main : .queue
             }
         }
-    }
-
-    var lyricsToolsButton: some View {
-        Button {
-            showLyricsTools = true
-        } label: {
-            Image(systemName: "wand.and.stars")
-                .scaledFont(size: 16, weight: .semibold)
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: 42, height: 42)
-                .chromeGlass(in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Lyrics options")
-    }
-
-    var lyricsToolsSheet: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Button("Change Lyrics Source", systemImage: "text.magnifyingglass") {
-                        lyricsToolDestination = .source
-                        showLyricsTools = false
-                    }
-                    Button("Adjust Lyrics Timing", systemImage: "slider.horizontal.2.square") {
-                        lyricsToolDestination = .timing
-                        showLyricsTools = false
-                    }
-                }
-                if controller.canvasBackdropURL != nil {
-                    Section("Backdrop") {
-                        Toggle("Animated Backdrop", isOn: $canvasBackdropEnabled)
-                        LabeledContent("Backdrop Blur", value: "\(Int(canvasBackdropBlur)) pt")
-                        Slider(value: $canvasBackdropBlur, in: 0...60, step: 5) {
-                            Text("Backdrop Blur")
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Lyrics Options")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { showLyricsTools = false }
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 350, minHeight: 280)
-        #endif
     }
 }

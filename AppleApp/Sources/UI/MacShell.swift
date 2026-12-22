@@ -410,7 +410,8 @@ struct MacInspectorPane: View {
                 Color.black
                 MeshBackdrop(
                     seed: controller.current?.id.hashValue ?? 0,
-                    artwork: controller.current?.artworkData
+                    artwork: controller.current?.artworkData,
+                    artworkURL: controller.current?.thumbnailUrl
                 )
             }
             .ignoresSafeArea()
@@ -430,8 +431,7 @@ private struct MacLyricsInspector: View {
 
     var body: some View {
         LyricsPane(
-                lines: controller.displayedLyrics,
-                originalLines: controller.lyrics,
+                lines: controller.lyrics,
                 loading: controller.lyricsLoading,
                 clock: LyricsClock(playing: controller.isPlaying) { [controller] in
                     controller.livePosition(at: $0)
@@ -446,6 +446,7 @@ private struct MacLyricsInspector: View {
                 translator: controller.lyricsTranslator,
                 trackId: controller.current?.id ?? "",
                 offsetMs: offsetMs,
+                onChangeSource: { showProviderPicker = true },
                 trackTitle: controller.current?.title ?? "",
                 trackArtist: controller.current?.artist ?? "",
                 artworkData: controller.current?.artworkData,

@@ -343,6 +343,13 @@ extension NowPlayingView {
                 pillDivider
             }
 
+            if pane == .lyrics {
+                lyricsPillButton("stopwatch", label: "Lyrics Timing") { showLyricsOffset = true }
+                pillDivider
+                lyricsPillButton("text.badge.checkmark", label: "Lyrics Source") { showLyricsSources = true }
+                pillDivider
+            }
+
             Button {
                 Haptics.play(.tap)
                 // Presented from the player itself: the root-hosted sheet
@@ -365,11 +372,28 @@ extension NowPlayingView {
         .accessibilityElement(children: .contain)
     }
 
+    private func lyricsPillButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.play(.tap)
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .scaledFont(size: 21, weight: .regular)
+                .foregroundStyle(.white.opacity(0.75))
+                .frame(width: outputPartyButtonWidth, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(controller.current == nil)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
     private var outputPartyButtonWidth: CGFloat {
 #if os(iOS)
-        pane == .main ? 52 : 64
+        52
 #else
-        64
+        pane == .lyrics ? 52 : 64
 #endif
     }
 

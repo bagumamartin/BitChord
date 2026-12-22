@@ -215,7 +215,7 @@ struct TranslationPreferenceView: View {
             Button { selection = "" } label: {
                 HStack { Text("Follow the App Language"); Spacer(); if selection.isEmpty { Image(systemName: "checkmark") } }
             }
-            ForEach(translator.languages(for: .translate).filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { language in
+            ForEach(translator.languages.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { language in
                 Button { selection = language.code } label: {
                     HStack { Text(language.name); Spacer(); if selection == language.code { Image(systemName: "checkmark") } }
                 }
@@ -224,6 +224,5 @@ struct TranslationPreferenceView: View {
         .foregroundStyle(.primary)
         .navigationTitle("Translation Language")
         .searchable(text: $search)
-        .onAppear { translator.loadLanguages() }
     }
 }

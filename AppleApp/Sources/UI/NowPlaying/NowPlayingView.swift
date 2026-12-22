@@ -80,9 +80,6 @@ struct NowPlayingView: View {
     @State var showPipeline = false
     @State var showLyricsOffset = false
     @State var showLyricsSources = false
-    enum LyricsToolDestination { case source, timing }
-    @State var showLyricsTools = false
-    @State var lyricsToolDestination: LyricsToolDestination?
     @State var showSing = false
     @State var showSpeedPitch = false
     @State var showMorePopover = false
@@ -172,17 +169,6 @@ struct NowPlayingView: View {
         // it works while Now Playing covers the root on iPhone.
         .sheet(isPresented: $showListenTogether) {
             NavigationStack { ListenTogetherView() }
-        }
-        .sheet(isPresented: $showLyricsTools, onDismiss: {
-            let destination = lyricsToolDestination
-            lyricsToolDestination = nil
-            switch destination {
-            case .source: showLyricsSources = true
-            case .timing: showLyricsOffset = true
-            case nil: break
-            }
-        }) {
-            lyricsToolsSheet
         }
         .sheet(isPresented: $showLyricsOffset) {
             LyricsOffsetSheet()
