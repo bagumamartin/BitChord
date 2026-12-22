@@ -269,8 +269,8 @@ struct SourceEditorSheet: View {
                         // or a blank line reads as a result.
                         detail: detail.isEmpty
                             ? (ok
-                                ? "Reachable"
-                                : "This address isn’t a BitChord source")
+                                ? String(localized: "Reachable")
+                                : String(localized: "This address isn’t a BitChord source"))
                             : detail,
                     )
                 }
@@ -310,7 +310,7 @@ struct SourceEditorSheet: View {
                 Task { @MainActor in
                     saving = false
                     guard ok else {
-                        toast.show(message ?? "Could not save this source", kind: .failure)
+                        toast.show(message ?? String(localized: "Could not save this source"), kind: .failure)
                         return
                     }
                     // The source's proxy route may have changed. Drop every

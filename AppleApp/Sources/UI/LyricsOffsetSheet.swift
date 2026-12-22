@@ -57,7 +57,7 @@ struct LyricsOffsetSheet: View {
                 // worked entirely from the two — a drag on a trackpad is not
                 // available to everyone, and 100 ms is a fine grain to aim at.
                 HStack(spacing: 20) {
-                    stepButton("minus", label: "Earlier", delta: -LyricsOffsetBridge.stepMs) {
+                    stepButton("minus", label: String(localized: "Earlier"), delta: -LyricsOffsetBridge.stepMs) {
                         LyricsOffsetBridge.decrease()
                     }
                     Slider(
@@ -70,7 +70,7 @@ struct LyricsOffsetSheet: View {
                     .accessibilityLabel("Lyrics offset")
                     .accessibilityValue(LyricsOffsetBridge.format(offsetMs))
                     .accessibilityHint("Swipe up or down to adjust when the lyrics appear")
-                    stepButton("plus", label: "Later", delta: LyricsOffsetBridge.stepMs) {
+                    stepButton("plus", label: String(localized: "Later"), delta: LyricsOffsetBridge.stepMs) {
                         LyricsOffsetBridge.increase()
                     }
                 }

@@ -41,6 +41,24 @@ struct SpotifyImportSheet: View {
         "Multilingual", "No Preference", "Manual / Other",
     ]
 
+    /// The stored names are English because the search uses them; this is how
+    /// one is shown, in the language the app is running in.
+    private static func languageTitle(_ name: String) -> String {
+        switch name {
+        case "Multilingual": return String(localized: "Multilingual")
+        case "No Preference": return String(localized: "No Preference")
+        case "Manual / Other": return String(localized: "Other…")
+        default:
+            let codes = [
+                "Tamil": "ta", "Telugu": "te", "Kannada": "kn", "Malayalam": "ml", "Hindi": "hi",
+                "English": "en", "Punjabi": "pa", "Marathi": "mr", "Bengali": "bn",
+                "Bhojpuri": "bho", "Gujarati": "gu",
+            ]
+            return codes[name].flatMap { Locale.current.localizedString(forLanguageCode: $0) }?
+                .localizedCapitalized ?? name
+        }
+    }
+
     private var effectiveLanguage: String? {
         let trimmed: String
         if selectedLanguage == "Manual / Other" {
@@ -110,12 +128,12 @@ struct SpotifyImportSheet: View {
     }
 
     private var createTitle: String {
-        if creating { return "Creating…" }
-        return matchedRows.count == 1 ? "Create Playlist (1)" : "Create Playlist (\(matchedRows.count))"
+        if creating { return String(localized: "Creating…") }
+        return String(localized: "Create Playlist (\(matchedRows.count))")
     }
 
     private var saveTitle: String {
-        matchedRows.count == 1 ? "Save on This Device (1)" : "Save on This Device (\(matchedRows.count))"
+        String(localized: "Save on This Device (\(matchedRows.count))")
     }
 
     // MARK: - Content
@@ -171,7 +189,7 @@ struct SpotifyImportSheet: View {
             Section {
                 Picker("Language", selection: $selectedLanguage) {
                     ForEach(Self.languagePreferences, id: \.self) { lang in
-                        Text(lang).tag(lang)
+                        Text(Self.languageTitle(lang)).tag(lang)
                     }
                 }
                 .disabled(busy)
@@ -356,7 +374,7 @@ struct SpotifyImportSheet: View {
                 rows[index].status = .ambiguous
                 rows[index].matchedTitle = match.title
                 rows[index].matchedArtist = match.artist
-                rows[index].detail = "Close, but not certain"
+                rows[index].detail = String(localized: "Close, but not certain")
             default:
                 rows[index].status = .missing
                 rows[index].detail = nil
@@ -368,7 +386,7 @@ struct SpotifyImportSheet: View {
         guard !matchedRows.isEmpty else { return }
         creating = true
         defer { creating = false }
-        let name = playlist?.name ?? "Spotify import"
+        let name = playlist?.name ?? String(localized: "Spotify import")
         let ids = matchedRows.compactMap(\.videoId)
         let failure = await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
             SpotifyImportBridge.shared.createPlaylist(
@@ -380,7 +398,7 @@ struct SpotifyImportSheet: View {
                        object["playlistId"] is String {
                         cont.resume(returning: nil)
                     } else {
-                        cont.resume(returning: message ?? "The playlist could not be created.")
+                        cont.resume(returning: message ?? String(localized: "The playlist could not be created."))
                     }
                 }
             )
@@ -389,7 +407,7 @@ struct SpotifyImportSheet: View {
             error = failure
         } else {
             NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
-            toast.show("Imported “\(name)” with \(ids.count) of \(rows.count) tracks")
+            toast.show(String(localized: "Imported “\(name)” with \(ids.count) of \(rows.count) tracks"))
             dismiss()
         }
     }
@@ -419,7 +437,7 @@ struct SpotifyImportSheet: View {
                 title: playlist.name, sourceName: "Spotify", tracks: tracks
             )
             NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
-            toast.show("Saved “\(playlist.name)” on this device with \(matchedRows.count) of \(rows.count) tracks")
+            toast.show(String(localized: "Saved “\(playlist.name)” on this device with \(matchedRows.count) of \(rows.count) tracks"))
             dismiss()
         } catch {
             self.error = error.localizedDescription
@@ -454,15 +472,15 @@ struct SpotifyImportSheet: View {
             case .started: started += 1
             case .alreadyExists: skipped += 1
             case .blockedByWifiOnly:
-                toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                toast.show(String(localized: "Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data."), kind: .failure)
                 return
             case .ignoredLocalTrack: skipped += 1
             }
         }
         if started > 0 {
-            toast.show("Downloading \(started) of \(matchedRows.count) tracks")
+            toast.show(String(localized: "Downloading \(started) of \(matchedRows.count) tracks"))
         } else {
-            toast.show("All \(matchedRows.count) tracks are already downloading or downloaded", kind: .info)
+            toast.show(String(localized: "All \(matchedRows.count) tracks are already downloading or downloaded"), kind: .info)
         }
     }
 
@@ -487,7 +505,7 @@ struct SpotifyImportSheet: View {
                 if let json, let payload = SpotifyPlaylistPayload.decode(json) {
                     cont.resume(returning: payload)
                 } else {
-                    Task { @MainActor in self.error = message ?? "That playlist could not be read." }
+                    Task { @MainActor in self.error = message ?? String(localized: "That playlist could not be read.") }
                     cont.resume(returning: nil)
                 }
             })
@@ -502,7 +520,7 @@ struct SpotifyImportSheet: View {
                     if let json, let payload = SpotifyMatchPayload.decode(json) {
                         cont.resume(returning: .success(payload))
                     } else {
-                        cont.resume(returning: .failure(message ?? "Search failed."))
+                        cont.resume(returning: .failure(message ?? String(localized: "Search failed.")))
                     }
                 }
             )
@@ -581,10 +599,10 @@ private struct SpotifyImportRowView: View {
     private var statusLabel: String {
         switch row.status {
         case .waiting: ""
-        case .searching: "Searching"
-        case .matched: "Matched"
-        case .ambiguous: "Maybe"
-        case .missing: "Not found"
+        case .searching: String(localized: "Searching")
+        case .matched: String(localized: "Matched")
+        case .ambiguous: String(localized: "Maybe")
+        case .missing: String(localized: "Not found")
         }
     }
 }

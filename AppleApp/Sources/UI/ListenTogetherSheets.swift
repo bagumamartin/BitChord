@@ -611,7 +611,7 @@ struct PartyServerEditor: View {
                     Text(problem).foregroundStyle(.red)
                 } else if trimmedAddress.isEmpty {
                     Text(party.serverProblem("") == nil
-                        ? "Leave this empty to use the default server."
+                        ? String(localized: "Leave this empty to use the default server.")
                         : PartyCopy.serverMissingFooter)
                 } else {
                     Text("Everyone in the party must use the same server.")

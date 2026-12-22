@@ -5,7 +5,7 @@ import BitChordShared
 /// Captures a Discord user token the same unofficial way upstream's Kizzy login does.
 struct DiscordLoginView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var status = "Sign in to Discord. BitChord reads the token Discord stores locally — never your password."
+    @State private var status = String(localized: "Sign in to Discord. BitChord reads the token Discord stores locally — never your password.")
     @State private var username: String?
 
     var body: some View {
@@ -20,10 +20,10 @@ struct DiscordLoginView: View {
                         Task { @MainActor in
                             if ok {
                                 username = name
-                                status = "Signed in as \(name ?? "Discord")"
+                                status = String(localized: "Signed in as \(name ?? String("Discord"))")
                                 DiscordGateway.shared.connect(token: token)
                             } else {
-                                status = "Token rejected."
+                                status = String(localized: "Token rejected.")
                             }
                         }
                     })

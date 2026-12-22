@@ -159,7 +159,7 @@ struct OnboardingView: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("BitChord")
 
-            Text(step == 0 ? "What should we call you?" : greetingText)
+            Text(step == 0 ? String(localized: "What should we call you?") : greetingText)
                 .font(.largeTitle.weight(.bold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(alignment == .center ? .center : .leading)
@@ -171,7 +171,7 @@ struct OnboardingView: View {
     /// welcome otherwise.
     private var greetingText: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Welcome to BitChord" : "Welcome, \(trimmed)"
+        return trimmed.isEmpty ? String(localized: "Welcome to BitChord") : String(localized: "Welcome, \(trimmed)")
     }
 
     // MARK: - Pages
@@ -255,7 +255,7 @@ struct OnboardingView: View {
             pageDots
 
             if step == 0 {
-                primaryButton("Continue", action: saveNameAndContinue)
+                primaryButton(String(localized: "Continue"), action: saveNameAndContinue)
                 Button("Skip") { name = ""; step = 1 }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white.opacity(0.72))
@@ -264,9 +264,9 @@ struct OnboardingView: View {
                     .accessibilityHint("Continue without a name")
             } else {
                 if auth.signedIn {
-                    primaryButton("Start Listening", action: finish)
+                    primaryButton(String(localized: "Start Listening"), action: finish)
                 } else {
-                    primaryButton("Sign in with Google") {
+                    primaryButton(String(localized: "Sign in with Google")) {
                         requestLogin()
                         finish()
                     }

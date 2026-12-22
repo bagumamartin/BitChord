@@ -379,9 +379,9 @@ final class PartyStore {
             if !said.isEmpty { return said }
         }
         if let url = ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL {
-            return "Couldn’t reach the party server at \(url.host() ?? "that address")."
+            if let host = url.host() { return String(localized: "Couldn’t reach the party server at \(host).") }
         }
-        return "Couldn’t reach the party server."
+        return String(localized: "Couldn’t reach the party server.")
     }
 }
 

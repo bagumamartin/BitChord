@@ -14,9 +14,9 @@ struct LyricsVersionButtons: View {
 
     var body: some View {
         HStack {
-            button(.romanize, symbol: "globe", label: "Romanize Lyrics")
+            button(.romanize, symbol: "globe", label: String(localized: "Romanize Lyrics"))
             Spacer()
-            button(.translate, symbol: "translate", label: "Translate Lyrics")
+            button(.translate, symbol: "translate", label: String(localized: "Translate Lyrics"))
                 .contextMenu {
                     Button("Choose Language…", systemImage: "character.bubble") { choosingLanguage = true }
                 }
@@ -61,7 +61,7 @@ struct LyricsVersionButtons: View {
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.2), value: on)
-        .accessibilityLabel(on ? "Hide \(mode == .translate ? "Translation" : "Romanization")" : label)
+        .accessibilityLabel(on ? (mode == .translate ? String(localized: "Hide Translation") : String(localized: "Hide Romanization")) : label)
         .accessibilityAddTraits(on ? .isSelected : [])
         .help(label)
     }

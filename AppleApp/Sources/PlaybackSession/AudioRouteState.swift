@@ -53,8 +53,8 @@ final class AudioRouteState {
     }
 
     var spatialDescription: String {
-        if let systemSpatialEnabled { return systemSpatialEnabled ? "Enabled by system" : "Off" }
-        return spatialCapable ? "Available · System setting unknown" : "Not reported"
+        if let systemSpatialEnabled { return systemSpatialEnabled ? String(localized: "Enabled by system") : String(localized: "Off") }
+        return spatialCapable ? String(localized: "Available · System setting unknown") : String(localized: "Not reported")
     }
     var permitsCustomSpatial: Bool { systemSpatialEnabled != true && !monoAudioEnabled }
 

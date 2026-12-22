@@ -18,7 +18,7 @@ checks = {
     "album and playlist cards share music.youtube.com release links":
         'music.youtube.com/playlist?list=' in menus and 'music.youtube.com/browse/' in menus,
     "collection download deletion keeps its modal confirmation":
-        'toast.requestConfirmation(ConfirmationRequest(' in menus and 'confirm: "Delete Download"' in menus,
+        'toast.requestConfirmation(ConfirmationRequest(' in menus and 'confirm: String(localized: "Delete Download")' in menus,
     "partial collection downloads remain deletable when idle and not failed":
         'if let owner, !downloading, owner.requests.allSatisfy' in menus
         and '?.status != .failed' in menus,

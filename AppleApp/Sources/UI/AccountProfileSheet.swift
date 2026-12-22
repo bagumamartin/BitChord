@@ -164,7 +164,7 @@ struct AccountProfileSheet: View {
             .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(auth.accountName ?? (auth.listeningAs?.displayName ?? "Signed In"))
+                Text(auth.accountName ?? (auth.listeningAs?.displayName ?? String(localized: "Signed In")))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.primary)
 

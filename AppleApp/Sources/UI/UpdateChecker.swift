@@ -292,12 +292,12 @@ struct IOSSourceInstaller: View {
         }
         .onChange(of: signer) { failed = false }
         if let installURL = IOSUpdateLink.url(ipa: ipa, signer: signer) {
-            Button("Install with " + signer) {
+            Button("Install with \(signer)") {
                 openURL(installURL) { accepted in failed = !accepted }
             }
         }
         if let prefix, let url = URL(string: prefix + Self.source) {
-            Button("Add Source to " + signer) {
+            Button("Add Source to \(signer)") {
                 openURL(url) { accepted in failed = !accepted }
             }
         }

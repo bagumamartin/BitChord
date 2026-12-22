@@ -1068,7 +1068,6 @@ private struct QueuePlaylistPickerSheet: View {
     @State private var error: String?
 
     private var videoIDs: [String] { entries.compactMap { $0.videoId } }
-    private var entryNoun: String { entries.count == 1 ? "song" : "songs" }
 
     var body: some View {
         NavigationStack {
@@ -1134,14 +1133,15 @@ private struct QueuePlaylistPickerSheet: View {
     /// refused, so a partial success is not reported as a whole one.
     private func addToSelected() {
         guard !videoIDs.isEmpty else {
-            error = "There are no playable songs to add."
+            error = String(localized: "There are no playable songs to add.")
             return
         }
         adding = true
         error = nil
         let ids = selected
-        let noun = ids.count == 1 ? "playlist" : "playlists"
-        let message = "Added \(entries.count) \(entryNoun) to \(ids.count) \(noun)"
+        let message = ids.count == 1
+            ? String(localized: "Added to playlist")
+            : String(localized: "Added to \(ids.count) playlists")
         Task {
             let failures = await add(videoIDs, to: ids)
             await finish(failures, successMessage: message)
@@ -1153,21 +1153,21 @@ private struct QueuePlaylistPickerSheet: View {
     private func createPlaylist() {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !videoIDs.isEmpty else {
-            error = "There are no playable songs to add."
+            error = String(localized: "There are no playable songs to add.")
             return
         }
         adding = true
         error = nil
         let selectedPrivacy = privacy
         let ids = videoIDs
-        let message = "Added \(entries.count) \(entryNoun) to \(name)"
+        let message = String(localized: "Added to \(name)")
         Task {
             guard let json = await LibraryActions.createPlaylist(
                 title: name, privacy: selectedPrivacy, videoId: ids[0]
             ), let playlistID = Self.playlistID(from: json) else {
                 adding = false
-                error = "Couldn't create \(name)."
-                toast.show(error ?? "Couldn't create playlist.", kind: .failure)
+                error = String(localized: "Couldn't create \(name).")
+                toast.show(error ?? String(localized: "Couldn't create playlist."), kind: .failure)
                 return
             }
             title = ""
@@ -1202,10 +1202,10 @@ private struct QueuePlaylistPickerSheet: View {
         adding = false
         let names = playlists.filter { failures.contains($0.playlistId) }.map(\.title)
         error = names.isEmpty
-            ? "Couldn't add to the selected playlist."
-            : "Couldn't add to " + names.joined(separator: ", ")
+            ? String(localized: "Couldn't add to the selected playlist.")
+            : String(localized: "Couldn't add to \(names.joined(separator: String(", ")))")
         selected = Set(failures)
-        toast.show(error ?? "Couldn't add to playlist.", kind: .failure)
+        toast.show(error ?? String(localized: "Couldn't add to playlist."), kind: .failure)
     }
 
     private static func playlistID(from json: String) -> String? {

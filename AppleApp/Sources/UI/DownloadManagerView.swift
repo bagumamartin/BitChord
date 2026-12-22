@@ -53,7 +53,7 @@ struct DownloadManagerView: View {
                         Task {
                             await StreamFileCache.shared.clear()
                             cachedBytes = await Self.fetchCachedBytes()
-                            toast.show("Stream cache cleared", kind: .info)
+                            toast.show(String(localized: "Stream cache cleared"), kind: .info)
                         }
                     }
                     .disabled(cachedBytes == 0)
@@ -93,7 +93,7 @@ struct DownloadManagerView: View {
                                 if let activity = store.activity(for: job) { DownloadProgressIndicator(activity: activity) }
                                 Button("Cancel") {
                                     store.cancel(job.id)
-                                    toast.show("Download cancelled", kind: .info)
+                                    toast.show(String(localized: "Download cancelled"), kind: .info)
                                 }
                             }
                         }
@@ -125,9 +125,9 @@ struct DownloadManagerView: View {
                                 Button(role: .destructive) {
                                     let item = item
                                     toast.requestConfirmation(ConfirmationRequest(
-                                        title: "Delete this download?",
-                                        message: "“\(item.title)” will be removed from this device. The stream stays in your library.",
-                                        confirm: "Delete Download"
+                                        title: String(localized: "Delete this download?"),
+                                        message: String(localized: "“\(item.title)” will be removed from this device. The stream stays in your library."),
+                                        confirm: String(localized: "Delete Download")
                                     ) {
                                         store.delete(item.path)
                                     })
@@ -149,7 +149,7 @@ struct DownloadManagerView: View {
                     if store.activeCount > 0 {
                         Button("Cancel All") {
                             store.cancelAll()
-                            toast.show("Downloads cancelled", kind: .info)
+                            toast.show(String(localized: "Downloads cancelled"), kind: .info)
                         }
                     }
                     if store.failedCount > 0 || store.completedCount > 0 || !store.items.isEmpty {
@@ -157,10 +157,10 @@ struct DownloadManagerView: View {
                             if store.failedCount > 0 {
                                 Button("Retry All Failed") {
                                     switch store.retryAllFailed() {
-                                    case .started(let count): toast.show("Retrying \(count) failed downloads")
-                                    case .waitingForWiFi(let count): toast.show("\(count) retries queued. Waiting for Wi-Fi.", kind: .info)
-                                    case .waitingForNetwork(let count): toast.show("\(count) retries queued. Waiting for a connection.", kind: .info)
-                                    case .noFailedJobs: toast.show("No failed downloads to retry", kind: .info)
+                                    case .started(let count): toast.show(String(localized: "Retrying \(count) failed downloads"))
+                                    case .waitingForWiFi(let count): toast.show(String(localized: "\(count) retries queued. Waiting for Wi-Fi."), kind: .info)
+                                    case .waitingForNetwork(let count): toast.show(String(localized: "\(count) retries queued. Waiting for a connection."), kind: .info)
+                                    case .noFailedJobs: toast.show(String(localized: "No failed downloads to retry"), kind: .info)
                                     }
                                 }
                             }
@@ -171,9 +171,9 @@ struct DownloadManagerView: View {
                                 Button("Clear downloads on this device", role: .destructive) {
                                     let count = store.items.count
                                     toast.requestConfirmation(ConfirmationRequest(
-                                        title: "Clear all downloads?",
-                                        message: "\(count) downloaded \(count == 1 ? "file" : "files") will be removed from this device. Streams stay in your library.",
-                                        confirm: "Clear All Downloads"
+                                        title: String(localized: "Clear all downloads?"),
+                                        message: String(localized: "All downloaded files (\(count)) will be removed from this device. Streams stay in your library."),
+                                        confirm: String(localized: "Clear All Downloads")
                                     ) {
                                         store.clearDownloads()
                                     })
@@ -210,11 +210,11 @@ struct DownloadManagerView: View {
     private func retry(_ job: DownloadStore.Job) {
         switch store.retry(job.id) {
         case .started:
-            toast.show("Retrying \(job.title)")
+            toast.show(String(localized: "Retrying \(job.title)"))
         case .blockedByWifiOnly:
-            toast.show("Retry queued for \(job.title). Waiting for Wi-Fi. Turn off Wi-Fi-only downloads in Settings to use mobile data.", kind: .info)
+            toast.show(String(localized: "Retry queued for \(job.title). Waiting for Wi-Fi. Turn off Wi-Fi-only downloads in Settings to use mobile data."), kind: .info)
         case .alreadyExists:
-            toast.show("\(job.title) is already downloading or downloaded", kind: .info)
+            toast.show(String(localized: "\(job.title) is already downloading or downloaded"), kind: .info)
         case .ignoredLocalTrack:
             break
         }
@@ -240,8 +240,8 @@ struct DownloadManagerView: View {
             }
             estimate += Int64(job.entry.durationSeconds) * bitrate * 1000 / 8
         }
-        if estimate == 0 { return " · size unknown" }
-        return " · approx. \(Self.size(estimate))\(hasUnknown ? "+" : "")"
+        if estimate == 0 { return " · " + String(localized: "size unknown") }
+        return " · " + String(localized: "approx. \(Self.size(estimate))") + (hasUnknown ? "+" : "")
     }
 
     private static func fetchCachedBytes() async -> Int64 {
@@ -255,10 +255,10 @@ struct DownloadManagerView: View {
 
     private func label(_ status: DownloadStore.Job.Status) -> String {
         switch status {
-        case .queued: "Queued"
-        case .running: "Downloading"
-        case .done: "Done"
-        case .failed: "Failed"
+        case .queued: String(localized: "Queued")
+        case .running: String(localized: "Downloading")
+        case .done: String(localized: "Done")
+        case .failed: String(localized: "Failed")
         }
     }
 }

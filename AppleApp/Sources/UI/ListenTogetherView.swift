@@ -281,7 +281,7 @@ struct ListenTogetherView: View {
     /// server's address is not repeated here beyond what the link needs to carry.
     private var shareText: String {
         guard let link = party.inviteLink else { return party.code }
-        return "\(link)\n\nListen with me on BitChord, party code \(party.code)"
+        return "\(link)\n\n" + String(localized: "Listen with me on BitChord, party code \(party.code)")
     }
 
     private func copyCode() {
@@ -332,7 +332,7 @@ struct ListenTogetherView: View {
             HStack(spacing: 0) {
                 PartyTransportButton(
                     systemImage: "backward.end.fill",
-                    label: "Previous",
+                    label: String(localized: "Previous"),
                     enabled: party.state.canControl,
                     action: { party.previous() }
                 )
@@ -347,7 +347,7 @@ struct ListenTogetherView: View {
                 )
                 PartyTransportButton(
                     systemImage: "forward.end.fill",
-                    label: "Next",
+                    label: String(localized: "Next"),
                     enabled: party.state.canControl,
                     action: { party.next() }
                 )
@@ -923,7 +923,7 @@ private struct PartyQueueRow: View {
             Button(action: onPlay) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(track.title.nonEmpty ?? "Unknown")
+                        Text(track.title.nonEmpty ?? String(localized: "Unknown"))
                             .font(.body)
                             .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
                             .lineLimit(1)
@@ -1005,7 +1005,7 @@ struct MemberRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(name).lineLimit(1)
-                    if isYou { PartyBadge(text: "You") }
+                    if isYou { PartyBadge(text: String(localized: "You")) }
                 }
                 if !connected {
                     // Their slot is still held, so this is not "they left" — which is
@@ -1018,7 +1018,7 @@ struct MemberRow: View {
             }
             Spacer(minLength: 8)
             if isHost {
-                PartyBadge(text: "Host")
+                PartyBadge(text: String(localized: "Host"))
             } else if canRemove {
                 Button("Remove", action: onRemove)
                     .buttonStyle(.borderless)
@@ -1031,9 +1031,9 @@ struct MemberRow: View {
 
     private var accessibilityLabel: String {
         var parts = [name]
-        if isYou { parts.append("you") }
-        if isHost { parts.append("host") }
-        if !connected { parts.append("away, their slot is held") }
+        if isYou { parts.append(String(localized: "You")) }
+        if isHost { parts.append(String(localized: "Host")) }
+        if !connected { parts.append(PartyCopy.awaySubtitle) }
         return parts.joined(separator: ", ")
     }
 }

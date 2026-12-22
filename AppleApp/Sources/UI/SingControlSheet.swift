@@ -95,7 +95,7 @@ struct SingControlSheet: View {
                 .padding(.bottom, 12)
 
             HStack(spacing: 20) {
-                stepButton("minus", label: "Less reduction", disabled: level <= 0) {
+                stepButton("minus", label: String(localized: "Less reduction"), disabled: level <= 0) {
                     applyLevel(level - 0.1)
                 }
                 Slider(
@@ -108,7 +108,7 @@ struct SingControlSheet: View {
                 )
                 .accessibilityLabel("Vocal reduction level")
                 .accessibilityValue(formatLevel(level))
-                stepButton("plus", label: "More reduction", disabled: level >= 1) {
+                stepButton("plus", label: String(localized: "More reduction"), disabled: level >= 1) {
                     applyLevel(level + 0.1)
                 }
             }
@@ -133,7 +133,7 @@ struct SingControlSheet: View {
 
     private func formatLevel(_ value: Double) -> String {
         if value < 0.001 {
-            return "Off"
+            return String(localized: "Off")
         }
         return String(format: "%.0f%%", value * 100)
     }

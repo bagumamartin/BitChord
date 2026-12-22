@@ -254,9 +254,9 @@ private struct AutomixModelCard: View {
 
     private var cardTitle: String {
         switch id {
-        case .beat: return "Beat Detection"
-        case .beatCoreML: return "Accelerated Beat Detection"
-        case .vocals: return "Vocal Detection"
+        case .beat: return String(localized: "Beat Detection")
+        case .beatCoreML: return String(localized: "Accelerated Beat Detection")
+        case .vocals: return String(localized: "Vocal Detection")
         }
     }
 
@@ -271,11 +271,11 @@ private struct AutomixModelCard: View {
     private var cardDescription: String {
         switch id {
         case .beat:
-            return "Analyzes beat grids and downbeats so song transitions land perfectly in time with the music."
+            return String(localized: "Analyzes beat grids and downbeats so song transitions land perfectly in time with the music.")
         case .beatCoreML:
-            return "The same Beat This! model, compiled for the Neural Engine. It falls back to the standard beat model on short tracks or if inference fails."
+            return String(localized: "The same Beat This! model, compiled for the Neural Engine. It falls back to the standard beat model on short tracks or if inference fails.")
         case .vocals:
-            return "Finds the singing at the start and end of each track so two vocals do not overlap during a transition."
+            return String(localized: "Finds the singing at the start and end of each track so two vocals do not overlap during a transition.")
         }
     }
 

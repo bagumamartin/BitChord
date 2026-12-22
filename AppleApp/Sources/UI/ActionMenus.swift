@@ -20,11 +20,11 @@ struct SongActionButtons: View {
         Button("Play", systemImage: "play.fill") { controller.play([entry], at: 0) }
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
             controller.playNext(entry)
-            toast.queueNotice("Playing next: \(entry.title)")
+            toast.queueNotice(String(localized: "Playing next: \(entry.title)"))
         }
         Button("Add to Queue", systemImage: "text.badge.plus") {
             controller.addToQueue(entry)
-            toast.queueNotice("Added to queue: \(entry.title)")
+            toast.queueNotice(String(localized: "Added to queue: \(entry.title)"))
         }
         Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") { controller.playRadio(entry) }
         if auth.signedIn, let vid = entry.videoId {
@@ -42,9 +42,9 @@ struct SongActionButtons: View {
                 Button("Remove from Playlist", systemImage: "trash", role: .destructive) {
                     let title = entry.title
                     toast.requestConfirmation(ConfirmationRequest(
-                        title: "Remove from playlist?",
-                        message: "“\(title)” will be removed from this playlist. This cannot be undone.",
-                        confirm: "Remove from Playlist"
+                        title: String(localized: "Remove from playlist?"),
+                        message: String(localized: "“\(title)” will be removed from this playlist. This cannot be undone."),
+                        confirm: String(localized: "Remove from Playlist")
                     ) {
                         Task {
                             // These wrappers return nil on success and the failure
@@ -53,9 +53,9 @@ struct SongActionButtons: View {
                             if let failure = await LibraryActions.removeFromPlaylist(
                                 playlistId: playlistBrowseId, setVideoId: setVideoId, videoId: vid
                             ) {
-                                toast.show("Couldn't remove it — \(failure)", kind: .failure)
+                                toast.show(String(localized: "Couldn't remove it — \(failure)"), kind: .failure)
                             } else {
-                                toast.show("Removed from playlist")
+                                toast.show(String(localized: "Removed from playlist"))
                             }
                         }
                     })
@@ -90,13 +90,13 @@ struct SongActionButtons: View {
         }
         if WebDavStore.shared.canUpload(path: entry.source, id: entry.id) {
             Button("Upload to WebDAV", systemImage: "arrow.up.doc") {
-                toast.show("Uploading \(entry.title)…", kind: .info)
+                toast.show(String(localized: "Uploading \(entry.title)…"), kind: .info)
                 Task {
                     do {
                         let fileName = try await WebDavStore.shared.upload(
                             path: entry.source, title: entry.title, artist: entry.artist
                         )
-                        toast.show("Uploaded \(fileName)", kind: .success)
+                        toast.show(String(localized: "Uploaded \(fileName)"), kind: .success)
                     } catch {
                         toast.show(error.localizedDescription, kind: .failure)
                     }
@@ -105,7 +105,7 @@ struct SongActionButtons: View {
         }
         if let albumId = entry.albumId {
             Button("Open Album", systemImage: "square.stack") {
-                appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
+                appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
             }
         }
         OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
@@ -153,7 +153,7 @@ struct SongActionButtons: View {
         if let activeJob {
             Button("Cancel Download", systemImage: "xmark.circle") {
                 store.cancel(activeJob.id)
-                toast.show("Cancelled \(entry.title)")
+                toast.show(String(localized: "Cancelled \(entry.title)"))
             }
         } else if let failedJob {
             Button("Retry Download", systemImage: "arrow.clockwise") {
@@ -161,11 +161,11 @@ struct SongActionButtons: View {
                 // refused on metered data like anything else.
                 switch store.download(entry) {
                 case .started:
-                    toast.show("Retrying \(entry.title)")
+                    toast.show(String(localized: "Retrying \(entry.title)"))
                 case .blockedByWifiOnly:
-                    toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                    toast.show(String(localized: "Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data."), kind: .failure)
                 case .alreadyExists:
-                    toast.show("\(entry.title) is already downloading or downloaded", kind: .info)
+                    toast.show(String(localized: "\(entry.title) is already downloading or downloaded"), kind: .info)
                 case .ignoredLocalTrack:
                     break
                 }
@@ -174,12 +174,12 @@ struct SongActionButtons: View {
             Button("Delete Download", systemImage: "trash", role: .destructive) {
                 let title = entry.title
                 toast.requestConfirmation(ConfirmationRequest(
-                    title: "Delete the download?",
-                    message: "“\(title)” will be removed from this device. It will download again when played.",
-                    confirm: "Delete Download"
+                    title: String(localized: "Delete the download?"),
+                    message: String(localized: "“\(title)” will be removed from this device. It will download again when played."),
+                    confirm: String(localized: "Delete Download")
                 ) {
                     DownloadStore.shared.delete(asset.path)
-                    toast.show("Deleted \(title)")
+                    toast.show(String(localized: "Deleted \(title)"))
                 })
             }
         } else {
@@ -223,7 +223,7 @@ struct NowPlayingMorePopover: View {
                     HStack(spacing: 6) {
                         popoverTopIcon(
                             systemImage: liked ? "star.fill" : "star",
-                            label: liked ? "Remove Like" : "Like",
+                            label: liked ? String(localized: "Remove Like") : String(localized: "Like"),
                             active: liked
                         ) {
                             isPresented = false
@@ -232,7 +232,7 @@ struct NowPlayingMorePopover: View {
 
                         popoverTopIcon(
                             systemImage: disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
-                            label: disliked ? "Undo Dislike" : "Dislike",
+                            label: disliked ? String(localized: "Undo Dislike") : String(localized: "Dislike"),
                             active: disliked
                         ) {
                             isPresented = false
@@ -298,11 +298,11 @@ struct NowPlayingMorePopover: View {
                 // Library & queue.
                 popoverRow("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                     controller.playNext(entry)
-                    toast.queueNotice("Playing next: \(entry.title)")
+                    toast.queueNotice(String(localized: "Playing next: \(entry.title)"))
                 }
                 popoverRow("Add to Queue", systemImage: "text.badge.plus") {
                     controller.addToQueue(entry)
-                    toast.queueNotice("Added to queue: \(entry.title)")
+                    toast.queueNotice(String(localized: "Added to queue: \(entry.title)"))
                 }
                 popoverRow("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
                     controller.playRadio(entry)
@@ -318,7 +318,7 @@ struct NowPlayingMorePopover: View {
                 if let vid, StreamFileCache.shared.path(for: vid) != nil {
                     popoverRow("Remove from Cache", systemImage: "trash", destructive: true) {
                         Task { await StreamFileCache.shared.remove(vid) }
-                        toast.show("Removed from cache")
+                        toast.show(String(localized: "Removed from cache"))
                     }
                 }
 
@@ -327,7 +327,7 @@ struct NowPlayingMorePopover: View {
                     Divider().padding(.vertical, 4)
                     if let albumId = entry.albumId {
                         popoverRow("Open Album", systemImage: "square.stack") {
-                            appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
+                            appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
                         }
                     }
                     // A collaboration credits several artists; a flat popover
@@ -438,7 +438,7 @@ struct NowPlayingMorePopover: View {
     }
 
     private func popoverRow(
-        _ title: String,
+        _ title: LocalizedStringKey,
         systemImage: String,
         destructive: Bool = false,
         action: @escaping () -> Void
@@ -463,17 +463,17 @@ struct NowPlayingMorePopover: View {
         if let activeJob {
             popoverRow("Cancel Download", systemImage: "xmark.circle") {
                 store.cancel(activeJob.id)
-                toast.show("Cancelled \(entry.title)")
+                toast.show(String(localized: "Cancelled \(entry.title)"))
             }
         } else if let failedJob {
             popoverRow("Retry Download", systemImage: "arrow.clockwise") {
                 switch store.download(entry) {
                 case .started:
-                    toast.show("Retrying \(entry.title)")
+                    toast.show(String(localized: "Retrying \(entry.title)"))
                 case .blockedByWifiOnly:
-                    toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                    toast.show(String(localized: "Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data."), kind: .failure)
                 case .alreadyExists:
-                    toast.show("\(entry.title) is already downloading or downloaded", kind: .info)
+                    toast.show(String(localized: "\(entry.title) is already downloading or downloaded"), kind: .info)
                 case .ignoredLocalTrack:
                     break
                 }
@@ -482,12 +482,12 @@ struct NowPlayingMorePopover: View {
             popoverRow("Delete Download", systemImage: "trash", destructive: true) {
                 let title = entry.title
                 toast.requestConfirmation(ConfirmationRequest(
-                    title: "Delete the download?",
-                    message: "“\(title)” will be removed from this device. It will download again when played.",
-                    confirm: "Delete Download"
+                    title: String(localized: "Delete the download?"),
+                    message: String(localized: "“\(title)” will be removed from this device. It will download again when played."),
+                    confirm: String(localized: "Delete Download")
                 ) {
                     DownloadStore.shared.delete(asset.path)
-                    toast.show("Deleted \(title)")
+                    toast.show(String(localized: "Deleted \(title)"))
                 })
             }
         } else {
@@ -499,7 +499,7 @@ struct NowPlayingMorePopover: View {
 }
 
 private struct PopoverMenuRow: View {
-    let title: String
+    let title: LocalizedStringKey
     let systemImage: String
     var destructive: Bool = false
     var trailingSystemImage: String? = nil
@@ -576,14 +576,14 @@ struct NowPlayingMoreMenuContent: View {
                 } label: {
                     Image(systemName: liked ? "star.fill" : "star")
                 }
-                .accessibilityLabel(liked ? "Remove Like" : "Like")
+                .accessibilityLabel(liked ? String(localized: "Remove Like") : String(localized: "Like"))
 
                 Button {
                     Task { await SongRatingActions.toggleDislike(videoId: vid, controller: controller, toast: toast) }
                 } label: {
                     Image(systemName: disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
                 }
-                .accessibilityLabel(disliked ? "Undo Dislike" : "Dislike")
+                .accessibilityLabel(disliked ? String(localized: "Undo Dislike") : String(localized: "Dislike"))
 
                 ShareLink(item: shareURL) {
                     Image(systemName: "square.and.arrow.up")
@@ -623,11 +623,11 @@ struct NowPlayingMoreMenuContent: View {
         // Library & queue.
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
             controller.playNext(entry)
-            toast.queueNotice("Playing next: \(entry.title)")
+            toast.queueNotice(String(localized: "Playing next: \(entry.title)"))
         }
         Button("Add to Queue", systemImage: "text.badge.plus") {
             controller.addToQueue(entry)
-            toast.queueNotice("Added to queue: \(entry.title)")
+            toast.queueNotice(String(localized: "Added to queue: \(entry.title)"))
         }
         Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
             controller.playRadio(entry)
@@ -643,7 +643,7 @@ struct NowPlayingMoreMenuContent: View {
         if let vid, StreamFileCache.shared.path(for: vid) != nil {
             Button("Remove from Cache", systemImage: "trash", role: .destructive) {
                 Task { await StreamFileCache.shared.remove(vid) }
-                toast.show("Removed from cache")
+                toast.show(String(localized: "Removed from cache"))
             }
         }
         Divider()
@@ -651,7 +651,7 @@ struct NowPlayingMoreMenuContent: View {
         // Navigation.
         if let albumId = entry.albumId {
             Button("Open Album", systemImage: "square.stack") {
-                appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? "Album")
+                appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
             }
         }
         OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
@@ -714,17 +714,17 @@ struct NowPlayingMoreMenuContent: View {
         if let activeJob {
             Button("Cancel Download", systemImage: "xmark.circle") {
                 store.cancel(activeJob.id)
-                toast.show("Cancelled \(entry.title)")
+                toast.show(String(localized: "Cancelled \(entry.title)"))
             }
         } else if let failedJob {
             Button("Retry Download", systemImage: "arrow.clockwise") {
                 switch store.download(entry) {
                 case .started:
-                    toast.show("Retrying \(entry.title)")
+                    toast.show(String(localized: "Retrying \(entry.title)"))
                 case .blockedByWifiOnly:
-                    toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                    toast.show(String(localized: "Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data."), kind: .failure)
                 case .alreadyExists:
-                    toast.show("\(entry.title) is already downloading or downloaded", kind: .info)
+                    toast.show(String(localized: "\(entry.title) is already downloading or downloaded"), kind: .info)
                 case .ignoredLocalTrack:
                     break
                 }
@@ -733,12 +733,12 @@ struct NowPlayingMoreMenuContent: View {
             Button("Delete Download", systemImage: "trash", role: .destructive) {
                 let title = entry.title
                 toast.requestConfirmation(ConfirmationRequest(
-                    title: "Delete the download?",
-                    message: "“\(title)” will be removed from this device. It will download again when played.",
-                    confirm: "Delete Download"
+                    title: String(localized: "Delete the download?"),
+                    message: String(localized: "“\(title)” will be removed from this device. It will download again when played."),
+                    confirm: String(localized: "Delete Download")
                 ) {
                     DownloadStore.shared.delete(asset.path)
-                    toast.show("Deleted \(title)")
+                    toast.show(String(localized: "Deleted \(title)"))
                 })
             }
         } else {
@@ -760,11 +760,11 @@ struct NowPlayingMoreMenuContent: View {
 enum SongRatingActions {
     /// The label, which is upstream's: the second tap is an undo and says so.
     static func likeTitle(_ videoId: String) -> String {
-        LibraryActions.cachedLike(videoId) == "LIKE" ? "Remove Like" : "Like"
+        LibraryActions.cachedLike(videoId) == "LIKE" ? String(localized: "Remove Like") : String(localized: "Like")
     }
 
     static func dislikeTitle(_ videoId: String) -> String {
-        LibraryActions.cachedLike(videoId) == "DISLIKE" ? "Undo Dislike" : "Dislike"
+        LibraryActions.cachedLike(videoId) == "DISLIKE" ? String(localized: "Undo Dislike") : String(localized: "Dislike")
     }
 
     static func toggleLike(videoId: String, controller: PlaybackController, toast: ToastCenter) async {
@@ -807,11 +807,11 @@ enum SongRatingActions {
     static func startDownload(_ entry: QueueEntry, toast: ToastCenter) {
         switch DownloadStore.shared.download(entry) {
         case .started:
-            toast.show("Downloading \(entry.title)")
+            toast.show(String(localized: "Downloading \(entry.title)"))
         case .blockedByWifiOnly:
-            toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+            toast.show(String(localized: "Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data."), kind: .failure)
         case .alreadyExists:
-            toast.show("\(entry.title) is already downloading or downloaded", kind: .info)
+            toast.show(String(localized: "\(entry.title) is already downloading or downloaded"), kind: .info)
         case .ignoredLocalTrack:
             break
         }
@@ -1078,17 +1078,17 @@ struct CollectionDownloadActions: View {
         let requests = owner?.requests ?? []
         let downloadedCount = store.savedEntries(for: browseId).count
         let downloaded = !requests.isEmpty && downloadedCount == requests.count
-        let stateLabel = downloading ? "Waiting" : downloaded ? "Downloaded" : nil
+        let stateLabel = downloading ? String(localized: "Waiting") : downloaded ? String(localized: "Downloaded") : nil
 
         Button {
             Task {
                 switch await DownloadStore.shared.downloadCollection(browseId: browseId) {
                 case .started:
-                    toast.show("Downloading \(title)")
+                    toast.show(String(localized: "Downloading \(title)"))
                 case .blockedByWifiOnly:
-                    toast.show("Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data.", kind: .failure)
+                    toast.show(String(localized: "Downloads are limited to Wi-Fi. Turn that off in Settings to use mobile data."), kind: .failure)
                 case .alreadyExists:
-                    toast.show("\(title) is already downloading or downloaded", kind: .info)
+                    toast.show(String(localized: "\(title) is already downloading or downloaded"), kind: .info)
                 case .ignoredLocalTrack:
                     break
                 }
@@ -1109,12 +1109,12 @@ struct CollectionDownloadActions: View {
         }) {
             Button("Delete Download", systemImage: "trash", role: .destructive) {
                 toast.requestConfirmation(ConfirmationRequest(
-                    title: "Delete the download?",
-                    message: "The downloaded songs from “\(title)” will be removed from this device and will stream again when played.",
-                    confirm: "Delete Download"
+                    title: String(localized: "Delete the download?"),
+                    message: String(localized: "The downloaded songs from “\(title)” will be removed from this device and will stream again when played."),
+                    confirm: String(localized: "Delete Download")
                 ) {
                     DownloadStore.shared.removeOwner(owner.id)
-                    toast.show("Deleted \(title)")
+                    toast.show(String(localized: "Deleted \(title)"))
                 })
             }
         }
@@ -1268,7 +1268,7 @@ struct PlaylistPickerView: View {
                 dismiss()
             } else {
                 let names = playlists.filter { failures.contains($0.playlistId) }.map(\.title)
-                error = "Couldn't add to " + names.joined(separator: ", ")
+                error = String(localized: "Couldn't add to \(names.joined(separator: String(", ")))")
                 selected = Set(failures)
             }
         }
@@ -1441,7 +1441,7 @@ struct TrackLogSheet: View {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Copy") {
                             PlayerParity.copyToPasteboard(lines.joined(separator: "\n"))
-                            toast.show("Track log copied")
+                            toast.show(String(localized: "Track log copied"))
                         }
                     }
                 }

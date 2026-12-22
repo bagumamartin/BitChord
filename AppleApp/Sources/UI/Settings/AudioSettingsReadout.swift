@@ -18,21 +18,21 @@ struct AudioSettingsReadout {
         return nil
     }
     func bitPerfectStatus(requested: Bool) -> String {
-        guard loaded else { return "Play a track to check exclusive output." }
-        if appleRenderer { return "Inactive · Apple’s Dolby renderer is in use." }
-        guard outputStarted else { return "Waiting for the output device." }
-        if bitPerfectActive { return "Active · exclusive integer PCM confirmed by CoreAudio." }
-        guard requested else { return "Off · standard CoreAudio output." }
-        if !bitPerfectReason.isEmpty && bitPerfectReason != "Bit-perfect output is off" { return "Inactive · \(bitPerfectReason)" }
-        return "Inactive · requires a supported lossless stereo track and a direct output that grants exclusive access."
+        guard loaded else { return String(localized: "Play a track to check exclusive output.") }
+        if appleRenderer { return String(localized: "Inactive · Apple’s Dolby renderer is in use.") }
+        guard outputStarted else { return String(localized: "Waiting for the output device.") }
+        if bitPerfectActive { return String(localized: "Active · exclusive integer PCM confirmed by CoreAudio.") }
+        guard requested else { return String(localized: "Off · standard CoreAudio output.") }
+        if !bitPerfectReason.isEmpty && bitPerfectReason != "Bit-perfect output is off" { return String(localized: "Inactive · \(bitPerfectReason)") }
+        return String(localized: "Inactive · requires a supported lossless stereo track and a direct output that grants exclusive access.")
     }
     static func pcmLabel(_ mode: String) -> String {
         switch mode {
         case "FLOAT_32": return "Float 32"
         case "PCM_16": return "PCM 16"
         case "PCM_24": return "PCM 24"
-        case "": return "Not reported"
-        default: return "Unknown format (\(mode))"
+        case "": return String(localized: "Not reported")
+        default: return String(localized: "Unknown format (\(mode))")
         }
     }
 }
