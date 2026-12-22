@@ -80,6 +80,14 @@ if [ ! -d "$corpus" ]; then
   echo "automix: plan-order checks passed; no corpus at $corpus"
   exit 0
 fi
+# The scorecard judges variety over exactly 50 pairs, so a smaller cache says
+# nothing about it either way. Said out loud: this is not a pass.
+songs="$(find "$corpus" -maxdepth 1 -name '*.m4a' | wc -l | tr -d ' ')"
+if [ "$songs" -lt 51 ]; then
+  echo "automix: plan-order checks passed"
+  echo "SKIPPED corpus scorecard: needs 51 cached songs, found $songs in $corpus"
+  exit 0
+fi
 
 out="$(AUTOMIX_CORPUS="$corpus" RUST_LOG=native_core=info \
   cargo test --release --lib automix_corpus_scorecard -- --ignored --nocapture 2>&1)" || {

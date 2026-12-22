@@ -16,7 +16,7 @@
 #
 # - every use of the server-editor sheet flag compiles for iOS only, so the Mac
 #   build has no code path that can raise the editor as a sheet at all;
-# - the Mac row is a NavigationLink drilldown, and the screen it drills inside is
+# - the Mac row is a PushLink drilldown, and the screen it drills inside is
 #   presented in a navigation stack (the drilldown's prerequisite);
 # - the one Mac sheet keeps a visible Done control, and the editor keeps Cancel
 #   and Save that pop;
@@ -45,7 +45,7 @@ require() {
   fi
 }
 
-require "$VIEW" 'NavigationLink { PartyServerEditor() }' \
+require "$VIEW" 'PushLink { PartyServerEditor() }' \
   'Mac server row drills into the editor instead of raising a sheet'
 require "$VIEW" 'Button("Done") { dismiss() }' \
   'the one Mac sheet has a visible dismiss control'
@@ -154,3 +154,5 @@ if failures:
     sys.exit(1)
 print("\nall party-server sheet checks passed")
 PY
+
+exit "$failures"
