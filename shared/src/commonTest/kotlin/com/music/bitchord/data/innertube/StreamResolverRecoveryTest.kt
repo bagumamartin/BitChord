@@ -239,6 +239,53 @@ class StreamResolverRecoveryTest {
         }
     }
 
+    @Test fun threeDistinctRefusedTracksStandAProfileDownEverywhere() = runTest {
+        fixture {
+            val profile = "ANDROID_VR"
+            repeat(3) { track ->
+                val url = "https://rr$track---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+                UpstreamPlaybackExtractor.rememberIssued(url, "track$track", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            // The demotion is cross-track: a track that has never been refused
+            // must not start on a profile three others just failed on.
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("unplayed", profile))
+        }
+    }
+
+    @Test fun oneTrackRepeatedlyRefusedDoesNotStandAProfileDown() = runTest {
+        fixture {
+            val profile = "ANDROID_VR"
+            val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+            repeat(3) {
+                UpstreamPlaybackExtractor.rememberIssued(url, "solo", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            // A single track's refusals are the per-track exclusion's job.
+            assertFalse(UpstreamPlaybackExtractor.isExcludedForTest("other", profile))
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("solo", profile))
+        }
+    }
+
+    @Test fun aServedSustainedRangeRestoresAStoodDownProfile() = runTest {
+        fixture {
+            val profile = "ANDROID_VR"
+            repeat(2) { track ->
+                val url = "https://rr$track---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+                UpstreamPlaybackExtractor.rememberIssued(url, "track$track", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            UpstreamPlaybackExtractor.onSustainedVerified(profile)
+            repeat(2) { track ->
+                val url = "https://r$track---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+                UpstreamPlaybackExtractor.rememberIssued(url, "fresh$track", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            // The verified range cleared the memory; two refusals are not three.
+            assertFalse(UpstreamPlaybackExtractor.isExcludedForTest("other", profile))
+        }
+    }
+
     @Test fun midStreamRefusalExcludesProfileAcrossRebuild() = runTest {
         fixture {
             val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"

@@ -338,6 +338,7 @@ object StreamResolver {
         // nothing about the boundary even if some body bytes arrived.
         if (result.status == 206 && result.classify() == ProbeVerdict.OK) {
             sustainedTrusted.update { it[profile] = TimeSource.Monotonic.markNow() }
+            UpstreamPlaybackExtractor.onSustainedVerified(profile)
         }
         return null
     }
