@@ -2,6 +2,14 @@ import SwiftUI
 import Observation
 import BitChordShared
 
+/// The main window's scene identity on macOS. The main scene is a `Window`,
+/// which cannot exist twice: an external open — Dock click, Finder, or a
+/// `bitchord://` link — reaches the one window instead of growing a second
+/// copy of the whole player.
+enum MacMainWindow {
+    static let sceneID = "mac-main-window"
+}
+
 @main
 struct BitChordApp: App {
     // The player, the navigation model and the session come from `AppServices`
@@ -43,9 +51,9 @@ struct BitChordApp: App {
         UserDefaults.standard.set(false, forKey: "show_music_videos")
     }
 
-    var body: some Scene {
-        WindowGroup {
-            RootView()
+    @ViewBuilder
+    private var mainRoot: some View {
+        RootView()
                 #if os(macOS)
                 // Inside the environment calls below: the toolbar's button and
                 // sheet read the controller, auth and toast models.
@@ -297,8 +305,13 @@ struct BitChordApp: App {
                     guard let payload = PlaybackHandoffPayload(userInfo: activity.userInfo) else { return }
                     PlaybackHandoff.shared.continuePlayback(payload: payload, controller: controller)
                 }
+    }
+
+    var body: some Scene {
+        #if os(macOS)
+        Window("BitChord", id: MacMainWindow.sceneID) {
+            mainRoot
         }
-#if os(macOS)
         .defaultSize(width: 1280, height: 820)
         .windowResizability(.contentMinSize)
         .windowStyle(.automatic)
@@ -308,7 +321,11 @@ struct BitChordApp: App {
             MiniPlayerCommands()
             UpdateCommands()
         }
-#endif
+        #else
+        WindowGroup {
+            mainRoot
+        }
+        #endif
 #if os(macOS)
         WindowGroup(id: MacBrowseWindow.sceneID, for: MacBrowseWindowRoute.self) { $route in
             MacBrowseWindowView(route: route)
