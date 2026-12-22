@@ -51,7 +51,7 @@ extension SettingsView {
                 isOn: $automix
             )
         }
-        rows.row("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars",
+        rows.child("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars",
                  "transition", "timing") {
             Picker("Phrase Length", selection: Binding(
                 get: { controller.automixPhraseBars },
@@ -65,7 +65,7 @@ extension SettingsView {
             .accessibilityHint(automix ? "Choose the phrase length for AutoMix effects" : "Enable Automix to use phrase timing")
             if !automix { Text("Inactive · enable Automix to use phrase timing.").font(.footnote).foregroundStyle(.secondary) }
         }
-        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle",
+        rows.child("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle",
                  "automix") {
             SettingsToggleLine(
                 glyph: .smartSequence,
@@ -74,7 +74,7 @@ extension SettingsView {
                 isOn: $automixSequence
             ).disabled(!automix)
         }
-        rows.row("Mix on Skip", "skip", "next", "transition", "echo", "beat", "automix", "crossfade") {
+        rows.child("Mix on Skip", "skip", "next", "transition", "echo", "beat", "automix", "crossfade") {
             SettingsToggleLine(
                 glyph: .mixOnSkip,
                 title: "Mix on Skip",
@@ -85,7 +85,7 @@ extension SettingsView {
                 )
             ).disabled(!automix)
         }
-        rows.row("LoopMix", "loopmix", "loop mix", "loop", "instrumental", "beat-matched", "beatmatch",
+        rows.child("LoopMix", "loopmix", "loop mix", "loop", "instrumental", "beat-matched", "beatmatch",
                  "automix", "transition", "dj") {
             SettingsToggleLine(
                 glyph: .loopMix,
@@ -130,7 +130,7 @@ extension SettingsView {
                     controller.refreshPlaybackRegions()
                 }
         }
-        rows.row("Non-music Segments", "automix", "boundaries", "segments") {
+        rows.child("Non-music Segments", "automix", "boundaries", "segments") {
             Text("Non-music segments and audible boundaries are always used by Automix.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -145,7 +145,7 @@ extension SettingsView {
                 isOn: $showMusicVideos
             )
         }
-        rows.row("Play Music Videos over Cellular", "video", "cellular", "mobile data") {
+        rows.child("Play Music Videos over Cellular", "video", "cellular", "mobile data") {
             SettingsSubToggle(title: "Play Music Videos over Cellular", isOn: $videoOverCellular).disabled(!showMusicVideos)
             if !showMusicVideos { Text("Inactive · Show Music Videos is off.").font(.footnote).foregroundStyle(.secondary) }
         }
