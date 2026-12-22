@@ -707,7 +707,7 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
         worst = worst.max(ms);
     }
     assert!(
-        worst < 15.0,
+        worst < 5.0,
         "beats drifted by {worst:.1} ms during the blend"
     );
 
@@ -731,6 +731,42 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
 }
 
 #[test]
+/// A fade begins on the first chunk boundary after the planned beat, or whole
+/// beats late when its plan arrives late. Both have to leave the incoming cue
+/// on the outgoing grid; a join with no grid has to keep every sample.
+#[test]
+fn a_late_fade_still_lands_the_cue_on_the_grid() {
+    let dir = std::env::temp_dir().join("bitchord-mixer-late-start");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    test_wav(&path, 12.0, 440.0);
+    // Where the incoming's cue sits once the fade starts with the outgoing
+    // `served` frames in. The plan starts at 2.0 s.
+    let start_with = |served: usize, beat: f64, reason: &str| -> f64 {
+        let mut state = armed_test_state(&path, &path, Phase::Arming);
+        let transition = state.transition.as_mut().unwrap();
+        transition.plan.transition_end_seconds = 6.0;
+        transition.plan.beat_seconds = beat;
+        transition.plan.reason = reason.into();
+        state.incoming.as_mut().unwrap().prime_for_fade(22_050, 44_100);
+        state.current.as_mut().unwrap().pull(served, 44_100);
+        state.start_fade();
+        let incoming = state.incoming.as_ref().unwrap();
+        assert_eq!(incoming.emitted_dev_frames, 0, "the fade clock starts at zero");
+        incoming.emitted_position_seconds()
+    };
+    let at = |seconds: f64| (seconds * 44_100.0).round() as usize;
+
+    let chunk = 400.0 / 44_100.0;
+    assert!((start_with(at(2.0) + 400, 0.5, "beat grid") - chunk).abs() < 1e-4);
+    // A beat and a bit late: the beat is on the grid, the bit is the error.
+    assert!((start_with(at(2.6), 0.5, "beat grid") - 0.1).abs() < 1e-4);
+    // Too late to call without a beat to count in, so nothing is cut.
+    assert!(start_with(at(2.6), 0.0, "energy match").abs() < 1e-4);
+    // The unanalysed safety overlap has no beat to aim at.
+    assert!(start_with(at(2.0) + 400, 0.5, "safety:").abs() < 1e-4);
+}
+
 fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
     let dir = std::env::temp_dir().join("bitchord-mixer-outgoing-eof");
     std::fs::create_dir_all(&dir).unwrap();

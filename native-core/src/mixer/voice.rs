@@ -767,7 +767,33 @@ impl Voice {
         }
     }
 
-    /// Pulls up to `frames` device-domain interleaved stereo frames.
+    /// How many device frames one second of this voice's source lasts now.
+    pub(super) fn device_frames_per_source_second(&self) -> f64 {
+        self.device_rate as f64 / (self.effective_speed as f64 * self.plan_rate).max(0.05)
+    }
+
+    /// Moves the first sample this silent voice will serve by `frames` device
+    /// frames: positive drops that much, negative holds it back behind
+    /// silence. Returns what was applied. Nothing has been heard yet, so the
+    /// blend's clock still starts at zero.
+    pub(super) fn shift_start(&mut self, frames: i64) -> i64 {
+        let applied = if frames > 0 {
+            let dropped = self.pull(frames as usize, self.device_rate);
+            (dropped.len() / 2) as i64
+        } else if frames < 0 {
+            let hold = frames.unsigned_abs() as usize * 2;
+            let mut held = vec![0.0; hold];
+            held.extend_from_slice(&self.pending_dev[self.pending_dev_cursor..]);
+            self.pending_dev = held;
+            self.pending_dev_cursor = 0;
+            frames
+        } else {
+            0
+        };
+        self.emitted_dev_frames = 0;
+        applied
+    }
+
     /// Pulls up to `frames` device-domain interleaved stereo frames. Never
     /// returns more than asked: decoded batches overshooting the request are
     /// stashed in `pending_dev` and served on later calls.

@@ -19,6 +19,16 @@ use crate::transition_filter::TransitionFilter;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+/// The furthest a start is moved when the plan carries no beat to count in.
+const MAX_START_CORRECTION_S: f64 = 0.1;
+
+/// How far off the plan a blend was about to start, and what was done.
+struct StartAlignment {
+    measured_ms: f64,
+    corrected_ms: f64,
+    stretch: f64,
+}
+
 impl MixerState {
     /// A later plan for the track already armed, applied only while the fade
     /// has not started.
@@ -404,6 +414,67 @@ impl MixerState {
         self.start_fade();
     }
 
+    /// Puts the incoming record's cue where the plan has it against the
+    /// outgoing one, measured on both voices at the moment the fade starts.
+    ///
+    /// A fade can only begin on a chunk boundary, so it begins up to 512 frames
+    /// after the planned beat, always late and never early. A codec seek can
+    /// also land beside the cue, and a plan that arrives late starts whole
+    /// beats late. Left alone, each is a flam for the length of the blend.
+    ///
+    /// Output latency plays no part: both records are summed before the ring,
+    /// so a Bluetooth route delays them equally.
+    fn align_incoming(&self, voice: &mut Voice) -> Option<StartAlignment> {
+        let transition = self.transition.as_ref()?;
+        let current = self.current.as_ref()?;
+        let plan = &transition.plan;
+        // Only a plan with a musical grid behind it has a beat to land on. A
+        // gapless join must keep every sample, and a swap aligns itself.
+        if transition.swap
+            || transition.fade_frames == 0
+            || automix_plan_winner(plan) != Some("analyzed")
+        {
+            return None;
+        }
+        let rate = self.device_rate.max(1) as f64;
+        let end = self.outgoing_end_s(plan, current);
+        let planned_start = (end - transition.fade_frames as f64 / rate).max(0.0);
+        let late = (current.emitted_position_seconds() - planned_start)
+            * current.device_frames_per_source_second();
+        // A cue inside a silent lead-in opens at the audible edge instead, on
+        // purpose. That is not an error to take back.
+        let past_cue = voice.emitted_position_seconds() - plan.cue_seconds.max(0.0);
+        let past_cue = if past_cue.abs() <= MAX_START_CORRECTION_S {
+            past_cue * voice.device_frames_per_source_second()
+        } else {
+            0.0
+        };
+        let mut error = late - past_cue;
+        if !error.is_finite() {
+            return None;
+        }
+        // Whole beats late is still on the grid: only the remainder is wrong.
+        let beat = plan.beat_seconds * current.device_frames_per_source_second();
+        if plan.beat_seconds.is_finite() && (0.25..=1.5).contains(&plan.beat_seconds) {
+            error -= (error / beat).round() * beat;
+        }
+        let limit = if beat > 0.0 {
+            beat * 0.5
+        } else {
+            MAX_START_CORRECTION_S * rate
+        };
+        let applied = if error.abs() <= limit {
+            voice.shift_start(error.round() as i64)
+        } else {
+            0
+        };
+        Some(StartAlignment {
+            measured_ms: error / rate * 1000.0,
+            corrected_ms: applied as f64 / rate * 1000.0,
+            stretch: voice.plan_rate,
+        })
+    }
+
     pub(super) fn start_fade(&mut self) {
         let Some(mut voice) = self.incoming.take() else {
             return;
@@ -429,6 +500,7 @@ impl MixerState {
         voice.normalization_mode = self.loudness_mode;
         voice.dynamic = self.sound_mode == SoundMode::Dynamic;
         voice.arm_transition_match(self.current.as_ref(), self.loudness_enabled);
+        let alignment = self.align_incoming(&mut voice);
         self.incoming = Some(voice);
         let device_rate = self.device_rate;
         let snap_error = self
@@ -459,6 +531,20 @@ impl MixerState {
                     phrase_window,
                 )
             };
+            if let Some(alignment) = alignment {
+                // The measurement travels with the app's playback record, so a
+                // report of a loose blend carries the figure that explains it.
+                crate::diagnostics::technical_event(format!(
+                    "transition alignment: measured {:+.2} ms, corrected {:+.2} ms, residual {:+.2} ms \
+                     (rate {}, stretch {:.4}, speed {:.2})",
+                    alignment.measured_ms,
+                    alignment.corrected_ms,
+                    alignment.measured_ms - alignment.corrected_ms,
+                    device_rate,
+                    alignment.stretch,
+                    self.playback_speed,
+                ));
+            }
             if let Some(record) = automix_winner_record(&t.plan, snap_error) {
                 log::info!(
                     "automix: plan_won={} style={} reason={:?} fade={:.2}s snap_error_s={:?}",
