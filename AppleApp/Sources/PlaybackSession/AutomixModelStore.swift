@@ -77,8 +77,8 @@ final class AutomixModelStore {
         static let beat = ModelSpec(
             id: .beat,
             fileName: "beat_this.onnx",
-            displayName: "Beat + downbeat detection",
-            detail: "Beat This! reads the beat grid and downbeats, so transitions land on the music rather than near it.",
+            displayName: "Beat Detection",
+            detail: "Lands transitions on the beat.",
             byteCount: 23_478_460,
             sha256: "9f10e5efa37d3e120da2121141825fe54b23b487b32dd25a54f89039fd8f85cb",
             // The owner's release asset; the tag is the pin, not a branch.
@@ -92,8 +92,8 @@ final class AutomixModelStore {
         static let beatCoreML = ModelSpec(
             id: .beatCoreML,
             fileName: "beat_this_final0_coreml.aar",
-            displayName: "Accelerated beat detection",
-            detail: "Runs the same Beat This! model on the Neural Engine, several times faster than the CPU path. Requires the beat model.",
+            displayName: "Faster Beat Detection",
+            detail: "Runs beat detection on the Neural Engine. Needs the beat model.",
             // v2: the same weights with attention computed in 150-row query
             // blocks, so the Neural Engine holds about 90 MB of working buffers
             // instead of about 460 MB. Same beats on every parity track.
@@ -117,8 +117,8 @@ final class AutomixModelStore {
         static let vocals = ModelSpec(
             id: .vocals,
             fileName: "vocals_umxhq_int8.onnx",
-            displayName: "Vocal + clash detection",
-            detail: "open-unmix reads how much singing is in each moment, so Automix can keep two vocals from overlapping.",
+            displayName: "Vocal Detection",
+            detail: "Keeps two singers from overlapping.",
             byteCount: 23_209_009,
             sha256: "7eba6bebce0cc2e2d3b5c0e490a8074e66ce27f64170c6802b245740dcaf21ef",
             // The owner's release asset; the tag is the pin, not a branch.

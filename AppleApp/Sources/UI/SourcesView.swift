@@ -50,7 +50,7 @@ struct SourcesView: View {
             if let error = sourceState.loadError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle")
-                    Button("Try again") { Task { await reload() } }
+                    Button("Try Again") { Task { await reload() } }
                         .disabled(sourceState.loading)
                 }
             } else if sourceState.loading && configs.isEmpty {
@@ -61,75 +61,38 @@ struct SourcesView: View {
 
             Section {
                 rowsView
-                Button {
-                    editing = .newAddon()
-                } label: {
-                    Label("Add Source…", systemImage: "plus.circle.fill")
-                        .foregroundStyle(Color.accentColor)
-                }
-                .disabled(sourceState.changing != nil)
-            } header: {
-                Text("Sources")
+                Button("Add Source…") { editing = .newAddon() }
+                    .disabled(sourceState.changing != nil)
             } footer: {
-                Text("Tried from top to bottom. YouTube Music is the fallback.")
+                Text("Tried from top to bottom.")
             }
 
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Track Length Tolerance")
-                        Spacer()
-                        Text("\(upgradeLengthSlackSeconds) s")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { Double(upgradeLengthSlackSeconds) },
-                            set: { upgradeLengthSlackSeconds = Int($0.rounded()) }
-                        ),
-                        in: Double(AppSettings.shared.MIN_UPGRADE_LENGTH_SLACK_SECONDS)...Double(AppSettings.shared.MAX_UPGRADE_LENGTH_SLACK_SECONDS),
-                        step: 1
-                    )
-                    .accessibilityLabel("Track Length Tolerance")
-                    .accessibilityValue("\(upgradeLengthSlackSeconds) seconds")
-                    .onChange(of: upgradeLengthSlackSeconds) { _, value in
-                        AppSettings.shared.setUpgradeLengthSlackSeconds(value: Int32(value))
-                    }
-                }
-                .padding(.vertical, 4)
-
-                DisclosureGroup("How source matching works") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Sources are tried from top to bottom.")
-                        Text("A source is skipped when it is disabled, unreachable, or missing the track.")
-                        Text("Sources above YouTube Music can replace its recording when they return a better version.")
-                        Text("Track Length Tolerance sets how closely a replacement must match the original duration.")
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
-                }
+                SettingsSlider(
+                    title: "Length Tolerance",
+                    valueText: "\(upgradeLengthSlackSeconds) s",
+                    value: Binding(
+                        get: { Double(upgradeLengthSlackSeconds) },
+                        set: { value in
+                            upgradeLengthSlackSeconds = Int(value)
+                            AppSettings.shared.setUpgradeLengthSlackSeconds(value: Int32(value))
+                        }
+                    ),
+                    range: Double(AppSettings.shared.MIN_UPGRADE_LENGTH_SLACK_SECONDS)...Double(AppSettings.shared.MAX_UPGRADE_LENGTH_SLACK_SECONDS),
+                    step: 1
+                )
             } header: {
                 Text("Matching")
             } footer: {
-                Text("Maximum duration difference allowed for a replacement stream.")
+                Text("How far a source’s copy may differ in length and still count as the same song.")
             }
 
             Section {
-                webDavRow
+                editorRow("WebDAV Library", value: webDavStore.isConfigured
+                    ? webDavStore.subtitle : String(localized: "Not Set Up")) { editingWebDav = true }
+                editorRow("Proxy", value: proxyStatus) { editingGlobalProxy = true }
             } header: {
-                Text("Self-Hosted Libraries")
-            } footer: {
-                Text("Plays your own hosted library separately from streaming sources.")
-            }
-
-            Section {
-                globalProxyRow
-            } header: {
-                Text("Global Proxy")
-            } footer: {
-                Text("App-wide HTTP proxy for module fetches, addon calls, streams, artwork, lyrics, WebDAV, party sync, and the native decoder. WebSockets and background downloads are not proxied. SOCKS5 is unavailable on Apple platforms.")
+                Text("Network")
             }
         }
         .formStyle(.grouped)
@@ -155,33 +118,34 @@ struct SourcesView: View {
             SourceEditorSheet(config: config) { await reload() }
         }
         .sheet(isPresented: $editingWebDav) {
-            WebDavSettingsSheet()
+            // The sheet’s Cancel and Save live in a navigation bar.
+            NavigationStack { WebDavSettingsSheet() }
         }
         .sheet(isPresented: $editingGlobalProxy) {
             GlobalProxySheet()
         }
         .alert(
-            "Remove addon?",
+            "Remove Source?",
             isPresented: Binding(
                 get: { removingAddon != nil },
                 set: { if !$0 { removingAddon = nil } }
             ),
             presenting: removingAddon
         ) { config in
-            Button("Remove addon", role: .destructive) { removeAddon(config.id) }
+            Button("Remove", role: .destructive) { removeAddon(config.id) }
             Button("Cancel", role: .cancel) {}
         } message: { config in
-            Text("Remove \(config.displayName) from BitChord's sources?")
+            Text("BitChord will stop looking for music on \(config.displayName).")
         }
         .confirmationDialog(
-            jioSaavnWarning,
+            "Enable JioSaavn?",
             isPresented: $confirmingJioSaavn,
             titleVisibility: .visible
         ) {
-            Button("Enable JioSaavn", role: .destructive) { setEnabled(jioSaavnId, true) }
+            Button("Enable") { setEnabled(jioSaavnId, true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("BitChord will still prefer its copy when the match is the same recording. It will not when it is not.")
+            Text("JioSaavn sometimes plays a different version of a song, such as a remix or a live take.")
         }
     }
 
@@ -234,97 +198,25 @@ struct SourcesView: View {
         .onMove(perform: moveAddons)
     }
 
-    /// The WebDAV share: its address, whether it answers, and the action that
-    /// can be done about it.
-    ///
-    /// One row rather than a section of controls, because there is exactly one share
-    /// and the row answers the only question that has an answer: *is it set up, and
-    /// where*. Everything else about it belongs in the editor.
-    private var webDavRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "externaldrive.connected.to.line.below")
-                .scaledFont(size: 18, weight: .medium)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 24, height: 24)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("WebDAV")
-                    .font(.body)
-                Text(webDavStore.isConfigured ? webDavStore.subtitle : "Not set up")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    /// A row that opens an editor, saying what is set up now.
+    private func editorRow(_ title: LocalizedStringKey, value: String, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                LabeledContent(title) { Text(value).lineLimit(1) }
+                Image(systemName: "chevron.right")
+                    .scaledFont(size: 13, weight: .semibold)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
-
-            Spacer(minLength: 8)
-
-            if webDavStore.isConfigured {
-                Button("Manage") { editingWebDav = true }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-            } else {
-                Button("Set Up") { editingWebDav = true }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-            }
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 4)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .onTapGesture { editingWebDav = true }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityLabel)
+        .buttonStyle(.plain)
     }
 
-    private var accessibilityLabel: String {
-        var parts = ["WebDAV"]
-        parts.append(webDavStore.isConfigured ? "Set up at \(webDavStore.url)" : "Not set up")
-        return parts.joined(separator: ", ")
-    }
-
-    /// The app-wide proxy: whether it is on, where it points, and the action
-    /// that changes it.
-    ///
-    /// One row rather than a section of controls, matching the WebDAV row above:
-    /// there is exactly one global endpoint and the row answers the only
-    /// question that has an answer — *is it set, and where*. Everything else
-    /// belongs in the editor.
-    private var globalProxyRow: some View {
+    private var proxyStatus: String {
         let config = AppSettings.shared.proxyConfig
-        let status: String = {
-            if !config.enabled { return "Off" }
-            if !config.isUsable { return "Setup needed" }
-            let proto = config.protocol.name.lowercased()
-            return "\(proto)://\(config.host):\(config.port)"
-        }()
-
-        return HStack(spacing: 12) {
-            Image(systemName: "arrow.triangle.branch")
-                .scaledFont(size: 18, weight: .medium)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 24, height: 24)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Global Proxy")
-                    .font(.body)
-                Text(status)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            Button(config.enabled ? "Manage" : "Set Up") { editingGlobalProxy = true }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-        }
-        .padding(.vertical, 4)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .onTapGesture { editingGlobalProxy = true }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Global Proxy, \(status)")
+        if !config.enabled { return String(localized: "Off") }
+        return config.isUsable ? "\(config.host):\(config.port)" : String(localized: "Needs Attention")
     }
 
     /// Nil for a source that cannot be switched off, which the row renders as a
@@ -340,10 +232,6 @@ struct SourcesView: View {
                 setEnabled(config.id, on)
             }
         }
-    }
-
-    private var jioSaavnWarning: String {
-        "JioSaavn matches by searching its own catalogue, which can select a different version of a song: a live take, a remix, the wrong release. YouTube's own recording is what you picked; this is not it."
     }
 
     // MARK: - The list
@@ -550,18 +438,12 @@ private struct SourceRow: View {
         // today" rather than "off".
         let dimmed = !config.enabled || skippedByQuality
 
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Text("\(position)")
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(width: 20, alignment: .trailing)
-                .opacity(dimmed ? 0.4 : 1)
-
-            Image(systemName: icon)
-                .scaledFont(size: 18, weight: .medium)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 24, height: 24)
+                .frame(width: 16, alignment: .leading)
                 .opacity(dimmed ? 0.4 : 1)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -574,7 +456,7 @@ private struct SourceRow: View {
                     description
                 }
                 if let onCheck, config.enabled, health?.name == "unreachable" || health?.name == "rejected" {
-                    Button("Try again", action: onCheck)
+                    Button("Try Again", action: onCheck)
                         .font(.caption).disabled(probing || changing)
                 }
             }
@@ -587,16 +469,16 @@ private struct SourceRow: View {
                     .disabled(changing)
                     .accessibilityLabel("Enable \(config.displayName)")
             } else {
-                Text("Always on")
+                Text("Always On")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
 
             if onClick != nil || onCheck != nil || onShare != nil {
                 Menu {
-                    if let onClick { Button("Edit source", action: onClick) }
+                    if let onClick { Button("Edit…", action: onClick) }
                     if let onShare { Button("Copy Share Link", action: onShare) }
-                    if let onCheck { Button("Check again", action: onCheck).disabled(probing) }
+                    if let onCheck { Button("Check Again", action: onCheck).disabled(probing) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -615,7 +497,7 @@ private struct SourceRow: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(config.displayName).font(.body).lineLimit(1)
             Text(statusText)
-                .font(.subheadline)
+                .font(.footnote)
                 .foregroundStyle(lineColour)
                 .lineLimit(1)
         }
@@ -625,9 +507,9 @@ private struct SourceRow: View {
     /// A concise one-line status: capability plus readiness, never a sentence.
     private var statusText: String {
         if !config.enabled { return "Off" }
-        if !config.isComplete { return "Setup needed" }
-        if config.kind == "JIOSAAVN" { return "Use with caution" }
-        if skippedByQuality { return "Quality limited" }
+        if !config.isComplete { return "Needs setup" }
+        if config.kind == "JIOSAAVN" { return "May play other versions" }
+        if skippedByQuality { return "Off at this streaming quality" }
         if probing { return "Checking…" }
 
         let capability = config.canServeLossless ? "Lossless" : "Lossy"
@@ -640,14 +522,6 @@ private struct SourceRow: View {
         }
         if config.needsServer { return capability }
         return config.labels.prefix(2).joined(separator: " · ")
-    }
-
-    private var icon: String {
-        switch config.kind {
-        case "ADDON", "MODULE", "CUSTOM_MODULE": return "puzzlepiece.extension"
-        case "JIOSAAVN": return "waveform"
-        default: return "play.circle"
-        }
     }
 
     /// Only a rejection is coloured, and only when it is what the line actually

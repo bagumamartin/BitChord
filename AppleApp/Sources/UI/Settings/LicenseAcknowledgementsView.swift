@@ -134,7 +134,7 @@ struct LicenseAcknowledgementsView: View {
                 Link("Full third-party notices", destination: URL(string: "https://github.com/bagumamartin/BitChord/blob/main/THIRD_PARTY_NOTICES.md")!)
             }
 
-            Section("Acknowledgements and licenses") {
+            Section {
                 ForEach(acknowledgements) { acknowledgement in
                     DisclosureGroup {
                         Text(acknowledgement.detail)
@@ -151,7 +151,7 @@ struct LicenseAcknowledgementsView: View {
                 }
             }
         }
-        .navigationTitle("Open-source licenses")
+        .navigationTitle("Acknowledgements")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

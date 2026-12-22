@@ -11,10 +11,25 @@ import SwiftUI
 /// which hid the accent icon and clipped long labels behind heavy List insets.
 /// Here each row draws its own subtle translucent pill when selected, keeps
 /// the leading icon tinted, and lets the title take the full row width.
+/// The sidebar's proportions: the pointer's on the Mac, a finger's on iPad.
+enum SettingsSidebarMetrics {
+    #if os(macOS)
+    static let symbol: CGFloat = 14
+    static let rowPadding: CGFloat = 6
+    static let width: (min: CGFloat, ideal: CGFloat, max: CGFloat) = (200, 215, 260)
+    #else
+    static let symbol: CGFloat = 18
+    static let rowPadding: CGFloat = 11
+    static let width: (min: CGFloat, ideal: CGFloat, max: CGFloat) = (255, 290, 320)
+    #endif
+}
+
 struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, Detail: View>: View {
-    let sections: [Section]
+    /// The sections, in groups set apart by a little space.
+    let groups: [[Section]]
     @Binding var selection: Section?
     @Binding var searchText: String
+    var onBack: (() -> Void)?
     /// The row content for a section. Receives whether the section is the
     /// current selection so the label can tint its icon and text accordingly.
     @ViewBuilder let sidebarLabel: (Section, _ isSelected: Bool) -> SidebarLabel
@@ -25,9 +40,10 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
             VStack(spacing: 0) {
                 settingsSearchField
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(sections) { section in
-                            let isSelected = selection?.id == section.id
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(groups.flatMap { $0 }) { section in
+                            // Results belong to no one page, so none is marked.
+                            let isSelected = selection?.id == section.id && searchText.isEmpty
                             Button {
                                 selection = section
                             } label: {
@@ -35,7 +51,7 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
                                     .lineLimit(1)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 8)
+                                    .padding(.vertical, SettingsSidebarMetrics.rowPadding)
                                     .padding(.horizontal, 10)
                                     .background {
                                         if isSelected {
@@ -46,22 +62,38 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .padding(.top, startsGroup(section) ? 12 : 0)
                         }
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)
                 }
             }
-            .navigationSplitViewColumnWidth(min: 255, ideal: 275, max: 320)
+            .navigationSplitViewColumnWidth(
+                min: SettingsSidebarMetrics.width.min,
+                ideal: SettingsSidebarMetrics.width.ideal,
+                max: SettingsSidebarMetrics.width.max
+            )
             .toolbar(removing: .sidebarToggle)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let onBack {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onBack) { Label("Back", systemImage: "chevron.left") }
+                    }
+                }
+            }
+            #endif
             .navigationTitle("Settings")
         } detail: {
-            if let selection, sections.contains(where: { $0.id == selection.id }) {
-                detail(selection)
-            } else {
-                ContentUnavailableView("No Settings", systemImage: "gearshape")
-            }
+            if let selection { detail(selection) }
         }
+    }
+
+    private func startsGroup(_ section: Section) -> Bool {
+        groups.dropFirst().contains { $0.first?.id == section.id }
     }
 
     /// The search field pinned above the sidebar rows. A plain text field with
@@ -72,7 +104,7 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.callout)
-            TextField("Search settings", text: $searchText)
+            TextField("Search", text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.callout)
             if !searchText.isEmpty {
@@ -84,6 +116,7 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
                         .font(.callout)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear Search")
             }
         }
         .padding(.horizontal, 10)

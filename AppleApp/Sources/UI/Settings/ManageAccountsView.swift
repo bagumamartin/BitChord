@@ -7,7 +7,7 @@ import BitChordShared
 /// Saved Google accounts on this device, with confirmed local removal,
 /// channel-list refresh, and add-account.
 ///
-/// Reached by pushing from [AccountProfileSheet]. Removal is local only — the
+/// Reached from Settings ▸ Accounts. Removal is local only — the
 /// Google account itself is untouched, and other devices that adopted a shared
 /// session keep theirs — so the confirmation says what actually happens rather
 /// than implying the account is deleted somewhere.
@@ -24,7 +24,7 @@ struct ManageAccountsView: View {
     }
 
     var body: some View {
-        List {
+        Form {
             // MARK: - Saved Accounts
             Section {
                 if accounts.isEmpty {
@@ -53,13 +53,6 @@ struct ManageAccountsView: View {
                             }
                     }
                 }
-            } header: {
-                Text("Saved Accounts")
-            } footer: {
-                if !accounts.isEmpty {
-                    Text("Removing an account only affects this device. The Google account itself is not deleted.")
-                        .textCase(nil)
-                }
             }
 
             // MARK: - Actions
@@ -83,16 +76,12 @@ struct ManageAccountsView: View {
                 Button {
                     addAccount()
                 } label: {
-                    Label("Add Account", systemImage: "person.badge.plus")
+                    Label("Add Account…", systemImage: "person.badge.plus")
                         .foregroundStyle(Color.accentColor)
                 }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #else
-        .listStyle(.inset)
-        #endif
+        .formStyle(.grouped)
         .navigationTitle("Manage Accounts")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -113,7 +102,7 @@ struct ManageAccountsView: View {
             }
         } message: {
             if let account = accountPendingRemoval {
-                Text("Remove \"\(account.displayName)\" from this device? The Google account itself is not deleted, and other devices stay signed in.")
+                Text("\(account.displayName) is removed from this device only.")
             }
         }
     }
@@ -137,12 +126,10 @@ struct ManageAccountsView: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(.primary)
                     if isActive {
-                        Text("ACTIVE")
-                            .scaledFont(size: 9, weight: .semibold)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.accentColor, in: Capsule())
+                        Image(systemName: "checkmark")
+                            .scaledFont(size: 13, weight: .semibold)
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityLabel("In use")
                     }
                 }
                 if !account.email.isEmpty {

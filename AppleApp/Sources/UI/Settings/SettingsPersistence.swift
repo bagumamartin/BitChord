@@ -61,7 +61,6 @@ struct SettingsQualityPersist: ViewModifier {
     @Binding var ytmCodecPreference: String
     @Binding var downloadQuality: String
     @Binding var wifiOnlyDownloads: Bool
-    @Binding var cacheLimitMB: Int
     @Binding var outputPcm: String
     @Binding var matchSourceRate: Bool
     @Binding var bitPerfect: Bool
@@ -88,10 +87,6 @@ struct SettingsQualityPersist: ViewModifier {
             }
             .onChange(of: loudnessModeSelection) { _, value in
                 if loudness { controller.updateLoudnessMode(value) }
-            }
-            .onChange(of: cacheLimitMB) { _, value in
-                AppSettings.shared.setAudioCacheLimitBytes(value: Swift.Int64(value) * 1024 * 1024)
-                Task { await StreamFileCache.shared.trim() }
             }
     }
 }
@@ -194,7 +189,10 @@ struct SettingsAdvancedPersist: ViewModifier {
             .onChange(of: exportDownloads) { _, value in PlatformSettings.shared.putBoolean(key: "export_downloads", value: value) }
             // The read side is the local-library scan, which drops rows that
             // fail `LocalMusicEligibility` while this is on.
-            .onChange(of: filterNonMusic) { _, value in PlatformSettings.shared.putBoolean(key: "filter_non_music_audio", value: value) }
+            .onChange(of: filterNonMusic) { _, value in
+                PlatformSettings.shared.putBoolean(key: "filter_non_music_audio", value: value)
+                LocalLibrary.shared.rescan()
+            }
             .onChange(of: highPerf) { _, value in
                 PlatformSettings.shared.putBoolean(key: "high_performance_mode", value: value)
                 if value {

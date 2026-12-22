@@ -88,10 +88,10 @@ struct EqualizerView: View {
             if let reason = controller.settingsAudioReadout.processingBypass {
                 Text(reason).font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
             } else if controller.soundMode == "TRANSPARENT" {
-                Text("Your EQ settings are saved. Choose Enhanced in Sound Processing to hear them; Transparent bypasses EQ.")
+                Text("Choose the Enhanced sound mode to hear the equalizer.")
                     .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
             } else if controller.soundMode == "DYNAMIC" {
-                Text("Your EQ settings are saved. Choose Enhanced in Sound Processing to hear them; Dynamic bypasses EQ.")
+                Text("Choose the Enhanced sound mode to hear the equalizer.")
                     .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
             }
             Picker("Mode", selection: $mode) {
@@ -162,10 +162,6 @@ struct EqualizerView: View {
                 }
                 .padding(.horizontal)
             }
-            Text("Seven-band parametric EQ with shelves at both ends. Flat is sample-identical passthrough.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
         }
     }
 
@@ -264,7 +260,7 @@ struct DynamicEQPad: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Text("Drag the puck: sideways tilts warm ↔ bright, up and down shapes the mids.")
+            Text("Drag left for warmer, right for brighter. Up brings voices forward.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

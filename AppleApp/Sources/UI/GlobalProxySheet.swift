@@ -63,7 +63,6 @@ struct GlobalProxySheet: View {
         if !enabled { return true }
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = portInt
-        guard proxyProtocol == .http else { return false }
         return ProxyConfig(enabled: true, protocol: .http, host: h, port: p,
                            username: "", password: "").isConfigured
     }
@@ -80,83 +79,43 @@ struct GlobalProxySheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Enable global proxy", isOn: $enabled)
+                    Toggle("Use a Proxy", isOn: $enabled.animation())
                 } footer: {
-                    Text("When off, all sources that inherit the app proxy connect directly. Per-source overrides are not affected.")
+                    if !enabled { Text("Sends BitChord’s traffic through an HTTP proxy.") }
                 }
 
                 if enabled {
                     Section {
-                        Picker("Protocol", selection: $protocolSelection) {
-                            Text("HTTP").tag("HTTP")
-                            if protocolSelection != "HTTP" {
-                                Text("Unsupported (select HTTP)").tag(protocolSelection)
-                            }
-                        }
-                        TextField("Proxy host", text: $host)
-                            #if os(iOS)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            #endif
-                        TextField("Port", text: $port)
+                        SettingsField("Server", text: $host, prompt: "proxy.example.com", kind: .url)
+                        SettingsField("Port", text: $port, prompt: "8080")
                             #if os(iOS)
                             .keyboardType(.numberPad)
                             #endif
-                        TextField("Username (optional)", text: $username)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            #endif
-                        SecureField(
-                            passwordSet ? "Password (saved — leave blank to keep)" : "Password (optional)",
-                            text: $password
-                        )
-                    } header: {
-                        Text("Endpoint")
+                    } footer: {
+                        if protocolSelection != "HTTP" { Text("The saved proxy type isn’t supported here. Saving switches it to HTTP.") }
                     }
-                }
-
-                Section {
-                    Button("Save") { save() }
-                        .disabled(!validConfiguration || saving)
-                }
-
-                Section {
-                    DisclosureGroup("What this proxy covers") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Enforced")
-                                .font(.subheadline.bold())
-                            Text("Module requests, addon lookups, artwork, lyrics, WebDAV and party requests use the configured routes. The native audio decoder uses the global proxy for new streams, regardless of per-source overrides.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("Not enforced")
-                                .font(.subheadline.bold())
-                                .padding(.top, 4)
-                            Text("Party and Discord sockets, background transfers and Automix model downloads use separate connections.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text("SOCKS5 unavailable")
-                                .font(.subheadline.bold())
-                                .padding(.top, 4)
-                            Text("This version supports HTTP proxies only.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.top, 4)
+                    Section {
+                        SettingsField("Username", text: $username, prompt: String(localized: "Optional"))
+                        SettingsField("Password", text: $password,
+                                      prompt: passwordSet ? String(localized: "Saved") : String(localized: "Optional"), kind: .secret)
+                    } footer: {
+                        Text("Party connections, Discord and downloads in the background don’t use the proxy.")
                     }
-                } header: {
-                    Text("Scope")
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Global Proxy")
+            .tint(Color.accentColor)
+            .navigationTitle("Proxy")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .disabled(!validConfiguration || saving)
                 }
             }
         }
@@ -176,6 +135,7 @@ struct GlobalProxySheet: View {
     private func save() {
         guard validConfiguration else { return }
         saving = true
+        protocolSelection = "HTTP"
 
         let config = ProxyConfig(
             enabled: enabled,
@@ -198,7 +158,7 @@ struct GlobalProxySheet: View {
         ProxyTransport.shared.invalidateProxiedSessions()
 
         saving = false
-        toast.show("Global proxy saved", kind: .success)
+        toast.show("Proxy saved", kind: .success)
         dismiss()
     }
 }

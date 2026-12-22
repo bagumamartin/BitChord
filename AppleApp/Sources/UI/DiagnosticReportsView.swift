@@ -15,50 +15,35 @@ struct DiagnosticReportsView: View {
     var body: some View {
         Form {
             Section {
-                Text("Recent technical events stay on this device. Reports exclude credentials and private paths. Audio capture is available separately in Audio Pipeline.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Report") {
-                Button {
-                    save()
-                } label: {
-                    Text(savedReport == nil ? "Save Diagnostic Report" : "Save Another Diagnostic Report")
-                }
+                Button("Save Report…", action: save)
                 if let savedReport {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(message ?? savedReport.lastPathComponent)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                        ShareLink("Share Diagnostic Report", item: savedReport)
-                        #if os(macOS)
-                        Button("Show in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([savedReport])
-                        }
-                        #endif
+                    ShareLink("Share Report", item: savedReport)
+                    #if os(macOS)
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([savedReport])
                     }
+                    #endif
                 }
+            } footer: {
                 if let problem {
-                    Text(problem)
-                        .font(.callout)
-                        .foregroundStyle(.red)
+                    Text(problem).foregroundStyle(.red)
+                } else if let message {
+                    Text(message)
+                } else {
+                    Text("A record of recent playback problems. It leaves out passwords and private file paths, and stays here until you share it.")
                 }
             }
-            Section("History") {
-                Button("Clear Diagnostic History", role: .destructive) {
+            Section {
+                Button("Clear History", role: .destructive) {
                     PlaybackDebugLog.shared.clearHistory()
                     savedReport = nil
                     problem = nil
-                    message = "Diagnostic history cleared."
-                }
-                if savedReport == nil, let message {
-                    Text(message)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    message = String(localized: "History cleared.")
                 }
             }
         }
+        .formStyle(.grouped)
+        .tint(Color.accentColor)
         .navigationTitle("Diagnostic Reports")
     }
 
@@ -83,7 +68,7 @@ struct DiagnosticReportsView: View {
             try FileManager.default.copyItem(at: staged, to: target)
             try? FileManager.default.removeItem(at: staged)
             savedReport = target
-            message = "Saved to \(target.path)"
+            message = "Saved to \(target.deletingLastPathComponent().lastPathComponent)."
             problem = nil
             #else
             savedReport = staged

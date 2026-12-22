@@ -179,22 +179,16 @@ struct LyricsSourcesSheet: View {
                 }
                 if usesAuthenticatedRoutes {
                     Section {
-                        SecureField("API key", text: $paxSenixKey)
-                            #if os(iOS)
-                            .textContentType(.password)
-                            #endif
+                        SettingsField("API Key", text: $paxSenixKey, prompt: String(localized: "Required"), kind: .secret)
                     } header: {
                         Text("PaxSeniX Key")
                     } footer: {
-                        Text("Needed for the PaxSeniX sources. Stored in the Keychain, not in preferences.")
+                        Text("Get a key at paxsenix.org.")
                     }
                 }
                 if usesSpicyLyrics {
                     Section {
-                        SecureField("API key (sl_sk_…)", text: $spicyLyricsKey)
-                            #if os(iOS)
-                            .textContentType(.password)
-                            #endif
+                        SettingsField("API Key", text: $spicyLyricsKey, prompt: String(localized: "Required"), kind: .secret)
                         if !spicyLyricsKey.isEmpty {
                             Button("Remove Key", role: .destructive) {
                                 spicyLyricsKey = ""
@@ -204,11 +198,11 @@ struct LyricsSourcesSheet: View {
                     } header: {
                         Text("SpicyLyrics Key")
                     } footer: {
-                        Text("Requires a server secret key (sl_sk_…) from developers.spicylyrics.org. Stored in the Keychain, not in preferences.")
+                        Text("Get a server key at developers.spicylyrics.org.")
                     }
                 }
                 Section {
-                    Toggle("Prefer Word-Synced Lyrics", isOn: $syllableSync)
+                    Toggle("Prefer Word-by-Word", isOn: $syllableSync)
                     Button("Reset to Default") {
                         AppSettings.shared.resetLyricsSourceSettings()
                         order = LyricsSourceNames.defaultEnabled

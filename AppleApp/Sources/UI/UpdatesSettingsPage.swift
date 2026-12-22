@@ -1,60 +1,89 @@
 import SwiftUI
 
+/// Settings ▸ About ▸ Software Update.
 struct UpdatesSettingsPage: View {
     @State private var checker = UpdateChecker.shared
     @State private var showingRelease = false
     @State private var channel = UpdateChannel.current
+
+    /// The published release, when it is newer than this build.
+    private var newer: AppReleaseUpdate? {
+        guard let latest = checker.latest,
+              latest.identity.compared(to: checker.currentIdentity) == .newer else { return nil }
+        return latest
+    }
+
     var body: some View {
         Form {
-            Section("Installed") {
-                LabeledContent("Version and build", value: checker.currentVersion)
-                LabeledContent("Build type", value: checker.buildChannel)
-                if let revision = checker.revision { LabeledContent("Revision", value: revision).textSelection(.enabled) }
-            }
             Section {
-                Picker("Update channel", selection: $channel) {
-                    ForEach(UpdateChannel.allCases) { Text($0.label).tag($0) }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let newer {
+                        Text("BitChord \(newer.identity.version)").font(.headline)
+                        if let date = newer.publishedAt {
+                            Text(date, format: .dateTime.day().month(.wide).year())
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("BitChord \(checker.currentIdentity.version)").font(.headline)
+                        Text(checker.status).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
-                Text(channel.detail).font(.callout).foregroundStyle(.secondary)
-            } header: {
-                Text("Update Channel")
-            } footer: {
-                Text("Stable listeners are offered reviewed releases only. Nightly follows early access pre-releases cut from the Nightly branch; switch to it to test fixes sooner, and back any time.")
-            }
-            Section("Latest on the \(channel.label) Channel") {
-                if let release = checker.latest {
-                    LabeledContent("Version and build", value: release.identity.label)
-                    if let date = release.publishedAt { LabeledContent("Published on", value: date.formatted(date: .abbreviated, time: .omitted)) }
+                .padding(.vertical, 4)
+                if checker.latest != nil {
                     Button("What’s New") { showingRelease = true }
                 }
-                Text(checker.status).font(.callout).foregroundStyle(.secondary)
-                if let date = checker.lastCheckedAt { Text("Last successful check: \(date.formatted())").font(.caption).foregroundStyle(.secondary) }
                 Button {
                     Task { await checker.check() }
                 } label: {
-                    if checker.checking { ProgressView("Checking…") } else { Text("Check for Updates") }
-                }.disabled(checker.checking)
-            }
-            if let release = checker.latest {
-                Section("Installation") {
-                    ReleaseInstallationView(release: release)
+                    HStack {
+                        Text("Check for Updates")
+                        Spacer()
+                        if checker.checking { ProgressView().controlSize(.small) }
+                    }
                 }
-            } else {
-                Section("Installation") {
-                    #if os(iOS)
+                .disabled(checker.checking)
+            }
+            #if os(iOS)
+            Section("Install") {
+                if let newer {
+                    ReleaseInstallationView(release: newer)
+                } else {
                     IOSSourceInstaller(ipa: nil)
-                    #else
-                    Text("The latest release page is the single place to find the published iOS IPA and Mac DMG.")
-                    #endif
-                    Link("Open Latest Release", destination: checker.openReleaseURL)
                 }
             }
-            #if os(macOS)
-            Section("Automatic Mac Updates") { MacUpdateSettings() }
+            #else
+            Section {
+                if newer != nil {
+                    Button("Install Update…") { MacUpdateManager.shared.checkNow() }
+                }
+                MacUpdateSettings()
+            }
             #endif
+            Section {
+                SettingsPicker("Update Channel", selection: Binding(
+                    get: { channel },
+                    set: { picked in
+                        channel = picked
+                        Task { await checker.switchChannel(picked) }
+                    }
+                )) {
+                    ForEach(UpdateChannel.allCases) { Text($0.label).tag($0) }
+                }
+            } footer: {
+                Text(channel.detail)
+            }
+            Section("This Build") {
+                LabeledContent("Version", value: checker.currentVersion)
+                LabeledContent("Type", value: checker.buildChannel)
+                if let revision = checker.revision {
+                    LabeledContent("Revision", value: revision).textSelection(.enabled)
+                }
+                Link("All Releases", destination: checker.openReleaseURL)
+            }
         }
         .formStyle(.grouped)
-        .navigationTitle("Version & Updates")
+        .tint(Color.accentColor)
+        .navigationTitle("Software Update")
         .task { await checker.pollOnce() }
         .sheet(isPresented: $showingRelease) {
             if let release = checker.latest { UpdateSheet(release: release) }

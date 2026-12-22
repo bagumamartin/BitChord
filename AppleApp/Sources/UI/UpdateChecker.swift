@@ -223,30 +223,29 @@ struct UpdateSheet: View {
 struct ReleaseInstallationView: View {
     let release: AppReleaseUpdate
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if release.identity.compared(to: UpdateChecker.shared.currentIdentity) == .older {
-                Text("This published installer is older than your installed build. Keep the installed build unless you intentionally want to return to this release.")
-                Link("View older release", destination: release.releaseUrl)
+        if release.identity.compared(to: UpdateChecker.shared.currentIdentity) == .older {
+            Text("This release is older than the BitChord you have.")
+                .foregroundStyle(.secondary)
+            Link("Open Release Page", destination: release.releaseUrl)
+        } else {
+            #if os(macOS)
+            Button("Install Update…") { MacUpdateManager.shared.checkNow() }
+            #else
+            IOSSourceInstaller(ipa: release.download?.url)
+            #endif
+            if let download = release.download, let url = download.url {
+                Link(download.name.lowercased().hasSuffix(".ipa") ? "Download IPA" : "Download DMG", destination: url)
             } else {
-                #if os(macOS)
-                Text("Use BitChord’s Mac updater to download, verify and replace the app. It uses the project’s signed update feed.")
-                Button("Open Mac Updater") { MacUpdateManager.shared.checkNow() }.buttonStyle(.borderedProminent)
-                Text("For a first installation or manual recovery, download the DMG, open it and move BitChord into Applications, replacing the existing app.").font(.footnote).foregroundStyle(.secondary)
-                #else
-                IOSSourceInstaller(ipa: release.download?.url)
-                #endif
-                if let download = release.download, let url = download.url {
-                    Link(destination: url) { Text(download.name.lowercased().hasSuffix(".ipa") ? "Download iOS IPA" : "Download Mac DMG") }
-                    Text(download.name).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                } else {
-                    Text("No unambiguous installer for this platform is attached. Check the release page.").font(.footnote)
-                }
-                if let artifact = release.artifact {
-                    Text("Requires \(artifact.minimumOS)").font(.footnote)
-                    Text("SHA-256: \(artifact.sha256)").font(.caption.monospaced()).textSelection(.enabled)
-                }
-                Link("Release notes and all files", destination: release.releaseUrl)
+                Text("This release has no installer for this device.")
+                    .foregroundStyle(.secondary)
             }
+            if let artifact = release.artifact {
+                LabeledContent("Requires", value: artifact.minimumOS)
+                DisclosureGroup("SHA-256") {
+                    Text(artifact.sha256).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+            Link("Open Release Page", destination: release.releaseUrl)
         }
     }
 }
@@ -286,44 +285,31 @@ struct IOSSourceInstaller: View {
     }
 
     var body: some View {
-        Picker("Signing app", selection: $signer) {
+        SettingsPicker("Signing App", selection: $signer) {
             ForEach(["ESign Reborn", "ESign", "AltStore Classic", "SideStore", "Feather", "Other"], id: \.self) {
                 Text($0)
             }
         }
         .onChange(of: signer) { failed = false }
         if let installURL = IOSUpdateLink.url(ipa: ipa, signer: signer) {
-            Button("Open IPA in " + signer) {
+            Button("Install with " + signer) {
                 openURL(installURL) { accepted in failed = !accepted }
             }
-            .buttonStyle(.borderedProminent)
-            Text("Confirm the GitHub download, then sign and install with the same team and bundle ID. Keep your existing app installed.")
-                .font(.footnote)
         }
-        DisclosureGroup("Subscribe for updates") {
-            Text("Already subscribed? Refresh your sources and install BitChord over this copy with the same signing team and bundle ID. Deleting the app removes local data.")
-                .font(.footnote)
-            if let prefix, let url = URL(string: prefix + Self.source) {
-                Button("Add source to " + signer) {
-                    openURL(url) { accepted in failed = !accepted }
-                }
-                .buttonStyle(.borderedProminent)
+        if let prefix, let url = URL(string: prefix + Self.source) {
+            Button("Add Source to " + signer) {
+                openURL(url) { accepted in failed = !accepted }
             }
-
-            Button(copied ? "Source URL copied" : "Copy source URL") {
-                UIPasteboard.general.string = Self.source
-                copied = true
-            }
-            .buttonStyle(.bordered)
-            if signer == "ESign Reborn" {
-                Text("In Reborn, open AppStore and paste the URL when adding a source. You only need to add it once.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+        }
+        Button(copied ? "Source Address Copied" : "Copy Source Address") {
+            UIPasteboard.general.string = Self.source
+            copied = true
         }
         if failed {
-            Text("Couldn’t open the signer. Add the source manually or download the IPA below.").font(.footnote)
+            Text("\(signer) didn’t open. Copy the source address and add it there.")
+                .foregroundStyle(.secondary)
         }
-        Link("Installation guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)
+        Link("Installation Guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)
     }
 }
 #endif

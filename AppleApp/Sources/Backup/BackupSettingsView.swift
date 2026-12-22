@@ -37,25 +37,18 @@ struct BackupSettingsView: View {
     var body: some View {
         Form {
             Section {
-                TextField("Device name", text: $deviceName)
+                SettingsField("Name", text: $deviceName)
                     .onSubmit { saveDeviceName() }
                     .accessibilityLabel("Device name")
                     .accessibilityHint("The name stamped on snapshots this device creates.")
-                LabeledContent("Device ID") {
-                    Text(String(BackupSettingsStore.shared.deviceId.prefix(8)))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Device ID")
             } header: {
                 Text("This Device")
             } footer: {
-                Text("Snapshots record this name so a backup folder shows which device each file came from. The ID is this install's own; a restore never adopts one from a file.")
+                Text("Backups are labeled with this name.")
             }
 
             Section {
-                Button("Create Snapshot…") { exportPresented = true }
+                Button("Back Up Now…") { exportPresented = true }
                     .accessibilityLabel("Create Snapshot")
                     .accessibilityHint("Opens the save panel to write a backup file.")
                 if let lastExport {
@@ -64,16 +57,16 @@ struct BackupSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Snapshot")
+                Text("Back Up")
             } footer: {
-                Text("The save panel lists every document provider on this device — iCloud Drive, Google Drive when its app is installed, USB drives, local folders. Settings and listening history go in one JSON file; credentials never do.")
+                Text("Saves your settings and listening history as one file. Passwords are never included.")
             }
 
             Section {
-                Button("Choose Backup Folder…") { pickingFolder = true }
+                Button("Choose Folder…") { pickingFolder = true }
                     .accessibilityLabel("Choose Backup Folder")
                     .accessibilityHint("Picks a folder to list device snapshots from.")
-                Button("Choose Snapshot File…") { pickingFile = true }
+                Button("Choose File…") { pickingFile = true }
                     .accessibilityLabel("Choose Snapshot File")
                     .accessibilityHint("Picks a single snapshot file to preview and restore.")
                 if let folderName {
@@ -106,47 +99,48 @@ struct BackupSettingsView: View {
                     .accessibilityHint(snapshot.refusal != nil ? "This snapshot cannot be restored. Tap for details." : "Tap to preview this snapshot.")
                 }
                 if snapshots.isEmpty && folderName != nil {
-                    Text("No BitChord snapshots in this folder.")
+                    Text("No backups in this folder")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Device Snapshots")
+                Text("Restore")
             } footer: {
-                Text("A folder of snapshots — BitChord in iCloud Drive or Google Drive, say — lists every device's backups. Pick one to preview it; nothing on this device changes until a restore is confirmed.")
+                Text("You’ll see what a backup holds before anything changes.")
             }
 
-            Section {
-                if let rollbackSummary {
-                    Button("Roll Back Last Restore…", role: .destructive) { confirmRollback = true }
-                        .accessibilityLabel("Roll Back Last Restore")
-                        .accessibilityHint("Restores the data from before the last restore.")
-                    Text(rollbackSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            if rollbackSummary != nil || lastRestore != nil || errorNote != nil || note != nil {
+                Section {
+                    if let rollbackSummary {
+                        Button("Undo Last Restore…", role: .destructive) { confirmRollback = true }
+                            .accessibilityLabel("Roll Back Last Restore")
+                            .accessibilityHint("Restores the data from before the last restore.")
+                        Text(rollbackSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let lastRestore {
+                        Text(lastRestore)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let errorNote {
+                        Text(errorNote)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if let note {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Last Activity")
                 }
-                if let lastRestore {
-                    Text(lastRestore)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let errorNote {
-                    Text(errorNote)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-                if let note {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Last Restore")
-            } footer: {
-                Text("Before a restore replaces this device's data, a rollback snapshot of the current data is kept in BitChord's own storage. Rolling back puts it back and discards the rollback snapshot.")
             }
         }
         .formStyle(.grouped)
+        .tint(Color.accentColor)
         .navigationTitle("Backup & Restore")
         .fileExporter(
             isPresented: $exportPresented,
@@ -156,7 +150,7 @@ struct BackupSettingsView: View {
         ) { result in
             if case .success = result {
                 BackupSettingsStore.shared.recordExport()
-                note = "Snapshot saved"
+                note = "Backup saved"
                 errorNote = nil
                 refresh()
             }
@@ -192,11 +186,11 @@ struct BackupSettingsView: View {
                 BackupPreviewSheet(parsed: parsed) { restorePreview() }
             }
         }
-        .alert("Roll back the last restore?", isPresented: $confirmRollback) {
+        .alert("Undo the last restore?", isPresented: $confirmRollback) {
             Button("Cancel", role: .cancel) {}
-            Button("Roll Back", role: .destructive) { rollBack() }
+            Button("Undo Restore", role: .destructive) { rollBack() }
         } message: {
-            Text("This device's settings and listening history return to what they were before the last restore. The rollback snapshot is then discarded.")
+            Text("Your settings and listening history go back to what they were before it.")
         }
         .onAppear { refresh() }
     }
@@ -365,7 +359,7 @@ struct BackupPreviewSheet: View {
                     onRestore()
                 }
             } message: {
-                Text("Settings and listening history on this device are replaced by this snapshot. A rollback snapshot of the current data is kept first, so this can be undone from the Backup & Restore page.")
+                Text("The backup replaces your settings and listening history. You can undo this afterward.")
             }
         }
         #if os(macOS)

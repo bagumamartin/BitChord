@@ -7,14 +7,15 @@ import UIKit
 import AppKit
 #endif
 
-/// Apple Settings-style grouped form. On iPhone (compact) every section's rows
-/// appear inline in one scrollable form with the search field pinned to the top
-/// navigation bar. On iPad and Mac (regular) a two-column `NavigationSplitView`
-/// puts the category list in a sidebar and the selected section's form in the
-/// detail column. Structure and copy follow upstream; drill-downs are reserved
-/// for dedicated screens (Sources, Account, Audio pages).
+/// Settings on every platform: a short list of pages, each a few groups of rows.
+///
+/// On iPhone the list is the first screen and a page is pushed from it, as in
+/// the system's Settings app. On iPad and Mac the list is a sidebar beside the
+/// page. Search looks through every row on every page.
 struct SettingsView: View {
     var embedded: Bool = false
+    /// Leaves Settings, where the iPad's split view shows its own Back button.
+    var onBack: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(PlaybackController.self) var controller
@@ -23,6 +24,10 @@ struct SettingsView: View {
 
     @State var crossfade = Int(PlatformSettings.shared.getInt(key: "crossfade_seconds", default: 0))
     @AppStorage("dolby_atmos") var dolbyAtmos = true
+    @AppStorage("hide_lyrics_preview") var hideLyricsPreview = false
+    @AppStorage("keep_screen_on") var keepScreenOn = false
+    @AppStorage("show_total_duration") var showTotalDuration = false
+    @State var offlineOnly = OfflinePlaybackPolicy.isEnabled
     #if os(macOS)
     @AppStorage("menu_bar_player") var menuBarPlayer = true
     @AppStorage("mac_single_click_play") var singleClickToPlay = true
@@ -66,7 +71,6 @@ struct SettingsView: View {
     @State var automixPerf = PlatformSettings.shared.getString(key: "automix_performance", default: "BALANCED")
     @State var highPerf = PlatformSettings.shared.getBoolean(key: "high_performance_mode", default: false)
     @State var refreshRate: Int = Int(PlatformSettings.shared.getInt(key: "performance_refresh_rate", default: 60))
-    @State var showPerfWarning = false
     @State var localFolderName: String? = SettingsView.storedLocalFolderName()
     @State var pickingFolder = false
     @State var filterNonMusic = PlatformSettings.shared.getBoolean(key: "filter_non_music_audio", default: true)
@@ -105,20 +109,24 @@ struct SettingsView: View {
     /// The Automix models offer, raised when Automix is switched on without the
     /// beat model that makes it worth having.
     @State private var offerModelsSheet = false
-    @State var songCacheNote: String?
-    @State var imageCacheNote: String?
+    @State var songCacheBytes: Int64?
+    @State var imageCacheCleared = false
     @State var confirmClearSongCache = false
     @State var confirmClearImageCache = false
     /// The settings search box. Empty means "no filter", not "nothing" — clearing
     /// it must bring the whole screen back.
     @State private var search = ""
-    @State private var searchResultAnnouncement = ""
     /// The section selected in the regular-width split view's sidebar. Shared
     /// across iPad and macOS; the compact form does not use it.
-    @State private var selectedSection: SettingsSection? = .sources
-    #if os(macOS)
+    @State private var selectedSection: SettingsSection? = .account
+    /// The page pushed from the iPhone's list.
+    @State private var openSection: SettingsSection?
+    @State var showingPipeline = false
+    /// The track the saved quality was last applied to by hand.
+    @State var qualityAppliedTo: String?
+    /// The pages open in the detail column. Held here so that choosing a
+    /// section can close them.
     @State private var settingsHistory = PathNavigator()
-    #endif
 
     var metered: Bool { NetworkQuality.shared.metered }
 
@@ -150,33 +158,37 @@ struct SettingsView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 560, idealWidth: 620, minHeight: 720)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 480, idealHeight: 660)
         #endif
-        .alert("Higher refresh rate?", isPresented: $showPerfWarning) {
-            Button("Cancel", role: .cancel) {}
-            Button("Turn On") { highPerf = true }
-        } message: {
-            Text("Holding a high refresh rate keeps the display working harder the whole time BitChord is open, and the battery drains faster for it. Turn it on anyway?")
-        }
         .alert("Clear Song Cache?", isPresented: $confirmClearSongCache) {
             Button("Cancel", role: .cancel) {}
-            Button("Clear Cache", role: .destructive) {
+            Button("Clear", role: .destructive) {
                 Task {
                     await StreamFileCache.shared.clear()
-                    await MainActor.run { songCacheNote = "Song cache cleared" }
+                    songCacheBytes = 0
                 }
             }
         } message: {
-            Text("Audio kept for instant seeking is removed. Your library, playlists and saved downloads stay untouched.")
+            Text("Your library and downloads aren’t affected.")
         }
         .alert("Clear Image Cache?", isPresented: $confirmClearImageCache) {
             Button("Cancel", role: .cancel) {}
-            Button("Clear Cache", role: .destructive) {
+            Button("Clear", role: .destructive) {
                 ArtworkCache.shared.clear()
-                imageCacheNote = "Image cache cleared"
+                imageCacheCleared = true
             }
         } message: {
-            Text("Cached album artwork is removed and downloaded again as it is needed.")
+            Text("Artwork downloads again as you browse.")
+        }
+        .sheet(isPresented: $showingPipeline) {
+            NavigationStack {
+                AudioPipelineSheet()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { showingPipeline = false }
+                        }
+                    }
+            }
         }
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
@@ -236,7 +248,6 @@ struct SettingsView: View {
             ytmCodecPreference: $ytmCodecPreference,
             downloadQuality: $downloadQuality,
             wifiOnlyDownloads: $wifiOnlyDownloads,
-            cacheLimitMB: $cacheLimitMB,
             outputPcm: $outputPcm,
             matchSourceRate: $matchSourceRate,
             bitPerfect: $bitPerfect,
@@ -285,51 +296,69 @@ struct SettingsView: View {
         ))
     }
 
-    /// The layout for the current width class: one scrollable form on compact
-    /// (iPhone), a two-column split view on regular (iPad, Mac, split-screen).
+    /// The list of pages on compact (iPhone), a sidebar beside the page on
+    /// regular (iPad, Mac, split-screen).
     @ViewBuilder
     private var settingsContent: some View {
         if sizeClass == .compact {
-            compactForm
+            compactList
         } else {
             regularSplitView
         }
     }
 
-    /// The sections of this screen, in order.
-    ///
-    /// Only the order and the titles live here now. What a section *contains* is a
-    /// question its own rows answer (see `SettingsRows`): a keyword table kept
-    /// beside the section could only describe the section as a whole, which is how
-    /// typing "flac" came to mean "show every row in Audio Quality".
+    /// The pages of Settings. Raw values are the names deep links use, so they
+    /// outlive the titles.
     enum SettingsSection: String, CaseIterable, Identifiable {
-        case account, sources, audioQuality, playback, downloads, appearance, advanced, yourData, about
+        case account, listenTogether
+        case sources, audioQuality, playback, transitions, lyrics
+        case appearance, nowPlaying
+        case downloads, yourData
+        case advanced, about
 
         var id: String { rawValue }
 
+        /// The list's own grouping: you, what plays, how it looks, what is
+        /// kept, and the rest.
+        static let grouped: [[SettingsSection]] = [
+            [.account, .listenTogether],
+            [.sources, .audioQuality, .playback, .transitions, .lyrics],
+            [.appearance, .nowPlaying],
+            [.downloads, .yourData],
+            [.advanced, .about],
+        ]
+
         var title: String {
             switch self {
+            case .account: return "Accounts"
+            case .listenTogether: return "Listen Together"
             case .sources: return "Sources"
-            case .account: return "Account & Integrations"
-            case .audioQuality: return "Sound & Quality"
-            case .downloads: return "Downloads & Storage"
+            case .audioQuality: return "Audio"
             case .playback: return "Playback"
+            case .transitions: return "Transitions"
+            case .lyrics: return "Lyrics"
             case .appearance: return "Appearance"
-            case .yourData: return "Your Data & Backup"
-            case .advanced: return "Advanced Options"
-            case .about: return "About & Updates"
+            case .nowPlaying: return "Now Playing"
+            case .downloads: return "Downloads & Storage"
+            case .yourData: return "Replay & Backup"
+            case .advanced: return "Advanced"
+            case .about: return "About"
             }
         }
 
         var systemImage: String {
             switch self {
-            case .sources: return "square.stack.3d.up"
             case .account: return "person.crop.circle"
-            case .audioQuality: return "waveform"
-            case .downloads: return "arrow.down.circle"
+            case .listenTogether: return "person.2"
+            case .sources: return "square.stack.3d.up"
+            case .audioQuality: return "hifispeaker"
             case .playback: return "play.circle"
+            case .transitions: return "arrow.triangle.merge"
+            case .lyrics: return "quote.bubble"
             case .appearance: return "paintbrush"
-            case .yourData: return "externaldrive"
+            case .nowPlaying: return "opticaldisc"
+            case .downloads: return "arrow.down.circle"
+            case .yourData: return "clock.arrow.circlepath"
             case .advanced: return "gearshape.2"
             case .about: return "info.circle"
             }
@@ -338,443 +367,240 @@ struct SettingsView: View {
 
     // MARK: - Rows
 
-    /// One row that survived the search filter, with whatever it draws itself as.
-    /// A child row is drawn inset under the row before it: a dependent setting
-    /// shows at a glance which row above is the one controlling it.
-    struct SettingsRowEntry: Identifiable {
-        let id: Int
-        let title: String
-        let content: AnyView
-        var isChild = false
-    }
-
-    /// A group's rows, filtered by the search field as they are added.
-    ///
-    /// Ported from upstream's `SettingsGroupScope.row` (`Ua/ui/screens/SettingsSheet.kt:2332`):
-    /// each row declares the words somebody might type looking for it, and the
-    /// group's own title counts for every row beneath it, so searching "playback"
-    /// turns up the playback group entire rather than nothing at all. A group with
-    /// no rows left draws nothing — header, footer and all — which is why there is
-    /// no section-level filter any more: whether a group exists is a question only
-    /// its rows can answer, and a keyword table kept beside the group answered it
-    /// for the whole group at once ("flac" used to bring back all of Audio Quality).
-    struct SettingsRows {
-        let query: String
-        let sectionTitle: String
-        private(set) var entries: [SettingsRowEntry] = []
-
-        /// Adds a row if the search field admits it.
-        ///
-        /// - Parameters:
-        ///   - title: what the row is called; also its first search term.
-        ///   - keywords: what the title does not say that the row's subtitle or its
-        ///     synonyms do — the words somebody would actually type ("flac" for a
-        ///     lossless quality row, "party" for Listen Together).
-        mutating func row<V: View>(
-            _ title: String,
-            _ keywords: String...,
-            @ViewBuilder content: () -> V
-        ) {
-            row(title, keywords: keywords, content: content)
-        }
-
-        /// A dependent setting, drawn inset under the row before it.
-        mutating func child<V: View>(
-            _ title: String,
-            _ keywords: String...,
-            @ViewBuilder content: () -> V
-        ) {
-            child(title, keywords: keywords, content: content)
-        }
-
-        /// The same, for a caller that already holds its keywords as a list.
-        mutating func row<V: View>(
-            _ title: String,
-            keywords: [String],
-            @ViewBuilder content: () -> V
-        ) {
-            add(title, keywords: keywords, isChild: false, content: content)
-        }
-
-        mutating func child<V: View>(
-            _ title: String,
-            keywords: [String],
-            @ViewBuilder content: () -> V
-        ) {
-            add(title, keywords: keywords, isChild: true, content: content)
-        }
-
-        private mutating func add<V: View>(
-            _ title: String,
-            keywords: [String],
-            isChild: Bool,
-            @ViewBuilder content: () -> V
-        ) {
-            let terms = ([sectionTitle, title] + keywords).joined(separator: Self.separator)
-            // The matching policy stays in the shared layer (SettingsSearchBridge),
-            // where the terms and the comparison cannot drift apart.
-            guard SettingsSearchBridge.shared.matches(
-                query: query,
-                title: sectionTitle,
-                termsCsv: terms
-            ) else { return }
-            entries.append(SettingsRowEntry(id: entries.count, title: title, content: AnyView(content()), isChild: isChild))
-        }
-
-        mutating func append(_ entry: SettingsRowEntry) {
-            entries.append(SettingsRowEntry(id: entries.count, title: entry.title, content: entry.content, isChild: entry.isChild))
-        }
-
-        /// ASCII unit separator, as the bridge expects: the terms are phrases, and
-        /// a separator that can appear inside one is a separator that will split one.
-        private static let separator = "\u{1F}"
-    }
-
-    /// A section and the rows the search field left in it.
+    /// A page and the groups the search field left on it.
     private struct BuiltSection: Identifiable {
         let section: SettingsSection
-        let rows: [SettingsRowEntry]
+        let groups: [SettingsRowGroup]
         var id: String { section.id }
+        var count: Int { groups.reduce(0) { $0 + $1.rows.count } }
     }
 
-    /// Every section, in order, with only the rows the search field admits.
-    ///
-    /// Built for the whole screen at once rather than section by section, because
-    /// the "nothing matches" message is a question about the screen: a section that
-    /// lost every row is not drawn, so the form has to know whether that happened
-    /// to all of them.
-    private func builtSections() -> [BuiltSection] {
+    /// Every page that still has rows under the current search.
+    private func searchResults() -> [BuiltSection] {
         SettingsSection.allCases.compactMap { section in
-            let rows = rows(for: section)
-            return rows.isEmpty ? nil : BuiltSection(section: section, rows: rows)
+            let groups = groups(for: section)
+            return groups.isEmpty ? nil : BuiltSection(section: section, groups: groups)
         }
     }
 
-    func rows(for section: SettingsSection) -> [SettingsRowEntry] {
+    private func groups(for section: SettingsSection) -> [SettingsRowGroup] {
         var rows = SettingsRows(query: search, sectionTitle: section.title)
         switch section {
-        case .sources:
-            rows.row("Sources", keywords: AudioSettingsItem.sources.keywords + ["addon", "source"]) {
-                PushLink { SourcesView() } label: { Label("Manage Sources", systemImage: "square.stack.3d.up") }
-            }
-        case .account:
-            buildAccountRows(&rows)
-            appendMiscRows(&rows, titles: ["Listen together", "Spotify Canvas"])
-        case .audioQuality: buildAudioQualityRows(&rows)
-        case .downloads:
-            buildDownloadRows(&rows)
-            buildLocalMusicRows(&rows)
-            buildStorageRows(&rows)
-        case .playback:
-            buildPlaybackRows(&rows)
-            appendMiscRows(&rows, titles: ["Play Next on Swipe", "Don’t Repeat Songs in Current Session", "Show Queue History", "Stop When Backgrounded", "Stop Music on Close"])
-        case .appearance:
-            buildAppearanceRows(&rows)
-            appendMiscRows(&rows, titles: ["Hide Volume Bar", "Hide Song Status", "Hide Status Bar in Player", "App Language"])
-        case .advanced:
-            buildAdvancedRows(&rows)
-            buildAutomixAdvancedRows(&rows)
-            buildPerformanceRows(&rows)
+        case .account: buildAccountRows(&rows)
+        case .listenTogether: buildListenTogetherRows(&rows)
+        case .sources: buildSourcesRows(&rows)
+        case .audioQuality: buildAudioRows(&rows)
+        case .playback: buildPlaybackRows(&rows)
+        case .transitions: buildTransitionRows(&rows)
+        case .lyrics: buildLyricsRows(&rows)
+        case .appearance: buildAppearanceRows(&rows)
+        case .nowPlaying: buildNowPlayingRows(&rows)
+        case .downloads: buildStorageRows(&rows)
         case .yourData: buildYourDataRows(&rows)
+        case .advanced: buildAdvancedRows(&rows)
         case .about: buildAboutRows(&rows)
         }
-        return rows.entries
+        return rows.groups
     }
 
-    private func appendMiscRows(_ rows: inout SettingsRows, titles: Set<String>) {
-        var legacy = SettingsRows(query: rows.query, sectionTitle: rows.sectionTitle)
-        buildMiscellaneousRows(&legacy)
-        for entry in legacy.entries where titles.contains(entry.title) { rows.append(entry) }
-    }
+    // MARK: - Pages
 
-    /// What a section says underneath itself, when it has anything to say.
-    ///
-    /// The footer travels with the group: one that lost every row takes its footer
-    /// with it rather than leaving a paragraph about settings that are not there.
+    /// A page. Four of them are screens of their own; the rest are groups of rows.
     @ViewBuilder
-    private func footer(for section: SettingsSection) -> some View {
+    private func page(_ section: SettingsSection) -> some View {
         switch section {
-        case .audioQuality:
-            Text("Source Quality is the request. Current Output shows the decoded audio, device format and processing actually in use. Technical Audio & DAC contains output-specific options.")
-        case .downloads:
-            Text("Exported downloads live in the shared Music folder. Private ones stay inside BitChord's own storage.")
-        case .playback:
-            Text("Gapless stays on at 0s. Automix picks timing per track; crossfade sets the manual blend length.")
-        case .advanced:
-            Text("Analysis and display performance options can increase CPU use and battery consumption. Version alignment controls how a source switch resumes the recording.")
-        case .sources, .account, .appearance, .yourData, .about:
-            EmptyView()
-        }
-    }
-
-    /// The sleek compact footer at the very bottom of Settings: version and
-    /// inline accent-colored links on one line, a muted tagline below.
-    private var settingsFooter: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 10) {
-                Text("BitChord \(update.currentIdentity.version)")
-                    .foregroundStyle(.secondary)
-                Link("GitHub", destination: URL(string: "https://github.com/bagumamartin/BitChord")!)
-                    .foregroundStyle(Color.accentColor)
-                    .buttonStyle(.plain)
-                Link("Developer", destination: URL(string: "https://github.com/bagumamartin")!)
-                    .foregroundStyle(Color.accentColor)
-                    .buttonStyle(.plain)
-                Link("Discord", destination: URL(string: "https://discord.gg/pDdKfrdHY6")!)
-                    .foregroundStyle(Color.accentColor)
-                    .buttonStyle(.plain)
-                PushLink { LicenseAcknowledgementsView() } label: {
-                    Text("Licenses")
-                        .foregroundStyle(Color.accentColor)
-                }
-                .buttonStyle(.plain)
-            }
-            .font(.footnote)
-            Text("Native Apple Music Client for YouTube Music")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .multilineTextAlignment(.center)
-        .padding(.vertical, 16)
-    }
-
-    // MARK: - Compact (iPhone) single-stage form
-
-    /// One scrollable form with every section's rows inline, the way the system
-    /// Settings app lays them out. No intermediate category list — common
-    /// settings are a scroll away, and the search field sits at the top of the
-    /// navigation bar rather than buried below a stage of links.
-    private var compactForm: some View {
-        ScrollViewReader { proxy in
+        case .account:
+            AccountIntegrationsView(loginPresented: $loginPresented, discordPresented: $discordPresented).settingsPage()
+        case .listenTogether:
+            ListenTogetherView().settingsPage()
+        case .sources:
+            SourcesView().settingsPage()
+        default:
             Form {
-                if search.isEmpty {
-                    ForEach(SettingsSection.allCases) { section in
-                        let entries = rows(for: section)
-                        if !entries.isEmpty {
-                            if section == .account {
-                                Section {
-                                    ForEach(entries) { row in rowInList(row) }
-                                } footer: {
-                                    footer(for: section)
-                                }
-                                .id(section.id)
-                            } else {
-                                Section {
-                                    ForEach(entries) { row in rowInList(row) }
-                                } header: {
-                                    Text(section.title)
-                                } footer: {
-                                    footer(for: section)
-                                }
-                                .id(section.id)
-                            }
-                        }
+                ForEach(groups(for: section)) { group in
+                    Section {
+                        ForEach(group.rows) { $0.content }
+                    } header: {
+                        if let header = group.header { Text(header) }
+                    } footer: {
+                        if let footer = group.footer { Text(footer) }
                     }
-                    Section { EmptyView() } footer: {
-                        settingsFooter
-                    }
-                    .listRowBackground(Color.clear)
-                } else {
-                    let sections = builtSections()
-                    let resultCount = sections.reduce(0) { $0 + $1.rows.count }
-                    Text("\(resultCount) results")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(searchResultAnnouncement.isEmpty ? "\(resultCount) results" : searchResultAnnouncement)
-                        .accessibilityIdentifier("settings-search-result-count")
-                    ForEach(sections) { built in
-                        Section {
-                            ForEach(built.rows) { row in
-                                rowInList(row)
-                            }
-                        } header: {
-                            Text(built.section.title)
-                        }
-                        .id(built.section.id)
-                    }
-                    if sections.isEmpty { ContentUnavailableView.search(text: search) }
                 }
             }
             .formStyle(.grouped)
-            .tint(Color.accentColor)
-            .navigationTitle("Settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(
-                text: $search,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search settings"
-            )
-            #else
-            .searchable(
-                text: $search,
-                prompt: "Search settings"
-            )
-            #endif
-            // The sheets, the picker and the warning belong to the screen rather than
-            // to one group: the group they used to hang off can be filtered away, and
-            // what it raises must still be able to appear.
-            .onAppear { consumeCompactDeepLinkIfNeeded(using: proxy) }
-            .onChange(of: requestedSettingsPage) { _, _ in consumeCompactDeepLinkIfNeeded(using: proxy) }
-            .task(id: search) {
-                guard !search.isEmpty else {
-                    searchResultAnnouncement = ""
-                    return
-                }
-                do {
-                    try await Task.sleep(for: .milliseconds(450))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                let count = builtSections().reduce(0) { $0 + $1.rows.count }
-                searchResultAnnouncement = "\(count) settings search results"
-                announceSettingsSearchResults(searchResultAnnouncement)
+            .settingsPage()
+            .navigationTitle(LocalizedStringKey(section.title))
+            .task(id: section) {
+                guard section == .downloads else { return }
+                songCacheBytes = await StreamFileCache.shared.entries().reduce(0) { $0 + $1.bytes }
             }
         }
     }
 
-    /// On the single-stage form a deep link scrolls to the section — every row is
-    /// already on screen, so there is no second stage to push.
-    private func consumeCompactDeepLinkIfNeeded(using proxy: ScrollViewProxy) {
-        guard !requestedSettingsPage.isEmpty,
-              let section = SettingsSectionName.canonical(requestedSettingsPage)
-        else { return }
-        requestedSettingsPage = ""
-        search = ""
-        Task { @MainActor in
-            await Task.yield()
-            withAnimation { proxy.scrollTo(section, anchor: .top) }
-        }
-    }
-
-    // MARK: - Regular (iPad / Mac) two-column split view
-
-    /// Sidebar category list on the left, rich detail form on the right. Adapts
-    /// to iPad split-screen and Mac window resizing through the size class.
-    private var regularSplitView: some View {
-        let visibleSections = search.isEmpty ? SettingsSection.allCases : builtSections().map(\.section)
-        return SettingsSplitView(
-            sections: visibleSections,
-            selection: $selectedSection,
-            searchText: $search,
-            sidebarLabel: { section, isSelected in
-                HStack(spacing: 10) {
-                    Image(systemName: section.systemImage)
-                        .scaledFont(size: 18, weight: .medium)
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.80))
-                        .frame(width: 24, height: 24)
-                    Text(section.title)
-                        .foregroundStyle(Color.primary)
-                }
-            },
-            detail: { section in
-                #if os(macOS)
-                NavigationStack(path: Bindable(settingsHistory).path) {
-                    settingsSectionPage(section)
-                        .navigationTitle(section.title)
-                        .navigationDestination(for: PushRoute.self) { route in
-                            route.make().navigationBarBackButtonHidden(true)
-                        }
-                        .onAppear { consumeRegularDeepLinkIfNeeded() }
-                        .onChange(of: requestedSettingsPage) { _, _ in
-                            consumeRegularDeepLinkIfNeeded()
-                        }
-                }
-                #else
-                NavigationStack {
-                    settingsSectionPage(section)
-                        .navigationTitle(section.title)
-                        .navigationDestination(for: PushRoute.self) { route in route.make() }
-                        .onAppear { consumeRegularDeepLinkIfNeeded() }
-                        .onChange(of: requestedSettingsPage) { _, _ in
-                            consumeRegularDeepLinkIfNeeded()
-                        }
-                }
-                #endif
-            }
-        )
-        .onChange(of: selectedSection) { _, _ in
-            #if os(macOS)
-            settingsHistory = PathNavigator()
-            #endif
-        }
-        .onChange(of: search) { _, _ in
-            #if os(macOS)
-            settingsHistory = PathNavigator()
-            #endif
-            let visibleSections = search.isEmpty ? SettingsSection.allCases : builtSections().map(\.section)
-            if let selectedSection,
-               visibleSections.contains(selectedSection) {
-                return
-            }
-            selectedSection = visibleSections.first
-        }
-    }
-
-    /// On the split view a deep link selects the section in the sidebar; the
-    /// detail column follows the selection.
-    private func consumeRegularDeepLinkIfNeeded() {
-        guard !requestedSettingsPage.isEmpty,
-              let rawValue = SettingsSectionName.canonical(requestedSettingsPage),
-              let section = SettingsSection(rawValue: rawValue)
-        else { return }
-        requestedSettingsPage = ""
-        search = ""
-        #if os(macOS)
-        settingsHistory = PathNavigator()
-        #endif
-        selectedSection = section
-    }
-
-    // MARK: - Section detail (shared by split view and drill-down)
-
-    /// A row as a form draws it: a dependent setting is inset under the row
-    /// before it, so the parent reads as the canonical row rather than one
-    /// equal-weight entry in a flat list.
-    @ViewBuilder private func rowInList(_ entry: SettingsRowEntry) -> some View {
-        entry.content
-            .padding(.leading, entry.isChild ? 28 : 0)
-    }
-
-    private func settingsSectionForm(_ section: SettingsSection) -> some View {
-        let entries = rows(for: section)
-        let cleanupTitles: Set<String> = ["Clear Song Cache", "Clear Image Cache"]
+    /// What the search found, under the page each row lives on.
+    private var searchResultsForm: some View {
+        let results = searchResults()
         return Form {
-            if section == .account {
-                Section {
-                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in rowInList(row) }
-                } footer: { if search.isEmpty { footer(for: section) } }
-            } else {
-                Section {
-                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in rowInList(row) }
-                } header: { Text(section.title) } footer: { if search.isEmpty { footer(for: section) } }
-            }
-            if section == .downloads {
-                Section {
-                    ForEach(entries.filter { cleanupTitles.contains($0.title) }) { row in rowInList(row) }
-                } header: { Text("Free Storage") } footer: {
-                    Text("Cache actions remove temporary files. Data import and backup are on Your Data & Backup.")
+            ForEach(results) { result in
+                Section(LocalizedStringKey(result.section.title)) {
+                    ForEach(result.groups) { group in
+                        ForEach(group.rows) { $0.content }
+                    }
                 }
-            }
-            if section == .about {
-                Section { EmptyView() } footer: {
-                    settingsFooter
-                }
-                .listRowBackground(Color.clear)
             }
         }
         .formStyle(.grouped)
         .tint(Color.accentColor)
+        .overlay {
+            if results.isEmpty { ContentUnavailableView.search(text: search) }
+        }
+        .task(id: search) {
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            announce("\(searchResults().reduce(0) { $0 + $1.count }) results")
+        }
     }
 
-    @ViewBuilder private func settingsSectionPage(_ section: SettingsSection) -> some View {
-        if section == .sources { SourcesView() }
-        else { settingsSectionForm(section).navigationTitle(section.title) }
+    // MARK: - iPhone
+
+    private var compactList: some View {
+        Group {
+            if search.isEmpty {
+                List {
+                    ForEach(SettingsSection.grouped, id: \.self) { sections in
+                        Section {
+                            ForEach(sections) { section in
+                                Button { openSection = section } label: { listRow(section) }
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                #if os(iOS)
+                .listStyle(.insetGrouped)
+                #endif
+            } else {
+                searchResultsForm
+            }
+        }
+        .navigationTitle("Settings")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        #else
+        .searchable(text: $search, prompt: "Search")
+        #endif
+        .navigationDestination(item: $openSection) { page($0) }
+        .onAppear(perform: consumeDeepLink)
+        .onChange(of: requestedSettingsPage) { _, _ in consumeDeepLink() }
     }
 
-    private func announceSettingsSearchResults(_ message: String) {
+    @ViewBuilder
+    private func listRow(_ section: SettingsSection) -> some View {
+        HStack(spacing: 14) {
+            if section == .account, auth.signedIn {
+                Avatar(url: auth.accountPhotoUrl, name: auth.accountName ?? "", side: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(auth.accountName ?? "Signed In").font(.headline)
+                    Text("YouTube Music, Discord, scrobbling")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            } else {
+                Image(systemName: section.systemImage)
+                    .scaledFont(size: 18, weight: .medium)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 26)
+                    .accessibilityHidden(true)
+                Text(LocalizedStringKey(section.title))
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .scaledFont(size: 13, weight: .semibold)
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+
+    // MARK: - iPad and Mac
+
+    private var regularSplitView: some View {
+        SettingsSplitView(
+            groups: SettingsSection.grouped,
+            selection: Binding(get: { selectedSection }, set: { section in
+                // Choosing the open section again goes back to its first page.
+                if section == selectedSection {
+                    search = ""
+                    resetHistory()
+                }
+                selectedSection = section
+            }),
+            searchText: $search,
+            onBack: onBack,
+            sidebarLabel: { section, isSelected in
+                HStack(spacing: 10) {
+                    Image(systemName: section.systemImage)
+                        .scaledFont(size: SettingsSidebarMetrics.symbol, weight: .medium)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.80))
+                        .frame(width: SettingsSidebarMetrics.symbol + 6)
+                    Text(LocalizedStringKey(section.title))
+                        .foregroundStyle(Color.primary)
+                }
+            },
+            detail: { section in
+                NavigationStack(path: Bindable(settingsHistory).path) {
+                    detailPage(section)
+                        // Each section opens at its top.
+                        .id(section)
+                        .navigationDestination(for: PushRoute.self) { route in
+                            route.make()
+                                #if os(macOS)
+                                .navigationBarBackButtonHidden(true)
+                                #endif
+                        }
+                }
+                .environment(\.inBrowseStack, true)
+            }
+        )
+        .onAppear(perform: consumeDeepLink)
+        .onChange(of: requestedSettingsPage) { _, _ in consumeDeepLink() }
+        .onChange(of: selectedSection) { _, _ in
+            search = ""
+            resetHistory()
+        }
+        .onChange(of: search.isEmpty) { _, _ in resetHistory() }
+    }
+
+    @ViewBuilder
+    private func detailPage(_ section: SettingsSection) -> some View {
+        if search.isEmpty {
+            page(section)
+        } else {
+            searchResultsForm.navigationTitle("Search Results")
+        }
+    }
+
+    private func resetHistory() {
+        settingsHistory = PathNavigator()
+    }
+
+    // MARK: - Deep links
+
+    /// Opens the page a `bitchord://settings/…` link asked for.
+    private func consumeDeepLink() {
+        guard !requestedSettingsPage.isEmpty,
+              let section = SettingsSectionName.canonical(requestedSettingsPage)
+                .flatMap(SettingsSection.init(rawValue:))
+        else { return }
+        requestedSettingsPage = ""
+        search = ""
+        resetHistory()
+        selectedSection = section
+        openSection = section
+    }
+
+    private func announce(_ message: String) {
         #if os(iOS)
         UIAccessibility.post(notification: .announcement, argument: message)
         #else
@@ -788,9 +614,4 @@ struct SettingsView: View {
         )
         #endif
     }
-
-    // MARK: - Account
-
 }
-
-// MARK: - Account & integrations

@@ -44,9 +44,9 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .stable:
-            return "Reviewed releases. Updates arrive only when a full release is published."
+            return "Finished releases only."
         case .nightly:
-            return "Early access prereleases from the Nightly branch. Newer, but less tested."
+            return "New features early, with less testing."
         }
     }
 }

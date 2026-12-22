@@ -14,7 +14,8 @@ enum AutomixModelsPolicy {
     static var allowMetered: Bool { !(isMetered && wifiOnly) }
 }
 
-/// One model, its state, and the action that state calls for in Settings.
+/// One model in Settings: what it does, its state under it, and the one action
+/// that state calls for at the end of the row.
 struct AutomixModelRow: View {
     let id: AutomixModelStore.ModelID
     let store: AutomixModelStore
@@ -22,162 +23,94 @@ struct AutomixModelRow: View {
     var body: some View {
         let spec = store.spec(id)
         let status = store.status(of: id)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(iconColor.opacity(0.12))
-                        .frame(width: 32, height: 32)
-                    Image(systemName: iconName)
-                        .scaledFont(size: 15, weight: .semibold)
-                        .foregroundStyle(iconColor)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(spec.displayName)
-                        .font(.body.weight(.medium))
-                    Text(spec.sizeText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 8)
-
-                if status.isInstalled {
-                    Label("Installed", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                } else if store.isUsingPreviousGraph(id) {
-                    Label("Update available", systemImage: "arrow.down.circle.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
-                }
-            }
-
-            Text(spec.detail)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if store.isUsingPreviousGraph(id) {
-                Text("Update available. Using the previous version")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.orange)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(spec.displayName)
+                Text(spec.detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                stateLine(spec: spec, status: status)
+                    .font(.footnote.monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+                if case .downloading(let progress) = status {
+                    ProgressView(value: progress).padding(.top, 4)
+                }
             }
-
-            controls(spec: spec, status: status)
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var iconName: String {
-        switch id {
-        case .beat: return "metronome"
-        case .beatCoreML: return "bolt.circle"
-        case .vocals: return "waveform.badge.mic"
-        }
-    }
-
-    private var iconColor: Color {
-        switch id {
-        case .beat: return .blue
-        case .beatCoreML: return .orange
-        case .vocals: return .purple
+            Spacer(minLength: 8)
+            control(status)
         }
     }
 
     @ViewBuilder
-    private func controls(spec: AutomixModelStore.ModelSpec, status: AutomixModelStore.Status) -> some View {
+    private func stateLine(spec: AutomixModelStore.ModelSpec, status: AutomixModelStore.Status) -> some View {
+        switch status {
+        case .installed:
+            Text("Installed · \(spec.sizeText)").foregroundStyle(.secondary)
+        case .notInstalled:
+            Text(spec.sizeText).foregroundStyle(.secondary)
+        case .paused(let bytes):
+            Text("Paused at \(AutomixModelStore.bytes(bytes)) of \(spec.sizeText)").foregroundStyle(.secondary)
+        case .downloading(let progress):
+            Text("\(AutomixModelStore.bytes(Int64(Double(spec.byteCount) * progress))) of \(spec.sizeText)")
+                .foregroundStyle(.secondary)
+        case .verifying:
+            Text("Checking…").foregroundStyle(.secondary)
+        case .outdated:
+            Text("Update available · \(spec.sizeText)").foregroundStyle(.secondary)
+        case .blockedByWifi:
+            Text("Waiting for Wi-Fi").foregroundStyle(.secondary)
+        case .failed(let message):
+            Text(message).foregroundStyle(.red)
+        }
+    }
+
+    @ViewBuilder
+    private func control(_ status: AutomixModelStore.Status) -> some View {
         switch status {
         case .notInstalled:
-            action("Download") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-
-        case .paused(let bytes):
-            HStack(spacing: 10) {
-                Text("Paused at \(AutomixModelStore.bytes(bytes))")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                action("Resume") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-                Button("Discard") { store.remove(id) }
-                    .font(.footnote)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-            }
-
-        case .downloading(let progress):
-            VStack(spacing: 4) {
-                ProgressView(value: progress)
-                    .tint(iconColor)
-                HStack {
-                    let downloaded = Int64(Double(spec.byteCount) * progress)
-                    Text("\(AutomixModelStore.bytes(downloaded)) of \(spec.sizeText)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(Int(progress * 100))%")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Button("Cancel") { store.cancel(id) }
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.red)
-                }
-            }
-
-        case .verifying:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Checking download…")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-        case .installed:
-            HStack(spacing: 12) {
-                Button("Verify") { Task { await store.verify(id) } }
-                    .font(.footnote)
-                    .buttonStyle(.plain)
-                Button("Remove") { store.remove(id) }
-                    .font(.footnote)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-            }
-
-        case .outdated:
-            HStack(spacing: 12) {
-                action("Update") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-                Button("Remove") { store.remove(id) }
-                    .font(.footnote)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-            }
-
+            button("Download") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
+        case .failed:
+            button("Try Again") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
         case .blockedByWifi:
-            HStack(spacing: 10) {
-                Text("Waiting for Wi‑Fi")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                action("Download anyway") { store.start(id, allowMetered: true) }
-            }
-
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                action("Try again") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
+            button("Download Now") { store.start(id, allowMetered: true) }
+        case .downloading:
+            button("Cancel") { store.cancel(id) }
+        case .verifying:
+            ProgressView().controlSize(.small)
+        case .paused:
+            button("Resume") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
+            more { Button("Discard Download", role: .destructive) { store.remove(id) } }
+        case .outdated:
+            button("Update") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
+            more { Button("Remove", role: .destructive) { store.remove(id) } }
+        case .installed:
+            more {
+                Button("Check for Damage") { Task { await store.verify(id) } }
+                Button("Remove", role: .destructive) { store.remove(id) }
             }
         }
     }
 
-    @ViewBuilder
-    private func action(_ title: String, perform: @escaping () -> Void) -> some View {
+    private func button(_ title: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
         Button(title, action: perform)
-            .font(.subheadline.weight(.medium))
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonBorderShape(.capsule)
+    }
+
+    private func more<Items: View>(@ViewBuilder items: () -> Items) -> some View {
+        Menu(content: items) {
+            Image(systemName: "ellipsis.circle")
+                #if os(iOS)
+                .imageScale(.large)
+                .frame(width: 44, height: 44)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .accessibilityLabel("More")
     }
 }
 
@@ -677,19 +610,14 @@ struct AutomixModelsPage: View {
                 ForEach(AutomixModelStore.ModelID.allCases) { id in
                     AutomixModelRow(id: id, store: store)
                 }
-            } header: {
-                Text("Models")
             } footer: {
-                Text("Downloaded once and kept in BitChord's storage. Removing a model takes effect immediately: Automix falls back to tempo analysis without the beat model, and stops watching for vocal clashes without the vocal one.")
+                Text("Models run on this device. Without them, Automix times songs by tempo alone.")
             }
             Section {
                 if store.totalBytesOnDisk > 0 {
-                    LabeledContent("On disk", value: AutomixModelStore.bytes(store.totalBytesOnDisk))
+                    LabeledContent("Storage Used", value: AutomixModelStore.bytes(store.totalBytesOnDisk))
                 }
-                LabeledContent("Source", value: "GitHub releases")
-                LabeledContent("Licence", value: "MIT (beat + vocals)")
-            } footer: {
-                Text("Beat This! (beat and downbeat detection, optionally accelerated by Core ML), open-unmix umxhq (vocal detection), and the Core ML compilation of the same Beat This! checkpoint. All are downloaded once and verified against a pinned checksum.")
+                LabeledContent("License", value: "MIT")
             }
         }
         .formStyle(.grouped)

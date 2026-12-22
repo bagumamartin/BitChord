@@ -18,7 +18,6 @@ struct AccountProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showingSignOutConfirm = false
-    @State private var isRefreshing = false
 
     /// The account this sheet is showing, or nil for "whichever is selected".
     let scopedAccountId: String?
@@ -71,42 +70,6 @@ struct AccountProfileSheet: View {
                     }
                 }
 
-                // MARK: - Refresh Channels
-                if auth.signedIn {
-                    Section {
-                        Button {
-                            Task { await refreshChannels() }
-                        } label: {
-                            HStack(spacing: 14) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.gray.opacity(0.18))
-                                        .frame(width: 32, height: 32)
-                                    if isRefreshing || auth.isRefreshingChannels {
-                                        ProgressView()
-                                            .scaledFont(size: 14)
-                                    } else {
-                                        Image(systemName: "arrow.clockwise")
-                                            .scaledFont(size: 16, weight: .medium)
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Refresh Channels")
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text("Re-read every channel under this Google account")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRefreshing || auth.isRefreshingChannels)
-                    }
-                }
-
                 // MARK: - Settings Drill-Down
                 Section {
                     Button {
@@ -117,25 +80,15 @@ struct AccountProfileSheet: View {
                         appModel.settingsPresented = true
                         #endif
                     } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.gray.opacity(0.18))
-                                    .frame(width: 32, height: 32)
-                                Image(systemName: "gearshape.fill")
-                                    .scaledFont(size: 16, weight: .medium)
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Settings")
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Text("Audio quality, playback, appearance")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                        HStack {
+                            Label("Settings", systemImage: "gearshape")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .scaledFont(size: 13, weight: .semibold)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
-                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -146,8 +99,7 @@ struct AccountProfileSheet: View {
                         Button {
                             addAccount()
                         } label: {
-                            Label("Add Another Account", systemImage: "person.badge.plus")
-                                .foregroundStyle(Color.accentColor)
+                            Label("Add Account…", systemImage: "person.badge.plus")
                         }
 
                         Button(role: .destructive) {
@@ -166,6 +118,7 @@ struct AccountProfileSheet: View {
             #endif
             .navigationTitle("Account")
             .task(id: auth.listeningAs?.id) { await auth.refreshChannels() }
+            .refreshable { await auth.refreshChannels() }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -185,7 +138,7 @@ struct AccountProfileSheet: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Signing out removes the shared session from iCloud Keychain. Devices that already adopted it may remain signed in.")
+                Text("This also removes the sign-in from iCloud Keychain. Devices that already adopted it may remain signed in.")
             }
         }
         #if os(iOS)
@@ -311,14 +264,6 @@ struct AccountProfileSheet: View {
                         Text(profile.name)
                             .font(.body)
                             .foregroundStyle(.primary)
-                        if profile.isBrandAccount {
-                            Text("BRAND")
-                                .scaledFont(size: 9, weight: .semibold)
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Color.accentColor.opacity(0.85), in: Capsule())
-                        }
                     }
                     if !profile.handle.isEmpty {
                         Text(profile.handle)
@@ -349,11 +294,6 @@ struct AccountProfileSheet: View {
         }
     }
 
-    private func refreshChannels() async {
-        isRefreshing = true
-        defer { isRefreshing = false }
-        await auth.refreshChannels()
-    }
 }
 
 /// The upstream account affordance at the right end of the top bar.

@@ -333,7 +333,11 @@ struct RootView: View {
                 .opacity(appModel.settingsPresented ? 0 : 1)
                 .allowsHitTesting(!appModel.settingsPresented)
                 .accessibilityHidden(appModel.settingsPresented)
-            if appModel.settingsPresented {
+            if appModel.settingsPresented, sizeClass == .regular {
+                // The split view is the root here. Inside a stack of its own,
+                // links in the detail column pushed nothing.
+                SettingsView(embedded: true, onBack: { appModel.settingsPresented = false })
+            } else if appModel.settingsPresented {
                 NavigationStack {
                     SettingsView(embedded: true)
                         .toolbar {
