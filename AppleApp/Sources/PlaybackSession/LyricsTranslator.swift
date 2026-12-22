@@ -143,12 +143,12 @@ final class LyricsTranslator {
         let translating = asked == .translate
         switch version(asked) {
         case .idle: return nil
-        case .working: return translating ? "Translating to \(targetName)…" : "Romanizing…"
+        case .working: return translating ? String(localized: "Translating to \(targetName)…") : String(localized: "Romanizing…")
         case .ready:
             guard shown == asked else { return nil }
-            return translating ? "Translated to \(targetName)" : "Romanized"
-        case .same: return translating ? "Already in \(targetName)" : "Already in Latin script"
-        case .failed: return translating ? "Couldn't translate these lyrics" : "Couldn't romanize these lyrics"
+            return translating ? String(localized: "Translated to \(targetName)") : String(localized: "Romanized")
+        case .same: return translating ? String(localized: "Already in \(targetName)") : String(localized: "Already in Latin script")
+        case .failed: return translating ? String(localized: "Couldn't translate these lyrics") : String(localized: "Couldn't romanize these lyrics")
         }
     }
 

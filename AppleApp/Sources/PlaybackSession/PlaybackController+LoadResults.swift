@@ -52,7 +52,7 @@ extension PlaybackController {
         historyVideoID = youtubeVideoID(for: entry)
         let restoredStream = recoveringEntryID == entry.id
         if restoredStream {
-            sourceDecisionNotes[entry.id] = "Playback restored with a fresh stream."
+            sourceDecisionNotes[entry.id] = String(localized: "Playback restored with a fresh stream.")
             recoveringEntryID = nil
         }
         engineLoadedId = entry.id
@@ -184,7 +184,7 @@ extension PlaybackController {
             return
         }
         automaticLoadEntryId = nil
-        lastError = "Couldn't play “\(entry.title)” — \(error.localizedDescription)"
+        lastError = String(localized: "Couldn't play “\(entry.title)” — \(error.localizedDescription)")
         if current?.id == entry.id {
             restoredStart = (entry.id, max(0, position))
         }

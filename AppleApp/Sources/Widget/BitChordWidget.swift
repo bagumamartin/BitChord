@@ -24,7 +24,7 @@ struct MediaWidgetEntry: TimelineEntry {
     /// Upstream's last-played fallback: the widget is never blank after a
     /// first play, so an empty snapshot renders the placeholder, not nothing.
     static let empty = MediaWidgetEntry(
-        date: .now, title: "BitChord", artist: "Nothing queued",
+        date: .now, title: "BitChord", artist: String(localized: "Nothing queued"),
         playing: false, canNext: false, canPrevious: false,
         artwork: nil, hasSession: false
     )
@@ -101,13 +101,16 @@ struct MediaWidgetView: View {
                         Button(intent: WidgetTransportIntent(command: "previous")) {
                             Image(systemName: "backward.fill")
                         }
+                        .accessibilityLabel("Previous")
                         .disabled(!entry.canPrevious)
                         Button(intent: WidgetTransportIntent(command: "toggle")) {
                             Image(systemName: entry.playing ? "pause.fill" : "play.fill")
                         }
+                        .accessibilityLabel(entry.playing ? "Pause" : "Play")
                         Button(intent: WidgetTransportIntent(command: "next")) {
                             Image(systemName: "forward.fill")
                         }
+                        .accessibilityLabel("Next")
                         .disabled(!entry.canNext)
                         Spacer(minLength: 0)
                     }

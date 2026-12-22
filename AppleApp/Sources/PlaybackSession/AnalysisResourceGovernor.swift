@@ -99,11 +99,12 @@ struct AnalysisBudget: Sendable, Equatable {
     var summaryLine: String {
         let tier: String
         switch inferenceThreads {
-        case 1: tier = "Efficient"
-        case 2: tier = "Balanced"
-        default: tier = "Performance"
+        case 1: tier = String(localized: "Efficient")
+        case 2: tier = String(localized: "Balanced")
+        default: tier = String(localized: "Performance")
         }
-        let threads = inferenceThreads == 1 ? "1 thread" : "\(inferenceThreads) threads"
+        let threads = inferenceThreads == 1
+            ? String(localized: "1 thread") : String(localized: "\(inferenceThreads) threads")
         return "\(tier) · \(reason) · \(threads)"
     }
 }
@@ -168,7 +169,7 @@ enum AnalysisResourcePolicy {
                 allowCoreMLAccelerator: false,
                 allowSpeculativeLookahead: 0,
                 isPaced: true,
-                reason: "In the background"
+                reason: String(localized: "In the background")
             )
         }
 
@@ -181,7 +182,7 @@ enum AnalysisResourcePolicy {
                     taskPriority: .utility,
                     allowCoreMLAccelerator: false,
                     allowSpeculativeLookahead: 0,
-                    reason: lowPower ? "Low Power Mode" : "Critical thermal"
+                    reason: lowPower ? String(localized: "Low Power Mode") : String(localized: "Critical thermal")
                 )
             }
             return AnalysisBudget(
@@ -190,7 +191,7 @@ enum AnalysisResourcePolicy {
                 taskPriority: .background,
                 allowCoreMLAccelerator: false,
                 allowSpeculativeLookahead: 0,
-                reason: lowPower ? "Low Power Mode" : "Critical thermal"
+                reason: lowPower ? String(localized: "Low Power Mode") : String(localized: "Critical thermal")
             )
         }
 
@@ -203,7 +204,7 @@ enum AnalysisResourcePolicy {
                     taskPriority: .userInitiated,
                     allowCoreMLAccelerator: true,
                     allowSpeculativeLookahead: 0,
-                    reason: "Serious thermal · urgent"
+                    reason: String(localized: "Serious thermal") + " · " + String(localized: "urgent")
                 )
             }
             return AnalysisBudget(
@@ -212,7 +213,7 @@ enum AnalysisResourcePolicy {
                 taskPriority: .utility,
                 allowCoreMLAccelerator: false,
                 allowSpeculativeLookahead: 0,
-                reason: "Serious thermal"
+                reason: String(localized: "Serious thermal")
             )
         }
 
@@ -225,7 +226,7 @@ enum AnalysisResourcePolicy {
                     taskPriority: .userInitiated,
                     allowCoreMLAccelerator: true,
                     allowSpeculativeLookahead: 1,
-                    reason: urgentReason(fair: fair, lowBattery: lowBattery) + " · urgent"
+                    reason: urgentReason(fair: fair, lowBattery: lowBattery) + " · " + String(localized: "urgent")
                 )
             }
             return AnalysisBudget(
@@ -247,7 +248,7 @@ enum AnalysisResourcePolicy {
                     taskPriority: .userInitiated,
                     allowCoreMLAccelerator: true,
                     allowSpeculativeLookahead: 1,
-                    reason: playbackPressureReason(videoActive: videoActive, bufferPressure: bufferPressure) + " · urgent"
+                    reason: playbackPressureReason(videoActive: videoActive, bufferPressure: bufferPressure) + " · " + String(localized: "urgent")
                 )
             }
             return AnalysisBudget(
@@ -268,7 +269,7 @@ enum AnalysisResourcePolicy {
                 taskPriority: .userInitiated,
                 allowCoreMLAccelerator: true,
                 allowSpeculativeLookahead: 2,
-                reason: "Urgent transition"
+                reason: String(localized: "Urgent transition")
             )
         }
         return AnalysisBudget(
@@ -277,20 +278,20 @@ enum AnalysisResourcePolicy {
             taskPriority: .utility,
             allowCoreMLAccelerator: true,
             allowSpeculativeLookahead: 2,
-            reason: "Nominal"
+            reason: String(localized: "Nominal")
         )
     }
 
     private static func urgentReason(fair: Bool, lowBattery: Bool) -> String {
-        if fair && lowBattery { return "Fair thermal · low battery" }
-        if fair { return "Fair thermal" }
-        return "Low battery"
+        if fair && lowBattery { return String(localized: "Fair thermal · low battery") }
+        if fair { return String(localized: "Fair thermal") }
+        return String(localized: "Low battery")
     }
 
     private static func playbackPressureReason(videoActive: Bool, bufferPressure: Bool) -> String {
-        if videoActive && bufferPressure { return "Video + buffer pressure" }
-        if videoActive { return "Video playing" }
-        return "Buffer pressure"
+        if videoActive && bufferPressure { return String(localized: "Video + buffer pressure") }
+        if videoActive { return String(localized: "Video playing") }
+        return String(localized: "Buffer pressure")
     }
 }
 

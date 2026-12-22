@@ -80,7 +80,7 @@ struct BackupListening: Codable {
 /// What a parsed file turned out to contain, for the preview sheet and the
 /// folder listing. Nothing here is applied; `BackupStore.restore` does that.
 struct BackupPreview {
-    var deviceName: String = "Unknown device"
+    var deviceName: String = String(localized: "Unknown device")
     var deviceId: String?
     var exportedAt: Date?
     var exportedAtText: String?
@@ -129,8 +129,8 @@ enum BackupError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: "That file is not a BitChord backup."
-        case .foreignApp: "That backup is from another app."
+        case .unreadable: String(localized: "That file is not a BitChord backup.")
+        case .foreignApp: String(localized: "That backup is from another app.")
         }
     }
 }
@@ -161,7 +161,7 @@ enum BackupSnapshotCodec {
         let version = obj["version"] as? Int ?? 1
         if version > schemaVersion {
             var preview = basePreview(obj: obj, version: version, fileSize: fileSize)
-            preview.refusal = "That snapshot was written by a newer version of BitChord."
+            preview.refusal = String(localized: "That snapshot was written by a newer version of BitChord.")
             return ParsedBackup(
                 kind: .snapshot, rawText: rawText, prefs: [:],
                 listeningData: nil, months: [], preview: preview
@@ -181,20 +181,20 @@ enum BackupSnapshotCodec {
 
         let device = (obj["device"] as? [String: Any]).flatMap(decodeDevice)
         if obj["device"] != nil && device == nil {
-            warnings.append("The device record in this file could not be read.")
+            warnings.append(String(localized: "The device record in this file could not be read."))
         }
         if let kind = obj["kind"] as? String, kind != kindTag {
-            warnings.append("This file is not marked as a device snapshot.")
+            warnings.append(String(localized: "This file is not marked as a device snapshot."))
         }
         if let device {
-            preview.deviceName = device.name.isEmpty ? "Unknown device" : device.name
+            preview.deviceName = device.name.isEmpty ? String(localized: "Unknown device") : device.name
             preview.deviceId = device.deviceId
             if preview.sourceVersion.isEmpty { preview.sourceVersion = device.versionName }
         }
 
         let prefs = obj["prefs"] as? [String: Any] ?? [:]
         if obj["prefs"] != nil && !(obj["prefs"] is [String: Any]) {
-            preview.refusal = "The settings in this file could not be read."
+            preview.refusal = String(localized: "The settings in this file could not be read.")
         }
         let stripped = BackupSecrets.strip(prefs)
         preview.settingsCount = stripped.kept.count
@@ -205,7 +205,7 @@ enum BackupSnapshotCodec {
         if let listeningObj = obj["listening"] {
             guard let data = try? JSONSerialization.data(withJSONObject: listeningObj),
                   let decoded = decodeMonths(from: listeningObj) else {
-                preview.refusal = "The listening history in this file could not be read."
+                preview.refusal = String(localized: "The listening history in this file could not be read.")
                 preview.warnings = warnings
                 return ParsedBackup(
                     kind: .snapshot, rawText: rawText, prefs: prefs,
@@ -230,7 +230,7 @@ enum BackupSnapshotCodec {
         let stripped = BackupSecrets.strip(prefs)
         var preview = basePreview(obj: obj, version: obj["version"] as? Int ?? 1, fileSize: fileSize)
         preview.isLegacy = true
-        preview.deviceName = bare ? "Bare settings file" : "Legacy backup"
+        preview.deviceName = bare ? String(localized: "Bare settings file") : String(localized: "Legacy backup")
         preview.settingsCount = stripped.kept.count
         preview.ignoredSecretKeys = stripped.removed
         var months: [ListeningStore.StoredBucket] = []
@@ -239,11 +239,11 @@ enum BackupSnapshotCodec {
                 months = decoded
                 fillListening(&preview, months: decoded)
             } else {
-                preview.warnings.append("The listening history in this file is in an old shape; it is restored through the legacy path.")
+                preview.warnings.append(String(localized: "The listening history in this file is in an old shape; it is restored through the legacy path."))
             }
         }
         if bare {
-            preview.warnings.append("This file has no BitChord envelope; only settings can be restored from it.")
+            preview.warnings.append(String(localized: "This file has no BitChord envelope; only settings can be restored from it."))
         }
         return ParsedBackup(
             kind: .legacy, rawText: rawText, prefs: prefs,

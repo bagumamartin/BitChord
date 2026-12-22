@@ -71,7 +71,7 @@ final class MacAudioRoutes: NSObject, @unchecked Sendable {
         case kAudioDeviceTransportTypeAirPlay: kind = "AirPlay"
         default: kind = "System"
         }
-        return Snapshot(device: device, name: string(device, kAudioObjectPropertyName) ?? "System output", kind: kind)
+        return Snapshot(device: device, name: string(device, kAudioObjectPropertyName) ?? String(localized: "System output"), kind: kind)
     }
 }
 #endif

@@ -204,14 +204,14 @@ enum ConnectHandshakeError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .unreachable(let why): return "unreachable: \(why)"
-        case .timeout: return "timed out"
-        case .protocolError: return "protocol error"
-        case .version(let v): return "the peer speaks Connect v\(v)"
-        case .unpaired: return "not paired"
-        case .declined: return "pairing declined"
-        case .busy: return "the peer is busy"
-        case .closed(let reason): return "closed: \(reason)"
+        case .unreachable(let why): return String(localized: "unreachable: \(why)")
+        case .timeout: return String(localized: "timed out")
+        case .protocolError: return String(localized: "protocol error")
+        case .version(let v): return String(localized: "the peer speaks Connect v\(v)")
+        case .unpaired: return String(localized: "not paired")
+        case .declined: return String(localized: "pairing declined")
+        case .busy: return String(localized: "the peer is busy")
+        case .closed(let reason): return String(localized: "closed: \(reason)")
         }
     }
 }

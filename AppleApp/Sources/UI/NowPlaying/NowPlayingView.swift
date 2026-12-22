@@ -357,7 +357,7 @@ struct NowPlayingView: View {
             return String(localized: "Playing from \(context)")
         }
         if current.isLocal { return String(localized: "Playing from Local files") }
-        if current.source.hasPrefix("yt:") { return "Playing from YouTube" }
+        if current.source.hasPrefix("yt:") { return String(localized: "Playing from \("YouTube")") }
         guard !current.source.isEmpty else { return nil }
         return String(localized: "Playing from \(current.source)")
     }

@@ -157,8 +157,7 @@ struct DiscordSettingsPage: View {
                             }
                             SettingsField("Name", text: $activityName, prompt: "BitChord")
                         } footer: {
-                            Text(verbatim: "{song_name}, {artist_name}, {album_name}")
-                                + Text(" are replaced with the song’s own.")
+                            Text("\("{song_name}, {artist_name}, {album_name}") are replaced with the song’s own.")
                         }
                         Section("Song Button") {
                             Toggle("Show Button", isOn: $button1Visible.animation())

@@ -212,7 +212,7 @@ struct RootView: View {
             set: { if !$0 { updateChecker.dismiss() } }
         ), presenting: updateChecker.available) { release in
             if let url = IOSUpdateLink.url(ipa: release.download?.url, signer: updateSigner) {
-                Button("Update with " + updateSigner) {
+                Button("Update with \(updateSigner)") {
                     openUpdateURL(url) { accepted in
                         if !accepted { updateDetails = release }
                     }

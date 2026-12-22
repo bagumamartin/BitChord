@@ -214,7 +214,7 @@ final class InnertubeFeed: Sendable {
                         stream.yield(result)
                         if complete { stream.finish() }
                     } catch { stream.finish(throwing: error) }
-                } else if complete { stream.finish(throwing: FeedError(message: message ?? "Feed unavailable")) }
+                } else if complete { stream.finish(throwing: FeedError(message: message ?? String(localized: "Feed unavailable"))) }
             }
             let requestId = home ? HomeBridge.shared.homeProgressive(callback: callback)
                 : HomeBridge.shared.exploreProgressive(callback: callback)

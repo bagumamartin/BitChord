@@ -153,7 +153,7 @@ extension PlaybackController {
                     message: StreamBitrateCapPolicy.unavailableMessage(maxKbps: prefs.maxKbps)
                 )
             }
-            throw InnertubeStreamResolver.StreamError(message: "JioSaavn had no stream")
+            throw InnertubeStreamResolver.StreamError(message: String(localized: "JioSaavn had no stream"))
         }
         if entry.source.hasPrefix("src:") || entry.id.hasPrefix("src:") {
             // An addon search row keeps its own `src:` key rather than a video
@@ -183,7 +183,7 @@ extension PlaybackController {
                     leftover: nil, decisionNote: report.explanation
                 )
             }
-            throw InnertubeStreamResolver.StreamError(message: "That source had no stream")
+            throw InnertubeStreamResolver.StreamError(message: String(localized: "That source had no stream"))
         }
         #if DEBUG
         if entry.source.hasPrefix("dolby-test:") {
@@ -323,7 +323,7 @@ extension PlaybackController {
             await latencyResolved?(source.resolutionAt ?? ProcessInfo.processInfo.systemUptime,
                                    "cold", source.clientName ?? "unknown")
             return ResolveOutcome(source: source, leftover: nil, decisionNote: source.lossless
-                ? "A preferred source supplied verified lossless audio." : report.explanation)
+                ? String(localized: "A preferred source supplied verified lossless audio.") : report.explanation)
         }
 
         let race = PlaybackSourceRace<QualityUpgrade.Candidate, ResolvedSource>(preferPrimary: false)
@@ -338,15 +338,15 @@ extension PlaybackController {
             let source = try await fallback.value
             await latencyResolved?(source.resolutionAt ?? ProcessInfo.processInfo.systemUptime, "cold", source.clientName ?? "YouTube")
             return ResolveOutcome(source: source, leftover: Task { stream },
-                decisionNote: "A preferred copy is waiting for recording verification.")
+                decisionNote: String(localized: "A preferred copy is waiting for recording verification."))
         case .fallback(let source):
             // Preserve the slower substitute lookup for the in-playback quality
             // upgrade path instead of making it delay the first audible sample.
             await latencyResolved?(source.resolutionAt ?? ProcessInfo.processInfo.systemUptime,
                                    "cold", source.clientName ?? "unknown")
             return ResolveOutcome(source: source, leftover: lookup, decisionNote: report.explanation ?? (prefs.canSubstitute
-                ? "Preferred sources did not provide a verified stream before the playback deadline."
-                : "YouTube is the selected source."))
+                ? String(localized: "Preferred sources did not provide a verified stream before the playback deadline.")
+                : String(localized: "YouTube is the selected source.")))
         case .timedOut:
             // The selected YouTube upload carries first sound; the patient
             // lookup stays available to the verified quality-upgrade path.
@@ -355,15 +355,15 @@ extension PlaybackController {
                 await latencyResolved?(source.resolutionAt ?? ProcessInfo.processInfo.systemUptime,
                                        "cold", source.clientName ?? "unknown")
                 return ResolveOutcome(source: source, leftover: lookup, decisionNote: report.explanation ?? (prefs.canSubstitute
-                ? "Preferred sources did not provide a verified stream before the playback deadline."
-                : "YouTube is the selected source."))
+                ? String(localized: "Preferred sources did not provide a verified stream before the playback deadline.")
+                : String(localized: "YouTube is the selected source.")))
             } catch {
                 // The lookup is the first thing to fall back on now, so it is
                 // awaited rather than cancelled.
                 let source = try await recoverRefusedTrack(entry, videoId: videoId, prefs: prefs, lookup: lookup, error: error)
                 await latencyResolved?(ProcessInfo.processInfo.systemUptime, "cold", source.clientName ?? "recovered")
                 return ResolveOutcome(source: source, leftover: nil, decisionNote: source.lossless
-                ? "A preferred source supplied verified lossless audio." : report.explanation)
+                ? String(localized: "A preferred source supplied verified lossless audio.") : report.explanation)
             }
         case .cancelled:
             lookup.cancel()
@@ -381,7 +381,7 @@ extension PlaybackController {
             await latencyResolved?(source.resolutionAt ?? ProcessInfo.processInfo.systemUptime,
                                    "cold", source.clientName ?? "unknown")
             return ResolveOutcome(source: source, leftover: nil, decisionNote: source.lossless
-                ? "A preferred source supplied verified lossless audio." : report.explanation)
+                ? String(localized: "A preferred source supplied verified lossless audio.") : report.explanation)
         }
     }
 
@@ -505,7 +505,7 @@ extension PlaybackController {
                 throw InnertubeStreamResolver.StreamError(message: OfflinePlaybackPolicy.unavailableMessage)
             }
             let exhausted = InnertubeStreamResolver.StreamError(
-                message: "Every client refused this track (\(refusedClients.joined(separator: ", ")))"
+                message: String(localized: "Every client refused this track (\(refusedClients.joined(separator: ", ")))")
             )
             guard refusedClients.count < Self.clientsPerSession else {
                 return try await rebuildAndResolve(after: exhausted)
@@ -854,7 +854,7 @@ extension PlaybackController {
                     }
                 } else {
                     continuation.resume(throwing: InnertubeStreamResolver.StreamError(
-                        message: message ?? "Stream failed"))
+                        message: message ?? String(localized: "Stream failed")))
                 }
             }
             let done = DownloadCallbackAdapter { path, message in
@@ -872,7 +872,7 @@ extension PlaybackController {
                 lock.unlock()
                 if waiting, path == nil {
                     continuation.resume(throwing: InnertubeStreamResolver.StreamError(
-                        message: message ?? "Stream ended before its first bytes"))
+                        message: message ?? String(localized: "Stream ended before its first bytes")))
                     return
                 }
                 if waiting, let path { continuation.resume(returning: path) }

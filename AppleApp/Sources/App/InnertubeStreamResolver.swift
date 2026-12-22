@@ -153,14 +153,14 @@ final class InnertubeStreamResolver: Sendable {
         /// because an account session YouTube has stopped trusting reads the same.
         static func botCheckAdvice(signedIn: Bool) -> String {
             #if os(macOS)
-            let network = "Try another network (a phone hotspot works)"
+            let network = String(localized: "Try another network (a phone hotspot works)")
             #else
-            let network = "Switch between Wi-Fi and mobile data"
+            let network = String(localized: "Switch between Wi-Fi and mobile data")
             #endif
             if signedIn {
-                return "YouTube is asking this network to confirm it isn’t a bot, even with your account signed in, so it isn’t serving audio right now. \(network), or wait a few minutes. If it keeps happening, sign out of YouTube Music in Settings and sign back in."
+                return String(localized: "YouTube is asking this network to confirm it isn’t a bot, even with your account signed in, so it isn’t serving audio right now. \(network), or wait a few minutes. If it keeps happening, sign out of YouTube Music in Settings and sign back in.")
             }
-            return "YouTube is asking this network to confirm it isn’t a bot, so it isn’t serving audio right now. Sign in to YouTube Music in Settings. \(network), or wait a few minutes."
+            return String(localized: "YouTube is asking this network to confirm it isn’t a bot, so it isn’t serving audio right now. Sign in to YouTube Music in Settings. \(network), or wait a few minutes.")
         }
 
         static func say(_ raw: String) -> String {
@@ -171,27 +171,27 @@ final class InnertubeStreamResolver: Sendable {
                 return botCheckAdvice(signedIn: true)
             }
             if said.contains("signed-in playback:") {
-                return "Your signed-in session could not be restored. Check your connection or sign in again."
+                return String(localized: "Your signed-in session could not be restored. Check your connection or sign in again.")
             }
             if said.contains("temporarily unavailable") {
-                return "Playback is temporarily unavailable. Try again shortly."
+                return String(localized: "Playback is temporarily unavailable. Try again shortly.")
             }
             if said.contains("not a bot") {
                 return botCheckAdvice
             }
             if said.contains("sign in") {
-                return "YouTube is asking this device to sign in before it will serve anything. That is YouTube's gate rather than anything to do with the track."
+                return String(localized: "YouTube is asking this device to sign in before it will serve anything. That is YouTube's gate rather than anything to do with the track.")
             }
             if said.contains("needs to be reloaded") || said.contains("page needs") {
-                return "YouTube's player refused this connection. Trying again in a moment usually clears it."
+                return String(localized: "YouTube's player refused this connection. Trying again in a moment usually clears it.")
             }
             if said.contains("unavailable") || said.contains("not available") {
-                return "That track isn’t available right now."
+                return String(localized: "That track isn’t available right now.")
             }
             if said.contains("no signature timestamp") {
-                return "BitChord could not read YouTube’s player, so it could not open a stream. Check the connection and try again."
+                return String(localized: "BitChord could not read YouTube’s player, so it could not open a stream. Check the connection and try again.")
             }
-            return "Couldn’t open a stream for that track."
+            return String(localized: "Couldn’t open a stream for that track.")
         }
     }
 }

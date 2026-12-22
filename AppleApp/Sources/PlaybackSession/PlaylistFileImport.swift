@@ -44,11 +44,11 @@ enum PlaylistFileImport {
         var errorDescription: String? {
             switch self {
             case .unsupportedFormat:
-                return "Choose a CSV or TSV playlist export with track titles and artists."
+                return String(localized: "Choose a CSV or TSV playlist export with track titles and artists.")
             case .noTrackRows:
-                return "The file did not contain any recognizable track rows."
+                return String(localized: "The file did not contain any recognizable track rows.")
             case .tooManyTracks(let count):
-                return "This file contains \(count) tracks. BitChord can import up to 500 tracks at a time; split the file and import each part."
+                return String(localized: "This file contains \(count) tracks. BitChord can import up to 500 tracks at a time; split the file and import each part.")
             }
         }
     }

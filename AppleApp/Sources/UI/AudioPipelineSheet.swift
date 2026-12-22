@@ -871,7 +871,7 @@ struct OutputDeviceSheet: View {
                                 Spacer()
                                 Image(systemName: "checkmark")
                                     .foregroundStyle(.tint)
-                                    .accessibilityLabel("Playing")
+                                    .accessibilityLabel(Text(LocalizedStringResource("Playing (music)", defaultValue: "Playing")))
                             }
                             .accessibilityElement(children: .combine)
                         }

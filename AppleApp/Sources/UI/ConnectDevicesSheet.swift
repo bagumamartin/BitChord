@@ -156,7 +156,7 @@ struct ConnectDevicesSheet: View {
         if let artist = track.artist, !artist.isEmpty {
             parts.append(artist)
         }
-        parts.append(state.playing ? String(localized: "Playing") : String(localized: "Paused"))
+        parts.append(state.playing ? String(localized: "Playing (music)", defaultValue: "Playing") : String(localized: "Paused"))
         parts.append(String(localized: "\(formatMs(state.positionMs)) of \(formatMs(state.durationMs))"))
         return parts.joined(separator: " · ")
     }

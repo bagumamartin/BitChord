@@ -13,8 +13,8 @@ struct AudioSettingsReadout {
     var activeStages: [String] = []
 
     var processingBypass: String? {
-        if appleRenderer { return "Apple’s Dolby renderer is playing this song, so effects are off." }
-        if loaded && outputStarted && bitPerfectActive { return "Bit-perfect output is on, so effects are off." }
+        if appleRenderer { return String(localized: "Apple’s Dolby renderer is playing this song, so effects are off.") }
+        if loaded && outputStarted && bitPerfectActive { return String(localized: "Bit-perfect output is on, so effects are off.") }
         return nil
     }
     func bitPerfectStatus(requested: Bool) -> String {

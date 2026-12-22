@@ -156,7 +156,7 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
         guard let continuation else { return }
         if let error { continuation.resume(throwing: error) }
         else if let filename = record?.filename { continuation.resume(returning: root.appendingPathComponent(filename).path) }
-        else { continuation.resume(throwing: NSError(domain: "Download", code: 4, userInfo: [NSLocalizedDescriptionKey: record?.failure ?? "Download produced no audio file."])) }
+        else { continuation.resume(throwing: NSError(domain: "Download", code: 4, userInfo: [NSLocalizedDescriptionKey: record?.failure ?? String(localized: "Download produced no audio file.")])) }
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let id = downloadTask.taskDescription else { return }

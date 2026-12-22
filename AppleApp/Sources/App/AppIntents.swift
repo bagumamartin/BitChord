@@ -76,17 +76,17 @@ enum BitChordIntentError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptyQuery:
-            "What should BitChord look for?"
+            String(localized: "What should BitChord look for?")
         case .nothingPlaying:
-            "Nothing is playing in BitChord."
+            String(localized: "Nothing is playing in BitChord.")
         case .signedOut:
-            "Sign in to BitChord to like songs."
+            String(localized: "Sign in to BitChord to like songs.")
         case .noResults(let query):
-            "BitChord couldn't find a song for “\(query)”."
+            String(localized: "BitChord couldn't find a song for “\(query)”.")
         case .refused(let message):
             message
         case .noBestPart:
-            "No best part is available for this track."
+            String(localized: "No best part is available for this track.")
         }
     }
 }
@@ -212,7 +212,7 @@ enum AppIntentActions {
         // outcome this call asked for, and reading it after named the wrong one.
         let wasPlaying = controller.isPlaying || controller.isBuffering
         controller.togglePlayPause()
-        return wasPlaying ? "Paused \(current.title)" : "Playing \(current.title)"
+        return wasPlaying ? String(localized: "Paused \(current.title)") : String(localized: "Playing \(current.title)")
     }
 
     /// Play the song Siri resolved, with the search page it came from as the
@@ -262,8 +262,8 @@ enum AppIntentActions {
             throw BitChordIntentError.refused(failure)
         }
         return services.controller.isLiked
-            ? "Liked \(current.title)"
-            : "Removed \(current.title) from Liked Music"
+            ? String(localized: "Liked \(current.title)")
+            : String(localized: "Removed \(current.title) from Liked Music")
     }
 
     /// Add the resolved song to the end of the queue without disturbing what is
@@ -286,7 +286,7 @@ enum AppIntentActions {
         guard let current = controller.current else { throw BitChordIntentError.nothingPlaying }
         guard controller.showsBestPartPill else { throw BitChordIntentError.noBestPart }
         controller.skipToBestPart()
-        return "Skipped to the best part of \(current.title)"
+        return String(localized: "Skipped to the best part of \(current.title)")
     }
 
     /// The playable rows for a term, deduped and capped at a queue's worth.

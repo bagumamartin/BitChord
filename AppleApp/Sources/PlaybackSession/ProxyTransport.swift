@@ -62,7 +62,7 @@ final class ProxyTransport: NSObject {
               let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let mode = doc["mode"] as? String
         else {
-            return .failClosed("Proxy route could not be read")
+            return .failClosed(String(localized: "Proxy route could not be read"))
         }
         switch mode {
         case "direct":
@@ -75,18 +75,18 @@ final class ProxyTransport: NSObject {
             let password = doc["password"] as? String ?? ""
             if proto == "SOCKS5" {
                 return .unsupported(
-                    "SOCKS5 proxies are not supported on Apple platforms; the request was not sent"
+                    String(localized: "SOCKS5 proxies are not supported on Apple platforms; the request was not sent")
                 )
             }
             guard !host.isEmpty, port > 0, port <= 65535 else {
-                return .failClosed("Proxy endpoint is incomplete")
+                return .failClosed(String(localized: "Proxy endpoint is incomplete"))
             }
             return .proxy(
                 protocol: proto, host: host, port: port,
                 username: username, password: password
             )
         default:
-            return .failClosed(doc["message"] as? String ?? "Proxy route is not usable")
+            return .failClosed(doc["message"] as? String ?? String(localized: "Proxy route is not usable"))
         }
     }
 
@@ -114,7 +114,7 @@ final class ProxyTransport: NSObject {
         case .unsupported(let message), .failClosed(let message):
             return message
         case .direct, .proxy:
-            return "Proxy route is not usable"
+            return String(localized: "Proxy route is not usable")
         }
     }
 

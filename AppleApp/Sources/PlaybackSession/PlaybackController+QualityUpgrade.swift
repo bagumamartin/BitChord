@@ -57,7 +57,7 @@ extension PlaybackController {
             outcome.leftover?.cancel()
             resolvedOrigin[entry.id] = outcome.source.origin
             sourceDecisionNotes[entry.id] = outcome.source.origin == .local || outcome.source.origin == .cache
-                ? "Playing saved audio in offline mode."
+                ? String(localized: "Playing saved audio in offline mode.")
                 : OfflinePlaybackPolicy.unavailableMessage
             racingLossless = false
             return
@@ -315,7 +315,7 @@ extension PlaybackController {
                 await MainActor.run { [weak self] in
                     guard let self, self.playGeneration == generation,
                           PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
-                    self.sourceDecisionNotes[mediaId] = "No verified upgrade was found. Playback continues from the original source."
+                    self.sourceDecisionNotes[mediaId] = String(localized: "No verified upgrade was found. Playback continues from the original source.")
                 }
                 return
             }
@@ -540,7 +540,7 @@ extension PlaybackController {
             await MainActor.run { [weak self] in
                 guard let self, self.playGeneration == generation,
                       PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
-                self.sourceDecisionNotes[mediaId] = "The alternative audio did not match the selected recording. Playback continues from the original."
+                self.sourceDecisionNotes[mediaId] = String(localized: "The alternative audio did not match the selected recording. Playback continues from the original.")
                 self.racingLossless = false
             }
             return
@@ -654,7 +654,7 @@ extension PlaybackController {
                 await MainActor.run { [weak self] in
                     guard let self, self.playGeneration == generation,
                           PageSession.generation() == accountGeneration, self.current?.id == mediaId else { return }
-                    self.sourceDecisionNotes[mediaId] = "The alternative audio did not match the current recording closely enough."
+                    self.sourceDecisionNotes[mediaId] = String(localized: "The alternative audio did not match the current recording closely enough.")
                 }
                 return
             }
@@ -699,9 +699,9 @@ extension PlaybackController {
         } catch {
             QualityUpgrade.refuseUpgrades(mediaId)
             QualityUpgrade.forget(mediaId)
-            var explanation = "The alternative stream could not be opened; the original source remains active."
+            var explanation = String(localized: "The alternative stream could not be opened; the original source remains active.")
             if case EngineError.LoadFailed(let detail) = error, detail.contains("PCM alignment") {
-                explanation = "The alternative recording could not be safely aligned; the original source remains active."
+                explanation = String(localized: "The alternative recording could not be safely aligned; the original source remains active.")
             }
             let note = explanation
             await MainActor.run { [weak self] in

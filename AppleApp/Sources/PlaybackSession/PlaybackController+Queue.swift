@@ -653,8 +653,8 @@ extension PlaybackController {
             afterPlayingIndex: playingIndex,
             expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
             message: removedCount == 1
-                ? "Removed \(beforeQueue[adjusted.first!].title)"
-                : "Removed \(removedCount) songs"
+                ? String(localized: "Removed \(beforeQueue[adjusted.first!].title)")
+                : String(localized: "Removed \(removedCount) songs")
         )
         queueUndoManager.record(edit)
         return token
@@ -696,7 +696,7 @@ extension PlaybackController {
             afterQueue: queue,
             afterPlayingIndex: playingIndex,
             expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
-            message: "Queue cleared"
+            message: String(localized: "Queue cleared")
         )
         queueUndoManager.record(edit)
         return token

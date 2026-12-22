@@ -25,7 +25,7 @@ enum AudioDownloadContainer {
 
     static func validate(_ path: String) throws {
         guard fileExtension(at: path) != nil else {
-            throw NSError(domain: "Download", code: 3, userInfo: [NSLocalizedDescriptionKey: "The source returned a playlist or an unsupported file instead of downloadable audio."])
+            throw NSError(domain: "Download", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "The source returned a playlist or an unsupported file instead of downloadable audio.")])
         }
     }
 }

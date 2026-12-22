@@ -205,7 +205,7 @@ final class ConnectManager {
     func connectManual(host: String, port: UInt16) {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            lastError = "Enter the device's address"
+            lastError = String(localized: "Enter the device's address")
             return
         }
         connect(to: Device(
@@ -228,8 +228,8 @@ final class ConnectManager {
         }
         guard let host else {
             lastError = device.serviceName != nil
-                ? "Could not find \(device.name) on this network"
-                : "\(device.name) is not nearby; enter its address manually"
+                ? String(localized: "Could not find \(device.name) on this network")
+                : String(localized: "\(device.name) is not nearby; enter its address manually")
             return
         }
 
@@ -371,7 +371,7 @@ final class ConnectManager {
         if expectingDisconnect {
             expectingDisconnect = false
         } else if !reason.isEmpty {
-            lastError = "Disconnected: \(reason)"
+            lastError = String(localized: "Disconnected: \(reason)")
         }
         refreshConnectedFlags()
         refreshPairedDevices()

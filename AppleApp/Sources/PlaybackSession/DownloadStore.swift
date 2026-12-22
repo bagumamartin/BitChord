@@ -558,7 +558,7 @@ final class DownloadStore {
         let runID = jobs[i].runID
         // Publish the terminal state before cancelling the backend. A callback
         // from the old worker then fails the runID/status guards below.
-        jobs[i].runID = UUID().uuidString; jobs[i].status = .failed; jobs[i].cancelled = true; jobs[i].message = "Cancelled"
+        jobs[i].runID = UUID().uuidString; jobs[i].status = .failed; jobs[i].cancelled = true; jobs[i].message = String(localized: "Cancelled")
         jobs[i].resolved = nil; jobs[i].requiresNetwork = nil; jobs[i].retryAt = nil
         tasks.removeValue(forKey: id)?.cancel()
         taskVersions[id] = nil
@@ -705,7 +705,7 @@ final class DownloadStore {
         } else if let saved = job.resolved {
             hit = saved
         } else {
-            throw DownloadError("Download resolved without rendition metadata")
+            throw DownloadError(String(localized: "Download resolved without rendition metadata"))
         }
         if hit.provider.hasPrefix("custom:") { hit.provider = "custom:" + Self.digest(hit.provider) }
         var cached: String?
@@ -783,7 +783,7 @@ final class DownloadStore {
         }.value
         try Task.checkCancellation()
         guard jobs.contains(where: { $0.id == job.id && $0.runID == job.runID && $0.status == .running }) else { return }
-        guard let hash, let bytes = (try FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber else { throw DownloadError("Incomplete asset") }
+        guard let hash, let bytes = (try FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber else { throw DownloadError(String(localized: "Incomplete asset")) }
         if let artwork {
             let url = job.entry.thumbnailUrl ?? "embedded:\(job.entry.source)|\(job.entry.id)"
             let headers = LocalArtwork.isReference(url) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: url)

@@ -538,7 +538,7 @@ final class AutomixModelStore {
                 changed = true
             case .failed:
                 guard compileEpochs[.beatCoreML, default: 0] == epoch else { return changed }
-                status[.beatCoreML] = .failed("The beat model downloaded but could not be prepared for Core ML.")
+                status[.beatCoreML] = .failed(String(localized: "The beat model downloaded but could not be prepared for Core ML."))
                 return true
             case .discarded:
                 return changed
@@ -565,7 +565,7 @@ final class AutomixModelStore {
                 return AutomixAccelerator(modelURL: destination, identity: spec.sha256)
             case .failed:
                 guard compileEpochs[.beatCoreML, default: 0] == epoch else { return nil }
-                status[.beatCoreML] = .failed("The beat model could not be prepared for Core ML.")
+                status[.beatCoreML] = .failed(String(localized: "The beat model could not be prepared for Core ML."))
                 return nil
             case .discarded:
                 return nil
@@ -707,7 +707,7 @@ final class AutomixModelStore {
                 onChanged?()
             case .failed:
                 guard compileEpochs[.beatCoreML, default: 0] == epoch else { return }
-                status[id] = .failed("The beat model could not be prepared for Core ML.")
+                status[id] = .failed(String(localized: "The beat model could not be prepared for Core ML."))
             case .discarded:
                 return
             }
@@ -853,7 +853,7 @@ final class AutomixModelStore {
                     try? FileManager.default.removeItem(at: compiledDestination(previous: true))
                 case .failed:
                     guard compileEpochs[.beatCoreML, default: 0] == epoch else { return false }
-                    status[id] = .failed("The beat model could not be prepared for Core ML.")
+                    status[id] = .failed(String(localized: "The beat model could not be prepared for Core ML."))
                     return false
                 case .discarded:
                     return false
@@ -874,7 +874,7 @@ final class AutomixModelStore {
             onChanged?()
             return true
         }
-        status[id] = .failed("The downloaded file did not match its checksum and was removed.")
+        status[id] = .failed(String(localized: "The downloaded file did not match its checksum and was removed."))
         onChanged?()
         return false
     }
@@ -964,11 +964,11 @@ final class AutomixModelStore {
     /// Move a verified part into place, record it, and report the resulting status.
     private func installVerified(part: URL, spec: ModelSpec) async -> Status {
         guard sizeOnDisk(of: spec.fileName + ".part") == spec.byteCount else {
-            return .failed("The download was incomplete.")
+            return .failed(String(localized: "The download was incomplete."))
         }
         guard hashMatches(part, spec: spec) else {
             try? FileManager.default.removeItem(at: part)
-            return .failed("The downloaded file did not match its checksum and was removed.")
+            return .failed(String(localized: "The downloaded file did not match its checksum and was removed."))
         }
         let destination = fileURL(for: spec)
         do {
@@ -1005,7 +1005,7 @@ final class AutomixModelStore {
                 guard compileEpochs[.beatCoreML, default: 0] == epoch else { return .notInstalled }
                 records[spec.fileName] = Record(sha256: spec.sha256, bytes: spec.byteCount, installedAt: Date())
                 saveRecords()
-                return .failed("The beat model downloaded but could not be prepared for Core ML.")
+                return .failed(String(localized: "The beat model downloaded but could not be prepared for Core ML."))
             }
         }
         records[spec.fileName] = Record(sha256: spec.sha256, bytes: spec.byteCount, installedAt: Date())
@@ -1161,11 +1161,11 @@ enum AutomixModelError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badStatus(let code):
-            return "The model server answered \(code). Try again in a moment."
+            return String(localized: "The model server answered \(code). Try again in a moment.")
         case .extractionFailed:
-            return "The Core ML archive could not be opened."
+            return String(localized: "The Core ML archive could not be opened.")
         case .noModelInArchive:
-            return "The Core ML archive did not contain a model."
+            return String(localized: "The Core ML archive did not contain a model.")
         }
     }
 }

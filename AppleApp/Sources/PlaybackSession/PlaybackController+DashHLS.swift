@@ -202,7 +202,7 @@ extension PlaybackController {
             renderer.onFailure = { [weak self, weak renderer] in
                 guard let self, self.playGeneration == generation, self.dolbyRenderer === renderer else { return }
                 self.pausePlayback()
-                self.lastError = "The DASH source stopped serving playable audio."
+                self.lastError = String(localized: "The DASH source stopped serving playable audio.")
             }
             prepareNowPlayingForPlayback(entry: entry, duration: info.durationSeconds, position: start)
             let hold = holdAfterLoad

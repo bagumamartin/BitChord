@@ -508,7 +508,7 @@ final class PlaybackController {
             let seconds = sleepSecondsRemaining ?? Int(remaining.rounded())
             return String(format: "%d:%02d", seconds / 60, seconds % 60)
         }
-        return sleepAfterTrack ? "After this song" : nil
+        return sleepAfterTrack ? String(localized: "After this song") : nil
     }
 
     /// Last resolve/upgrade/source decisions, for a UI "Debug log" action.
@@ -829,7 +829,7 @@ final class PlaybackController {
                     self.started = false
                     self.positionTimer?.invalidate()
                     self.positionTimer = nil
-                    self.lastError = "Audio engine failed to start: \(error)"
+                    self.lastError = String(localized: "Audio engine failed to start: \(error)")
                 }
                 throw error
             }
@@ -918,7 +918,7 @@ final class PlaybackController {
     func audioActivationFailed(_ error: Error) {
         nowPlaying.audioSessionUnavailable()
         if isPlaying || isBuffering { pausePlayback(releaseAudioSession: true) }
-        lastError = "Audio session could not activate: \(error)"
+        lastError = String(localized: "Audio session could not activate: \(error)")
     }
 
     /// The output route moved under us — AirPods put down, a device connected,

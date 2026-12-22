@@ -554,7 +554,7 @@ struct PlayingBars: View {
         PlayingBarsLayers(color: color, animated: !reduceMotion)
             .frame(width: 14, height: 11)
             .accessibilityElement()
-            .accessibilityLabel("Playing")
+            .accessibilityLabel(Text(LocalizedStringResource("Playing (music)", defaultValue: "Playing")))
     }
 }
 
@@ -1454,7 +1454,7 @@ enum PlayerParity {
 
     static func debugLog(_ controller: PlaybackController) -> String {
         let dump = controller.debugLogText
-        return dump.isEmpty ? "No debug lines yet." : dump
+        return dump.isEmpty ? String(localized: "No debug lines yet.") : dump
     }
 
     static func lyricsSourceLabel(_ controller: PlaybackController) -> String? {

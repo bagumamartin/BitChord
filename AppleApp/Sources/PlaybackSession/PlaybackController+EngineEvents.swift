@@ -149,8 +149,8 @@ extension PlaybackController {
         guard state != .paused else { return }
         if reason == .error {
             let explanation = PlaybackRecoveryPolicy.renditionChanged(source: source)
-                ? "The selected rendition changed; loading a fresh stream at the same position."
-                : "The audio decoder stopped; requesting a fresh stream at the same position."
+                ? String(localized: "The selected rendition changed; loading a fresh stream at the same position.")
+                : String(localized: "The audio decoder stopped; requesting a fresh stream at the same position.")
             _ = recoverInterruptedStream(source: source, explanation: explanation)
             return
         }
@@ -235,8 +235,8 @@ extension PlaybackController {
             || failures.contains { $0.source == source }
         guard failed else { return false }
         let explanation = renditionChanged
-            ? "The selected rendition changed; loading a fresh stream at the same position."
-            : "Playback was interrupted; requesting a fresh stream at the same position."
+            ? String(localized: "The selected rendition changed; loading a fresh stream at the same position.")
+            : String(localized: "Playback was interrupted; requesting a fresh stream at the same position.")
         return recoverInterruptedStream(source: source, explanation: explanation)
     }
 
