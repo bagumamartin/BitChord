@@ -154,6 +154,12 @@ jobs:
           scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-arm64.dmg "$RUNNER_TEMP/nightly-notes.md" appcast-nightly.xml
           cp appcast-nightly.xml "$RUNNER_TEMP/appcast-nightly.xml"
           rm -f "$key"
+          # The signed copy is safe in RUNNER_TEMP; restore the working tree
+          # so the branch switch below cannot collide with main's own copy of
+          # the file — main carries the last published nightly's appcast while
+          # the tagged checkout carries the one before it, and a dirty file
+          # that differs between the two aborts the checkout.
+          git checkout -- appcast-nightly.xml
           git fetch origin main
           git checkout -B main origin/main
           cp "$RUNNER_TEMP/appcast-nightly.xml" appcast-nightly.xml
