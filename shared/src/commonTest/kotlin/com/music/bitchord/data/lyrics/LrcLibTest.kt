@@ -77,7 +77,7 @@ class LrcLibTest {
     @Test
     fun `settings advertises conditional word sync instead of whole lines only`() {
         assertTrue(LyricsSource.LRCLIB.wordSynced)
-        assertTrue(LyricsSource.LRCLIB.detail.contains("word synced", ignoreCase = true))
+        assertTrue(LyricsSource.LRCLIB.detail.contains("word by word", ignoreCase = true))
         assertTrue(!LyricsSource.LRCLIB.detail.contains("whole lines only", ignoreCase = true))
     }
 

@@ -32,22 +32,22 @@ enum class LyricsSource(
      */
     LRC_RED(
         label = "lrc.red",
-        detail = "Apple Music timings, filed by recording",
+        detail = "Word by word",
         wordSynced = true,
     ),
     BINI_LYRICS(
         label = "BiniLyrics",
-        detail = "Apple Music timings, and the recording's ISRC for everything else",
+        detail = "Word by word, matched to the exact recording",
         wordSynced = true,
     ),
     LYRICS_PLUS(
         label = "LyricsPlus",
-        detail = "Syllable by syllable, on community mirrors",
+        detail = "Syllable by syllable",
         wordSynced = true,
     ),
     PAXSENIX(
         label = "PaxSenix",
-        detail = "Apple Music timings again, on a second host",
+        detail = "Word by word",
         wordSynced = true,
     ),
     /**
@@ -60,7 +60,7 @@ enum class LyricsSource(
      */
     PAXSENIX_SPOTIFY(
         label = "PaxSeniX Spotify",
-        detail = "Spotify's own lyrics, on a second catalogue · needs a key",
+        detail = "Spotify’s lyrics. Needs a key",
         wordSynced = true,
     ),
     /**
@@ -72,7 +72,7 @@ enum class LyricsSource(
      */
     PAXSENIX_MUSIXMATCH(
         label = "PaxSeniX Musixmatch",
-        detail = "Musixmatch again, through a different host · needs a key",
+        detail = "Musixmatch’s lyrics. Needs a key",
         wordSynced = true,
     ),
     /**
@@ -82,12 +82,12 @@ enum class LyricsSource(
      */
     SPICY_LYRICS(
         label = "SpicyLyrics",
-        detail = "Word-synced karaoke timings · needs a key",
+        detail = "Word by word. Needs a key",
         wordSynced = true,
     ),
     BETTER_LYRICS(
         label = "BetterLyrics",
-        detail = "Apple Music timings, word by word",
+        detail = "Word by word",
         wordSynced = true,
     ),
     /**
@@ -99,27 +99,27 @@ enum class LyricsSource(
      */
     BETTER_LYRICS_PORTATO(
         label = "BetterLyrics Portato",
-        detail = "QQ Music karaoke timings, on a second endpoint",
+        detail = "Word by word, strong in Chinese music",
         wordSynced = true,
     ),
     SIMP_MUSIC(
         label = "SimpMusic",
-        detail = "Matched on the video, so never the wrong edit",
+        detail = "Matched to the exact video",
         wordSynced = true,
     ),
     KUGOU(
         label = "KuGou",
-        detail = "Whole lines, strong outside the English catalogue",
+        detail = "Line by line, strong in Asian music",
         wordSynced = false,
     ),
     LRCLIB(
         label = "LRCLIB",
-        detail = "Line or word synced, depending on the submission",
+        detail = "Line by line, sometimes word by word",
         wordSynced = true,
     ),
     MUSIXMATCH(
         label = "Musixmatch",
-        detail = "Whole lines, from the biggest lyrics database there is",
+        detail = "Line by line",
         wordSynced = false,
     ),
     /**
@@ -129,7 +129,7 @@ enum class LyricsSource(
      */
     UNISON(
         label = "Unison",
-        detail = "Community submissions; can be word synced, line synced or plain",
+        detail = "Community lyrics, timed when available",
         wordSynced = true,
     ),
     /**
@@ -143,7 +143,7 @@ enum class LyricsSource(
      */
     YOUTUBE_MUSIC_TIMED(
         label = "YouTube Music Timed",
-        detail = "YouTube Music's own lyrics, line by line, for this video",
+        detail = "Line by line, for this exact video",
         wordSynced = false,
     ),
     /**
@@ -155,7 +155,7 @@ enum class LyricsSource(
      */
     YOUTUBE_TRANSCRIPT(
         label = "YouTube Transcript",
-        detail = "YouTube's own captions for this video, line by line",
+        detail = "From the video’s captions",
         wordSynced = false,
     ),
     /**
@@ -166,7 +166,7 @@ enum class LyricsSource(
      */
     YOUTUBE_MUSIC(
         label = "YouTube Music",
-        detail = "YouTube Music's own lyrics, with no timing",
+        detail = "Not timed",
         wordSynced = false,
     ),
     /**
@@ -180,7 +180,7 @@ enum class LyricsSource(
      */
     GENIUS(
         label = "Genius",
-        detail = "Community database, scraped; no timing, and the first to break",
+        detail = "Community lyrics, not timed",
         wordSynced = false,
     ),
     /**
@@ -190,7 +190,7 @@ enum class LyricsSource(
      */
     MEGALOBIZ(
         label = "Megalobiz",
-        detail = "Scraped community LRC; the long tail, and the first to break",
+        detail = "Community lyrics, line by line",
         wordSynced = false,
     ),
     ;
