@@ -18,7 +18,7 @@ import UniformTypeIdentifiers
 struct MadeForYouView: View {
     /// The page title. "Made for You" by default; a caller embedding the same
     /// mixes under another name passes its own.
-    var navigationTitle: String = "Made for You"
+    var navigationTitle: String = String(localized: "Made for You")
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
     @Environment(\.horizontalSizeClass) private var sizeClass

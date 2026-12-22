@@ -244,9 +244,9 @@ extension NowPlayingView {
 
     var repeatLabel: String {
         switch controller.repeatMode {
-        case .one: "Repeat one"
-        case .all: "Repeat all"
-        case .off: "Repeat off"
+        case .one: String(localized: "Repeat one")
+        case .all: String(localized: "Repeat all")
+        case .off: String(localized: "Repeat off")
         }
     }
 
@@ -331,7 +331,7 @@ extension NowPlayingView {
         }
         if nerd.channels > 0 { parts.append("\(nerd.channels) ch") }
         if let source = controller.playbackSourceName { parts.append(source) }
-        if controller.racingLossless { parts.append("Upgrading Quality") }
+        if controller.racingLossless { parts.append(String(localized: "Upgrading Quality")) }
         if let gain = nerd.loudnessGainDb, gain != 0 {
             parts.append(String(format: "%+.1f dB", gain))
         }

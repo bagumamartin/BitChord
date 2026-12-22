@@ -282,7 +282,7 @@ struct DetailView: View {
                                     shelf: shelf,
                                     items: canShowAll ? Array(cards.prefix(5)) : cards,
                                     onShowAll: canShowAll
-                                        ? { showAllGrid = ShowAllGrid(title: shelf.title, items: cards) }
+                                        ? { showAllGrid = ShowAllGrid(title: shelf.title.localizedLabel, items: cards) }
                                         : nil,
                                     inset: 28
                                 )
@@ -574,7 +574,7 @@ struct DetailView: View {
         // navigation bar's, so the row carries no menu of its own.
         HStack(spacing: isArtist ? 24 : 12) {
             if isArtist {
-                CircleIconButton(icon: Image(.bchShuffle), label: "Shuffle", size: 52, veiled: true) {
+                CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle"), size: 52, veiled: true) {
                     controller.play(
                         page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) },
                         context: page.title, contextID: browseId, shuffleRequested: true, shuffleStart: true,
@@ -597,7 +597,7 @@ struct DetailView: View {
                 let isSub = subscription.map { subscriptionOverride ?? $0.subscribed } ?? false
                 CircleIconButton(
                     icon: Image(systemName: isSub ? "star.fill" : "star"),
-                    label: isSub ? "Unsubscribe" : "Subscribe",
+                    label: isSub ? String(localized: "Unsubscribe") : String(localized: "Subscribe"),
                     size: 52,
                     veiled: true,
                     disabled: subscription == nil || subscribing
@@ -615,7 +615,7 @@ struct DetailView: View {
                         playContext(page)
                     }
                 } else {
-                    CircleIconButton(icon: Image(.bchShuffle), label: "Shuffle") {
+                    CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle")) {
                         playContext(page, shuffled: true)
                     }
                     PlayPill(iconOnly: true, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
@@ -626,7 +626,7 @@ struct DetailView: View {
                 if auth.signedIn, page.libraryPlaylistId != nil {
                     CircleIconButton(
                         icon: Image(systemName: saved ? "checkmark" : "plus"),
-                        label: saved ? "Remove from Library" : "Add to Library",
+                        label: saved ? String(localized: "Remove from Library") : String(localized: "Add to Library"),
                         active: saved,
                         activeColor: tint.accent,
                         disabled: saving
@@ -637,7 +637,7 @@ struct DetailView: View {
 
                 CircleIconButton(
                     icon: Image(systemName: searching ? "xmark" : "magnifyingglass"),
-                    label: searching ? "Close search" : "Search this list",
+                    label: searching ? String(localized: "Close search") : String(localized: "Search this list"),
                     active: searching,
                     activeColor: tint.accent
                 ) {
@@ -678,17 +678,17 @@ struct DetailView: View {
     /// without taking over playback), the collection's download state, and
     /// for a playlist of one's own the management rows.
     private func releaseMoreMenu(_ page: DetailPageModel) -> some View {
-        CircleMenuButton(label: "More actions") {
+        CircleMenuButton(label: String(localized: "More actions")) {
             Button("Play Next") {
                 controller.playNext(page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) })
-                toast.queueNotice("Playing next: \(page.title)")
+                toast.queueNotice(String(localized: "Playing next: \(page.title)"))
             }
             .disabled(page.songs.isEmpty)
             Button("Add to Queue") {
                 for entry in page.songs.map({ toEntry($0, fallbackArt: fallbackArt(page)) }) {
                     controller.addToQueue(entry)
                 }
-                toast.queueNotice("Added \(page.songs.count) tracks to the queue")
+                toast.queueNotice(String(localized: "Added \(page.songs.count) tracks to the queue"))
             }
             .disabled(page.songs.isEmpty)
             Button(pinned ? "Unpin" : "Pin") {
@@ -727,9 +727,9 @@ struct DetailView: View {
 
     private func confirmDelete(_ page: DetailPageModel) {
         toast.requestConfirmation(ConfirmationRequest(
-            title: "Delete this playlist?",
-            message: "“\(page.title)” will be removed from your YouTube Music account. This cannot be undone.",
-            confirm: "Delete Playlist"
+            title: String(localized: "Delete this playlist?"),
+            message: String(localized: "“\(page.title)” will be removed from your YouTube Music account. This cannot be undone."),
+            confirm: String(localized: "Delete Playlist")
         ) {
             Task { await deletePlaylist(page) }
         })
@@ -738,7 +738,7 @@ struct DetailView: View {
     /// Deletes an owned playlist and leaves the dead page behind it.
     private func deletePlaylist(_ page: DetailPageModel) async {
         if let failure = await LibraryActions.deletePlaylist(playlistId: browseId) {
-            toast.show("Couldn't delete it — \(failure)", kind: .failure)
+            toast.show(String(localized: "Couldn't delete it — \(failure)"), kind: .failure)
             return
         }
         NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
@@ -748,7 +748,7 @@ struct DetailView: View {
         NotificationCenter.default.post(
             name: .playlistDeleted, object: nil, userInfo: ["browseId": browseId]
         )
-        toast.show("Deleted \(page.title)")
+        toast.show(String(localized: "Deleted \(page.title)"))
         dismiss()
     }
 
@@ -839,7 +839,7 @@ struct DetailView: View {
             }
             if let monthly = page.monthlyListenerCount, !monthly.isEmpty {
                 let text = monthly.components(separatedBy: " ").first ?? monthly
-                statChip(icon: "waveform", text: "\(text) monthly listeners")
+                statChip(icon: "waveform", text: String(localized: "\(text) monthly listeners"))
             }
         }
     }
@@ -962,8 +962,8 @@ struct DetailView: View {
             // landed, the count is "at least this many" and the length is a
             // fragment, so neither is presented as if it were the total.
             pieces.append(partial
-                ? "\(songs.count)+ songs"
-                : "\(songs.count) \(songs.count == 1 ? "song" : "songs")")
+                ? String(localized: "\(songs.count)+ songs")
+                : Counted.songs(songs.count))
             if !partial {
                 let total = songs.reduce(0) { $0 + durationToSeconds($1.durationText) }
                 if total > 0 { pieces.append(lengthText(total)) }
@@ -991,14 +991,8 @@ struct DetailView: View {
 
     /// "48 minutes", or "1 hour 12 minutes" past the hour.
     private func lengthText(_ seconds: Int) -> String {
-        let minutes = seconds / 60
-        if minutes < 60 {
-            return "\(minutes) \(minutes == 1 ? "minute" : "minutes")"
-        }
-        let hours = minutes / 60
-        let rest = minutes % 60
-        let hourLabel = "\(hours) \(hours == 1 ? "hour" : "hours")"
-        return rest == 0 ? hourLabel : "\(hourLabel) \(rest) minutes"
+        let units: Set<Duration.UnitsFormatStyle.Unit> = seconds < 3_600 ? [.minutes] : [.hours, .minutes]
+        return Duration.seconds(seconds / 60 * 60).formatted(.units(allowed: units, width: .wide))
     }
 
     /// An artist's "Latest release" carousel, which the header promotes to a
@@ -1040,7 +1034,7 @@ struct DetailView: View {
             if auth.signedIn, latestReleaseLibraryId != nil {
                 CircleIconButton(
                     icon: Image(systemName: latestReleaseSaved ? "checkmark" : "plus"),
-                    label: latestReleaseSaved ? "Remove from Library" : "Add to Library",
+                    label: latestReleaseSaved ? String(localized: "Remove from Library") : String(localized: "Add to Library"),
                     size: 40,
                     active: latestReleaseSaved,
                     disabled: savingLatestRelease
@@ -1089,22 +1083,15 @@ struct DetailView: View {
     private func playtimeSummary(_ songs: [DetailPageModel.SongPayload]) -> String {
         // Same rule as the header: a partial list gets a floor, not a total.
         if hasMoreSongs {
-            return "\(songs.count)+ songs"
+            return String(localized: "\(songs.count)+ songs")
         }
-        let count = "\(songs.count) \(songs.count == 1 ? "song" : "songs")"
+        let count = Counted.songs(songs.count)
         let totalSeconds = songs.reduce(0) { sum, s in
             sum + durationToSeconds(s.durationText)
         }
         let minutes = totalSeconds / 60
         guard minutes > 0 else { return count }
-        if minutes < 60 {
-            return "\(count), \(minutes) minutes"
-        } else {
-            let hours = minutes / 60
-            let rest = minutes % 60
-            let hourLabel = "\(hours) \(hours == 1 ? "hour" : "hours")"
-            return rest == 0 ? "\(count), \(hourLabel)" : "\(count), \(hourLabel) \(rest) minutes"
-        }
+        return "\(count), \(lengthText(totalSeconds))"
     }
 
     private func durationToSeconds(_ text: String?) -> Int {
@@ -1335,7 +1322,7 @@ struct DetailView: View {
         let failure = await LibraryActions.addToPlaylist(playlistId: playlistId, videoId: song.videoId)
         guard !Task.isCancelled else { return }
         if let failure {
-            toast.show("Couldn't add it — \(failure)", kind: .failure)
+            toast.show(String(localized: "Couldn't add it — \(failure)"), kind: .failure)
             return
         }
         suggested.removeAll { $0.videoId == song.videoId }
@@ -1345,7 +1332,7 @@ struct DetailView: View {
         }
         self.page = next
         NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
-        toast.show("Added to \(page.title)")
+        toast.show(String(localized: "Added to \(page.title)"))
     }
 
     /// Fills the Suggested section from YouTube Music's radio for this
@@ -1411,16 +1398,16 @@ struct DetailView: View {
         let credit = parts
             .filter { $0 != year && $0 != kindWord && !privacy.contains($0.lowercased()) }
             .joined(separator: ", ")
-        let kindLabel = kindWord ?? {
+        let kindLabel = kindWord?.localizedLabel ?? {
             switch kind(of: page) {
-            case .album: return "Album"
-            case .playlist: return "Playlist"
-            case .artist: return "Artist"
+            case .album: return String(localized: "Album")
+            case .playlist: return String(localized: "Playlist")
+            case .artist: return String(localized: "Artist")
             case .other: return nil
             }
         }()
         let count = page.songs.count
-        let countText = count > 0 ? "\(count) \(count == 1 ? "song" : "songs")" : nil
+        let countText = count > 0 ? Counted.songs(count) : nil
         let meta = [kindLabel, year, countText].compactMap { $0 }.joined(separator: "  ·  ")
         return (credit, meta)
     }
@@ -1565,7 +1552,7 @@ struct DetailView: View {
         guard generation == PageSession.generation(), !Task.isCancelled else { return }
         if let failure {
             saved = wasSaved
-            toast.show("Couldn’t update library: \(failure)", kind: .failure)
+            toast.show(String(localized: "Couldn’t update library: \(failure)"), kind: .failure)
         }
     }
 
@@ -1594,7 +1581,7 @@ struct DetailView: View {
         guard generation == PageSession.generation(), !Task.isCancelled else { return }
         if let failure {
             latestReleaseSaved = wasSaved
-            toast.show("Couldn’t update library: \(failure)", kind: .failure)
+            toast.show(String(localized: "Couldn’t update library: \(failure)"), kind: .failure)
         }
     }
 
@@ -1610,9 +1597,9 @@ struct DetailView: View {
         guard generation == PageSession.generation(), !Task.isCancelled else { return }
         if let failure {
             subscriptionOverride = wasSubscribed
-            toast.show("Couldn’t update subscription: \(failure)", kind: .failure)
+            toast.show(String(localized: "Couldn’t update subscription: \(failure)"), kind: .failure)
         } else {
-            toast.show(next ? "Subscribed to \(artistName)" : "Unsubscribed from \(artistName)")
+            toast.show(next ? String(localized: "Subscribed to \(artistName)") : String(localized: "Unsubscribed from \(artistName)"))
         }
     }
 

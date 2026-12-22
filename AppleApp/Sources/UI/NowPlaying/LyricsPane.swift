@@ -236,7 +236,7 @@ struct LyricsPane: View {
                 VStack(alignment: .leading, spacing: 10) {
                     LyricsSkeleton(fontSize: fontSize, reachesBottom: !sourceVisible)
                         .overlay(alignment: .bottom) { versionButtons }
-                    if sourceVisible { statusRow("Looking for lyrics…", action: nil) }
+                    if sourceVisible { statusRow(String(localized: "Looking for lyrics…"), action: nil) }
                 }
                 .transition(.opacity)
             } else if lines.isEmpty {
@@ -697,7 +697,7 @@ struct LyricsPane: View {
         Task { @MainActor in
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard authorization == .authorized else {
-                photoSaveMessage = "Allow BitChord to add photos in Settings to save this card."
+                photoSaveMessage = String(localized: "Allow BitChord to add photos in Settings to save this card.")
                 showPhotoSaveAlert = true
                 return
             }
@@ -706,9 +706,9 @@ struct LyricsPane: View {
                     let request = PHAssetCreationRequest.forAsset()
                     request.addResource(with: .photo, data: shareImageData, options: nil)
                 }
-                photoSaveMessage = "Saved to Photos."
+                photoSaveMessage = String(localized: "Saved to Photos.")
             } catch {
-                photoSaveMessage = "The share card could not be saved to Photos."
+                photoSaveMessage = String(localized: "The share card could not be saved to Photos.")
             }
             showPhotoSaveAlert = true
         }
@@ -717,21 +717,21 @@ struct LyricsPane: View {
 
     private var attribution: String? {
         guard let sourceLabel, !sourceLabel.isEmpty else { return nil }
-        if alignmentInProgress { return "Lyrics by \(sourceLabel) · aligning locally…" }
-        if alignmentState == .complete { return "Lyrics by \(sourceLabel) · fully synced locally by BitChord" }
-        if alignmentState == .partial { return "Lyrics by \(sourceLabel) · partially synced locally by BitChord" }
+        if alignmentInProgress { return String(localized: "Lyrics by \(sourceLabel) · aligning locally…") }
+        if alignmentState == .complete { return String(localized: "Lyrics by \(sourceLabel) · fully synced locally by BitChord") }
+        if alignmentState == .partial { return String(localized: "Lyrics by \(sourceLabel) · partially synced locally by BitChord") }
         // Claim only what the audio actually timed. "Synced by BitChord" used
         // to appear when a single line matched; a part-timed lyric now says
         // how much, and a pass that matched nothing claims nothing.
         if let coverage = alignedLocally, coverage.timed > 0 {
-            if coverage.fraction >= 0.8 { return "Lyrics by \(sourceLabel) · Synced by BitChord" }
-            return "Lyrics by \(sourceLabel) · BitChord synced \(coverage.timed) of \(coverage.total) lines"
+            if coverage.fraction >= 0.8 { return String(localized: "Lyrics by \(sourceLabel) · Synced by BitChord") }
+            return String(localized: "Lyrics by \(sourceLabel) · BitChord synced \(coverage.timed) of \(coverage.total) lines")
         }
         let document = cache.document(for: lines)
-        guard document.synced else { return "Lyrics by \(sourceLabel) · unsynced" }
+        guard document.synced else { return String(localized: "Lyrics by \(sourceLabel) · unsynced") }
         return document.fullyTimed
-            ? "Lyrics by \(sourceLabel)"
-            : "Lyrics by \(sourceLabel) · partially synced"
+            ? String(localized: "Lyrics by \(sourceLabel)")
+            : String(localized: "Lyrics by \(sourceLabel) · partially synced")
     }
 }
 

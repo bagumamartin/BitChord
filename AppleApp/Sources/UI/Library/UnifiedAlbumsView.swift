@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// The Albums row: saved albums from the signed-in library, then this
 /// device's scanned albums. Same contract as Songs: each half stands alone.
 struct UnifiedAlbumsView: View {
-    var title = "Albums"
+    var title = String(localized: "Albums")
     var onPickFolder: (() -> Void)? = nil
     var hostsWindowControls: Bool = false
     @Environment(AuthController.self) private var auth
@@ -62,7 +62,7 @@ struct UnifiedAlbumsView: View {
                             .padding(.horizontal, inset)
                         #endif
                         if hasCloud {
-                            collectionSection(title: hasDevice ? "Saved Albums" : nil, items: saved)
+                            collectionSection(title: hasDevice ? String(localized: "Saved Albums") : nil, items: saved)
                         }
                         if local.scanned {
                             if hasDevice {

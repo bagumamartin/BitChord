@@ -141,7 +141,7 @@ private struct HomeLayoutEditorRow: View {
             Image(systemName: section.visible ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(section.visible ? Color.accentColor : .secondary)
                 .font(.title3)
-            Text(section.title)
+            Text(section.title.localizedLabel)
                 .foregroundStyle(section.visible ? .primary : .secondary)
                 .lineLimit(1)
             Spacer()
@@ -157,7 +157,7 @@ private struct HomeLayoutEditorRow: View {
             onToggle()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(section.title)
+        .accessibilityLabel(section.title.localizedLabel)
         .accessibilityValue(section.visible ? "Shown" : "Hidden")
         .accessibilityHint(
             isEditing

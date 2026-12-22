@@ -66,6 +66,33 @@ struct TopPick: Codable, Hashable, Identifiable {
     var id: String {
         "\(kind.rawValue):\(browseId ?? seedVideoId ?? moodParams ?? title)"
     }
+
+    // The row is kept between launches, and its captions with it, so the
+    // app's own words are looked up when a card is drawn. A saved row then
+    // follows a change of language.
+
+    /// The line above the title, in the language in use now.
+    var displayEyebrow: String {
+        switch kind {
+        case .personalStation, .newReleaseMix, .discoveryStation:
+            return String(localized: "Made for You")
+        case .mood:
+            return String(localized: "Mood for You")
+        case .artistAndSimilar, .featuredArtist:
+            return String(localized: "Featuring \(artistName ?? title)")
+        case .latestRelease:
+            guard let artistName, !artistName.isEmpty else { return String(localized: "New release") }
+            return String(localized: "New from \(artistName)")
+        }
+    }
+
+    /// The line under the title, in the language in use now.
+    var displaySubtitle: String { mood?.line ?? subtitle }
+
+    /// The mood behind a mood card.
+    var mood: HomeMood? {
+        kind == .mood ? HomeMood.allCases.first { $0.displayName == moodName } : nil
+    }
 }
 
 // MARK: - Mood categories
@@ -103,13 +130,13 @@ enum HomeMood: String, CaseIterable, Codable {
 
     var line: String {
         switch self {
-        case .energy:      return "Upbeat hits to power through"
-        case .relax:       return "Unwind with calm favourites"
-        case .feelingBlue: return "Songs for a quiet moment"
-        case .feelGood:    return "Happy tunes to lift your mood"
-        case .focus:       return "Concentration-friendly picks"
-        case .heartbreak:  return "For when you need a good cry"
-        case .love:        return "Romantic tracks for two"
+        case .energy:      return String(localized: "Upbeat hits to power through")
+        case .relax:       return String(localized: "Unwind with calm favourites")
+        case .feelingBlue: return String(localized: "Songs for a quiet moment")
+        case .feelGood:    return String(localized: "Happy tunes to lift your mood")
+        case .focus:       return String(localized: "Concentration-friendly picks")
+        case .heartbreak:  return String(localized: "For when you need a good cry")
+        case .love:        return String(localized: "Romantic tracks for two")
         }
     }
 
@@ -421,7 +448,7 @@ enum TopPicksBuilder {
             return TopPick(
                 kind: .personalStation,
                 title: "", subtitle: "",
-                eyebrow: "Made for You",
+                eyebrow: String(localized: "Made for You"),
                 imageUrl: supermix.thumbnailUrl,
                 browseId: supermix.browseId
             )
@@ -469,9 +496,9 @@ enum TopPicksBuilder {
         let mood = moodForToday(now: now, random: &random)
         return TopPick(
             kind: .mood,
-            title: mood.displayName,
+            title: mood.displayName.localizedLabel,
             subtitle: mood.line,
-            eyebrow: "Mood for You",
+            eyebrow: String(localized: "Mood for You"),
             moodParams: mood.params,
             moodName: mood.displayName
         )
@@ -482,7 +509,7 @@ enum TopPicksBuilder {
             kind: .newReleaseMix,
             title: mix.title,
             subtitle: mix.subtitle ?? "",
-            eyebrow: "Made for You",
+            eyebrow: String(localized: "Made for You"),
             imageUrl: mix.thumbnailUrl,
             browseId: mix.browseId
         )
@@ -496,7 +523,7 @@ enum TopPicksBuilder {
             kind: .artistAndSimilar,
             title: artist.name,
             subtitle: "",
-            eyebrow: "Featuring \(artist.name)",
+            eyebrow: String(localized: "Featuring \(artist.name)"),
             imageUrl: artist.imageUrl,
             browseId: artist.candidate.browseId,
             seedVideoId: seed.videoId,
@@ -515,7 +542,7 @@ enum TopPicksBuilder {
             kind: .featuredArtist,
             title: artist.name,
             subtitle: artist.page.monthlyListenerCount ?? artist.page.subscriberCountText ?? "",
-            eyebrow: "Featuring \(artist.name)",
+            eyebrow: String(localized: "Featuring \(artist.name)"),
             imageUrl: artist.imageUrl,
             browseId: artist.candidate.browseId,
             seedVideoId: seed.videoId,
@@ -539,7 +566,7 @@ enum TopPicksBuilder {
             return TopPick(
                 kind: .discoveryStation,
                 title: "", subtitle: "",
-                eyebrow: "Made for You",
+                eyebrow: String(localized: "Made for You"),
                 imageUrl: discover.thumbnailUrl,
                 browseId: discover.browseId,
                 excludeVideoIds: excluded.isEmpty ? nil : excluded
@@ -549,7 +576,7 @@ enum TopPicksBuilder {
             return TopPick(
                 kind: .discoveryStation,
                 title: "", subtitle: "",
-                eyebrow: "Made for You",
+                eyebrow: String(localized: "Made for You"),
                 imageUrl: artist.imageUrl,
                 seedVideoId: seed.videoId,
                 seedTitle: seed.title,
@@ -604,7 +631,7 @@ enum TopPicksBuilder {
         TopPick(
             kind: kind,
             title: "", subtitle: "",
-            eyebrow: "Made for You",
+            eyebrow: String(localized: "Made for You"),
             imageUrl: imageUrl,
             seedVideoId: videoId,
             seedTitle: title,
@@ -692,7 +719,7 @@ enum TopPicksBuilder {
             kind: .latestRelease,
             title: best.card.title,
             subtitle: best.card.subtitle ?? "",
-            eyebrow: artist.isEmpty ? "New release" : "New from \(artist)",
+            eyebrow: artist.isEmpty ? String(localized: "New release") : String(localized: "New from \(artist)"),
             imageUrl: best.card.thumbnailUrl,
             browseId: best.card.browseId,
             artistName: artist.isEmpty ? nil : artist,
@@ -701,8 +728,10 @@ enum TopPicksBuilder {
     }
 
     private static func artistFromSubtitle(_ subtitle: String?) -> String {
-        guard let first = subtitle?.components(separatedBy: "•").first else { return "" }
-        return first.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Home writes "Album • Artist": the kind of release comes first.
+        let parts = (subtitle ?? "").components(separatedBy: "•")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return parts.first { !$0.isEmpty && !["Album", "Single", "EP"].contains($0) } ?? ""
     }
 
     private static func yearOf(_ subtitle: String) -> Int {
@@ -978,7 +1007,7 @@ private struct TopPickButton: View {
             // The landing page's top song is a real radio seed. This is the
             // Apple bridge's equivalent of Android's artist Mix target.
             if let entry = seedEntry(for: pick) {
-                controller.playRadio(entry, context: "Top Picks")
+                controller.playRadio(entry, context: String(localized: "Top Picks"))
             } else {
                 await playArtist(pick)
             }
@@ -992,7 +1021,7 @@ private struct TopPickButton: View {
                 await playMix(pick, browseId: browseId)
             } else if let entry = seedEntry(for: pick) {
                 // A radio off a seed track.
-                controller.playRadio(entry, context: "Top Picks")
+                controller.playRadio(entry, context: String(localized: "Top Picks"))
             }
 
         case .discoveryStation:
@@ -1032,14 +1061,14 @@ private struct TopPickButton: View {
             let useUnfiltered = pick.kind == .discoveryStation && filtered.count < 12 && !page.songs.isEmpty
             let entries = (useUnfiltered ? page.songs : filtered).map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
             guard !entries.isEmpty else {
-                toast.show("This mix is empty right now")
+                toast.show(String(localized: "This mix is empty right now"))
                 return
             }
-            let title = pick.title.isEmpty ? "Station" : pick.title
+            let title = pick.title.isEmpty ? String(localized: "Station") : pick.title
             controller.play(entries, context: title, contextID: browseId, shuffleRequested: true, shuffleStart: true)
         } catch {
             AuthController.reportIfSessionExpired(error)
-            toast.show("Couldn't play this mix")
+            toast.show(String(localized: "Couldn't play this mix"))
         }
     }
 
@@ -1057,15 +1086,15 @@ private struct TopPickButton: View {
         }
         if entries.isEmpty {
             if let entry = seedEntry(for: pick) {
-                controller.playRadio(entry, context: "Top Picks")
+                controller.playRadio(entry, context: String(localized: "Top Picks"))
             } else {
-                toast.show("Couldn't play this station")
+                toast.show(String(localized: "Couldn't play this station"))
             }
             return
         }
         controller.play(
             entries,
-            context: "Discovery Station",
+            context: String(localized: "Discovery Station"),
             contextID: pick.id,
             shuffleRequested: true,
             shuffleStart: true
@@ -1077,7 +1106,7 @@ private struct TopPickButton: View {
     private func playArtist(_ pick: TopPick) async {
         guard let browseId = pick.artistBrowseId ?? pick.browseId, !browseId.isEmpty else {
             if let entry = seedEntry(for: pick) {
-                controller.playRadio(entry, context: "Top Picks")
+                controller.playRadio(entry, context: String(localized: "Top Picks"))
             }
             return
         }
@@ -1088,9 +1117,9 @@ private struct TopPickButton: View {
             let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
             if entries.isEmpty {
                 if let entry = seedEntry(for: pick) {
-                    controller.playRadio(entry, context: "Top Picks")
+                    controller.playRadio(entry, context: String(localized: "Top Picks"))
                 } else {
-                    toast.show("This artist has no playable songs right now")
+                    toast.show(String(localized: "This artist has no playable songs right now"))
                 }
                 return
             }
@@ -1104,9 +1133,9 @@ private struct TopPickButton: View {
         } catch {
             AuthController.reportIfSessionExpired(error)
             if let entry = seedEntry(for: pick) {
-                controller.playRadio(entry, context: "Top Picks")
+                controller.playRadio(entry, context: String(localized: "Top Picks"))
             } else {
-                toast.show("Couldn't play this artist")
+                toast.show(String(localized: "Couldn't play this artist"))
             }
         }
     }
@@ -1142,18 +1171,18 @@ private struct TopPickCard: View {
     private var displayTitle: String {
         if pick.kind == .personalStation {
             if let name = listenerName?.split(separator: " ").first, !name.isEmpty {
-                return "\(name)'s Station"
+                return String(localized: "\(name)'s Station")
             }
-            return "Your Station"
+            return String(localized: "Your Station")
         }
-        if pick.kind == .discoveryStation { return "Discovery Station" }
+        if pick.kind == .discoveryStation { return String(localized: "Discovery Station") }
         if pick.kind == .artistAndSimilar {
-            return "\(pick.artistName ?? pick.title) & Similar Artists"
+            return String(localized: "\(pick.artistName ?? pick.title) & Similar Artists")
         }
         if pick.kind == .featuredArtist {
             return pick.artistName ?? pick.title
         }
-        return pick.title
+        return pick.mood?.displayName.localizedLabel ?? pick.title
     }
 
     var body: some View {
@@ -1200,7 +1229,7 @@ private struct TopPickCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(pick.eyebrow)
+                Text(pick.displayEyebrow)
                     .font(Theme.Fonts.tileEyebrow)
                     .foregroundStyle(eyebrowColor)
                     .lineLimit(1)
@@ -1208,8 +1237,8 @@ private struct TopPickCard: View {
                     .font(Theme.Fonts.tileTitle)
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                if !pick.subtitle.isEmpty {
-                    Text(pick.subtitle)
+                if !pick.displaySubtitle.isEmpty {
+                    Text(pick.displaySubtitle)
                         .font(Theme.Fonts.itemSubtitle)
                         .foregroundStyle(.white.opacity(0.78))
                         .lineLimit(2)
@@ -1236,8 +1265,8 @@ private struct TopPickCard: View {
         .contentShape(.rect)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(pick.eyebrow), \(displayTitle)")
-        .accessibilityHint(pick.subtitle)
+        .accessibilityLabel("\(pick.displayEyebrow), \(displayTitle)")
+        .accessibilityHint(pick.displaySubtitle)
     }
 
     private var eyebrowColor: Color {

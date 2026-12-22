@@ -11,12 +11,12 @@ struct PlaybackQualityBadge: Equatable {
     /// What is happening to the quality, apart from what is playing. The title
     /// stays the measured format throughout: a search is not a result.
     var activity: String? {
-        if upgraded { return "Upgraded" }
+        if upgraded { return String(localized: "Upgraded") }
         // Nothing is measured yet, so the title already says it.
-        return searching && title != Self.unmeasured ? "Finding better quality" : nil
+        return searching && title != Self.unmeasured ? String(localized: "Finding better quality") : nil
     }
 
-    private static let unmeasured = "Upgrading Quality"
+    private static let unmeasured = String(localized: "Upgrading Quality")
 
     /// The measured badge, with the state of the search for a better copy.
     static func resolve(codec: String, kbps: Int, depth: Int, rate: Int, source: String?,
@@ -38,10 +38,10 @@ struct PlaybackQualityBadge: Equatable {
         }
         if lossless {
             let high = depth > 16 || rate > 48_000
-            return Self(title: high ? "Hi-Res Lossless" : "Lossless", symbol: "waveform", premium: true)
+            return Self(title: high ? String(localized: "Hi-Res Lossless") : String(localized: "Lossless"), symbol: "waveform", premium: true)
         }
         if name == "live hls" { return Self(title: "Live HLS", symbol: "antenna.radiowaves.left.and.right") }
-        if kbps >= 256 { return Self(title: "High quality", symbol: "headphones") }
+        if kbps >= 256 { return Self(title: String(localized: "High quality"), symbol: "headphones") }
         if codec.isEmpty && searching { return Self(title: unmeasured, symbol: "waveform", searching: true) }
         let title = [source, codec].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return title.isEmpty ? nil : Self(title: title, symbol: "headphones")

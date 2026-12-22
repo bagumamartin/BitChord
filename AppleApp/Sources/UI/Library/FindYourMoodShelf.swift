@@ -301,7 +301,7 @@ struct FindYourMoodTile: View {
                 .frame(width: side, height: side)
                 .clipShape(.rect(cornerRadius: 12, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
-                Text(mood.displayName)
+                Text(mood.displayName.localizedLabel)
                     .font(Theme.Fonts.itemTitle)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -318,7 +318,7 @@ struct FindYourMoodTile: View {
         .onHover { hovering = $0 }
         .modifier(MacCardHoverLift())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(mood.displayName)
+        .accessibilityLabel(mood.displayName.localizedLabel)
         .accessibilityHint("Plays this mood")
         .accessibilityAddTraits(.isButton)
     }

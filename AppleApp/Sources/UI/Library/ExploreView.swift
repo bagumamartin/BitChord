@@ -205,7 +205,7 @@ private struct MoodTile: View {
                 startPoint: .top,
                 endPoint: .init(x: 0.5, y: 0.62)
             )
-            Text(category.title)
+            Text(category.title.localizedLabel)
                 .font(.headline.bold())
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.35), radius: 6, x: 0, y: 1)
@@ -216,7 +216,7 @@ private struct MoodTile: View {
         .aspectRatio(1.72, contentMode: .fit)
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .contentShape(.rect(cornerRadius: 18, style: .continuous))
-        .accessibilityLabel(category.title)
+        .accessibilityLabel(category.title.localizedLabel)
     }
 }
 

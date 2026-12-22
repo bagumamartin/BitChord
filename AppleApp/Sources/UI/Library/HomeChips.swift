@@ -200,7 +200,7 @@ private struct HomeChipItem: View {
 
     var body: some View {
         Button(action: onTap) {
-            Text(title)
+            Text(title.localizedLabel)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
                 .padding(.horizontal, 14)

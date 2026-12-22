@@ -46,7 +46,7 @@ enum ListeningPeriod: String, CaseIterable, Sendable, Identifiable {
         let cal = Calendar.current
         switch self {
         case .thisWeek:
-            guard let start = Self.weekStart(now) else { return "This Week" }
+            guard let start = Self.weekStart(now) else { return String(localized: "This Week") }
             let fmt = DateFormatter()
             fmt.dateFormat = "d MMM"
             return "\(fmt.string(from: start)) – \(fmt.string(from: now))"
@@ -57,7 +57,7 @@ enum ListeningPeriod: String, CaseIterable, Sendable, Identifiable {
         case .thisYear:
             return String(cal.component(.year, from: now))
         case .allTime:
-            return "All Time"
+            return String(localized: "All Time")
         }
     }
 }

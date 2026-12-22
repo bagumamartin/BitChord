@@ -513,7 +513,7 @@ private struct RecentsPage: View {
                         .foregroundStyle(.secondary)
                     Button("Retry") { Task { await load(force: true) } }
                 }
-                ShelfTrackGrid(cards: history.isEmpty ? latest : history, context: "Recents")
+                ShelfTrackGrid(cards: history.isEmpty ? latest : history, context: String(localized: "Recents"))
                 if loading && history.isEmpty { ProgressView() }
             }
             .padding(.horizontal, 24)

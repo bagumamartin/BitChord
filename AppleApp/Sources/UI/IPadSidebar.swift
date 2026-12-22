@@ -76,7 +76,7 @@ struct IPadSidebarFooter: View {
     var body: some View {
         HStack(spacing: 10) {
             TopBarAccountButton()
-            Text(auth.signedIn ? (auth.accountName ?? "Account") : "Not signed in")
+            Text(auth.signedIn ? (auth.accountName ?? String(localized: "Account")) : String(localized: "Not signed in"))
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(auth.signedIn ? .primary : .secondary)
                 .lineLimit(1)

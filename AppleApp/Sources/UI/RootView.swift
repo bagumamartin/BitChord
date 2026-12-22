@@ -556,7 +556,7 @@ struct RootView: View {
                     // page and the iPad sidebar: YouTube's own playlist of
                     // what was liked, which the account's list leaves out.
                     if auth.signedIn {
-                        macPlaylistRow(id: "VLLM", title: "Liked Music") {
+                        macPlaylistRow(id: "VLLM", title: String(localized: "Liked Music")) {
                             LikedMusicArtwork(side: 20, cornerRadius: 4, symbolScale: 0.5)
                         }
                     }

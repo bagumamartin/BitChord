@@ -83,7 +83,7 @@ struct SourceHealthSnapshot {
               let listing = try? JSONDecoder().decode(Listing.self, from: bytes),
               Set(listing.sources.map(\.id)).count == listing.sources.count,
               listing.sources.allSatisfy({ !$0.id.isEmpty }) else {
-            loadError = configs.isEmpty ? "Sources could not be loaded. Try again." : "Sources could not be refreshed. Showing the last loaded list."
+            loadError = configs.isEmpty ? String(localized: "Sources could not be loaded. Try again.") : String(localized: "Sources could not be refreshed. Showing the last loaded list.")
             return false
         }
         let previous = Dictionary(uniqueKeysWithValues: configs.map { ($0.id, $0) })

@@ -351,15 +351,15 @@ struct NowPlayingView: View {
         guard !hideSongStatus, let current = controller.current else { return nil }
         if controller.resolvedOrigin[current.id] == .substitute,
            let source = controller.playbackSourceName {
-            return "Playing from \(source)"
+            return String(localized: "Playing from \(source)")
         }
         if let context = controller.playbackContext, !context.isEmpty {
-            return "Playing from \(context)"
+            return String(localized: "Playing from \(context)")
         }
-        if current.isLocal { return "Playing from Local files" }
+        if current.isLocal { return String(localized: "Playing from Local files") }
         if current.source.hasPrefix("yt:") { return "Playing from YouTube" }
         guard !current.source.isEmpty else { return nil }
-        return "Playing from \(current.source)"
+        return String(localized: "Playing from \(current.source)")
     }
 
     // ---- Shared pieces ------------------------------------------------------

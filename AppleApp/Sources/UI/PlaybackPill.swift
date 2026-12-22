@@ -189,12 +189,12 @@ struct PlaybackPill: View {
         let compact = pillWidth < 860
         return HStack(spacing: tight ? 10 : 16) {
             HStack(spacing: 4) {
-                pillButton("Shuffle", system: "shuffle") {
+                pillButton(String(localized: "Shuffle"), system: "shuffle") {
                     controller.toggleShuffle()
                 }
                 .foregroundStyle(controller.shuffleEnabled ? Color.accentColor : .primary)
 
-                pillButton("Previous", system: "backward.fill") {
+                pillButton(String(localized: "Previous"), system: "backward.fill") {
                     controller.previous()
                 }
                 .disabled(!controller.canPlayPrevious)
@@ -213,7 +213,7 @@ struct PlaybackPill: View {
                     .accessibilityLabel("Pause playback while loading")
                 } else {
                     pillButton(
-                        controller.isPlaying ? "Pause" : "Play",
+                        controller.isPlaying ? String(localized: "Pause") : String(localized: "Play"),
                         system: controller.isPlaying ? "pause.fill" : "play.fill",
                         glyph: 17
                     ) {
@@ -222,7 +222,7 @@ struct PlaybackPill: View {
                     .disabled(controller.current == nil)
                 }
 
-                pillButton("Next", system: "forward.fill") {
+                pillButton(String(localized: "Next"), system: "forward.fill") {
                     controller.next()
                 }
                 .disabled(!controller.canPlayNext)
@@ -492,7 +492,7 @@ struct PlaybackPill: View {
     private var info: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                Text(controller.current?.title ?? "Not Playing")
+                Text(controller.current?.title ?? String(localized: "Not Playing"))
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(controller.current == nil ? .secondary : .primary)
                     .lineLimit(1)
@@ -502,7 +502,7 @@ struct PlaybackPill: View {
             }
             // Inline there is room for the title alone, as in Music.
             if !inline {
-                Text(controller.current?.artist ?? "Music you start appears here")
+                Text(controller.current?.artist ?? String(localized: "Music you start appears here"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -511,8 +511,8 @@ struct PlaybackPill: View {
     }
 
     private var miniPlayerAccessibilityLabel: String {
-        var parts = [controller.current?.title ?? "Not Playing", controller.current?.artist ?? ""]
-        if controller.current?.videoId != nil { parts.append(controller.isLiked ? "Starred" : "Not starred") }
+        var parts = [controller.current?.title ?? String(localized: "Not Playing"), controller.current?.artist ?? ""]
+        if controller.current?.videoId != nil { parts.append(controller.isLiked ? String(localized: "Starred") : String(localized: "Not starred")) }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -568,9 +568,9 @@ struct PlaybackPill: View {
     /// Spoken, the count is the whole point of the control; drawn, it would cost the
     /// pill its symmetry for something the badge already says.
     private func partyHelp(_ party: PartyStore) -> String {
-        guard party.inParty else { return "Listen together" }
+        guard party.inParty else { return String(localized: "Listen together") }
         let count = party.state.members.count
-        return count > 1 ? "Listening together · \(count)" : "Listening together"
+        return count > 1 ? String(localized: "Listening together · \(count)") : String(localized: "Listening together")
     }
 
     /// Track actions open as a native menu anchored to this button. It stays tied

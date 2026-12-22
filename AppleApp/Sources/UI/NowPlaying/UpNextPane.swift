@@ -149,7 +149,7 @@ struct UpNextPane: View {
                                 .listRowSeparator(.hidden)
                         }
                         if !filteredHistoryRows.isEmpty {
-                            sectionHeader(Text("Previously Played"), accessibilityTitle: "Previously Played", count: filteredHistoryRows.count, expanded: $historyExpanded, section: .history)
+                            sectionHeader(Text("Previously Played"), accessibilityTitle: String(localized: "Previously Played"), count: filteredHistoryRows.count, expanded: $historyExpanded, section: .history)
                             if historyExpanded {
                                 ForEach(filteredHistoryRows) { item in
                                     historyQueueRow(item)
@@ -738,17 +738,17 @@ struct UpNextPane: View {
     private var repeatAccessibilityValue: String {
         switch controller.repeatMode {
         case .off: "Off"
-        case .all: "Repeat all"
-        case .one: "Repeat one"
+        case .all: String(localized: "Repeat all")
+        case .one: String(localized: "Repeat one")
         }
     }
 
     /// macOS tooltip for the Repeat pill, naming the current cycle step.
     private var repeatHelpText: String {
         switch controller.repeatMode {
-        case .off: "Repeat off"
-        case .all: "Repeat all"
-        case .one: "Repeat one"
+        case .off: String(localized: "Repeat off")
+        case .all: String(localized: "Repeat all")
+        case .one: String(localized: "Repeat one")
         }
     }
 
@@ -921,7 +921,7 @@ struct UpNextPane: View {
         .listRowSeparator(.hidden)
         // Top spacing belongs only to the row insets; adding content padding too doubles the gap.
         .listRowInsets(EdgeInsets(top: topPadding, leading: 0, bottom: 6, trailing: 0))
-        .accessibilityLabel("\(accessibilityTitle), \(count) tracks, \(expanded.wrappedValue ? "expanded" : "collapsed")")
+        .accessibilityLabel("\(accessibilityTitle), \(count) tracks, \(expanded.wrappedValue ? String(localized: "expanded") : String(localized: "collapsed"))")
     }
 
     /// Upcoming rows grouped by their actual tier, never by a suffix boundary.
@@ -942,7 +942,7 @@ struct UpNextPane: View {
                 .artworkDockRest(entry: controller.current, side: 56, radius: 8)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(controller.current?.title ?? "Nothing playing")
+                    Text(controller.current?.title ?? String(localized: "Nothing playing"))
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -960,7 +960,7 @@ struct UpNextPane: View {
                 GlassCircleButton(
                     system: controller.isLiked ? "star.fill" : "star",
                     selected: controller.isLiked,
-                    label: controller.isLiked ? "Remove Like" : "Like"
+                    label: controller.isLiked ? String(localized: "Remove Like") : String(localized: "Like")
                 ) { controller.toggleLike() }
             }
             Menu {

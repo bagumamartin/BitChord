@@ -70,7 +70,7 @@ struct ShelfCollectionView: View {
                 .padding(.bottom, 90)
             }
         }
-        .navigationTitle(title ?? shelf.title)
+        .navigationTitle((title ?? shelf.title).localizedLabel)
         .task { if results.isEmpty { await load(nil) } }
     }
 

@@ -37,7 +37,7 @@ struct VideoTheaterView: View {
                 VStack(spacing: 0) {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(controller.current?.title ?? "Music Video")
+                            Text(controller.current?.title ?? String(localized: "Music Video"))
                                 .font(.headline)
                                 .lineLimit(1)
                             Text(controller.current?.artist ?? "")

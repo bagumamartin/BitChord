@@ -36,7 +36,7 @@ extension NowPlayingView {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(controller.current?.title ?? "Nothing playing")
+                    Text(controller.current?.title ?? String(localized: "Nothing playing"))
                         .font(.headline.weight(.semibold))
                         .lineLimit(1)
                     if controller.current?.isExplicit == true {
@@ -55,13 +55,13 @@ extension NowPlayingView {
                 GlassCircleButton(
                     system: controller.isLiked ? "star.fill" : "star",
                     selected: controller.isLiked,
-                    label: controller.isLiked ? "Remove Like" : "Like"
+                    label: controller.isLiked ? String(localized: "Remove Like") : String(localized: "Like")
                 ) { controller.toggleLike() }
             }
             GlassCircleButton(
                 system: controller.singLevel > 0.001 ? "mic.slash.fill" : "mic",
                 selected: controller.singLevel > 0.001,
-                label: "Sing"
+                label: String(localized: "Sing")
             ) { showSing = true }
             .help("Adjust vocal reduction")
             .sheet(isPresented: $showSing) {
@@ -75,7 +75,7 @@ extension NowPlayingView {
                 // lyric — and becomes the way out while lines are picked.
                 GlassCircleButton(
                     system: sharePicking ? "xmark" : "square.and.arrow.up",
-                    label: sharePicking ? "Stop picking lyrics" : "Share lyrics"
+                    label: sharePicking ? String(localized: "Stop picking lyrics") : String(localized: "Share lyrics")
                 ) {
                     Haptics.play(.tap)
                     sharePicking.toggle()

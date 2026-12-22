@@ -30,7 +30,7 @@ struct AccountIntegrationsView: View {
                     HStack(spacing: 14) {
                         Avatar(url: auth.accountPhotoUrl, name: auth.accountName ?? "", side: 44)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(auth.accountName ?? "Signed In").font(.headline)
+                            Text(auth.accountName ?? String(localized: "Signed In")).font(.headline)
                             if let email = auth.accountEmail, !email.isEmpty {
                                 Text(email).font(.footnote).foregroundStyle(.secondary)
                             }

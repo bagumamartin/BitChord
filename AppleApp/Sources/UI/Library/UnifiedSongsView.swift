@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 /// device's scanned songs below. Either half alone is a complete page, so
 /// the row is never the empty "choose a folder" wall it used to be.
 struct UnifiedSongsView: View {
-    var title = "Songs"
+    var title = String(localized: "Songs")
     var onPickFolder: (() -> Void)? = nil
     var hostsWindowControls: Bool = false
     @Environment(PlaybackController.self) private var controller
@@ -180,7 +180,7 @@ struct UnifiedSongsView: View {
                                         SongRow(
                                             entry: QueueEntry.from(track),
                                             play: {
-                                                controller.play(local.visibleTracks.map(QueueEntry.from), at: index, context: "On Device", contextID: "local:songs")
+                                                controller.play(local.visibleTracks.map(QueueEntry.from), at: index, context: String(localized: "On Device"), contextID: "local:songs")
                                             },
                                             playNext: { controller.playNext(QueueEntry.from(track)) },
                                             addToQueue: { controller.addToQueue(QueueEntry.from(track)) }

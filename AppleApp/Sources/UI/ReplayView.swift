@@ -26,7 +26,7 @@ struct ReplayModel {
     var cards: [ReplayHeroCard] {
         var list: [ReplayHeroCard] = [
             ReplayHeroCard(
-                label: "Minutes listened",
+                label: String(localized: "Minutes listened"),
                 value: Self.grouped(summary.minutes),
                 detail: "\(Self.plays(summary.totalPlays)) · \(summary.label)",
                 artwork: summary.songs.first?.art,
@@ -35,7 +35,7 @@ struct ReplayModel {
         ]
         if let artist = summary.artists.first {
             list.append(ReplayHeroCard(
-                label: "Top artist",
+                label: String(localized: "Top artist"),
                 value: artist.name,
                 detail: "\(Self.formatListening(artist.ms)) · \(Self.plays(artist.plays))",
                 artwork: summary.songs.first { $0.artist == artist.name }?.art,
@@ -44,7 +44,7 @@ struct ReplayModel {
         }
         if let song = summary.songs.first {
             list.append(ReplayHeroCard(
-                label: "Top song",
+                label: String(localized: "Top song"),
                 value: song.title,
                 detail: "\(song.artist) · \(Self.plays(song.plays))",
                 artwork: song.art,
@@ -53,7 +53,7 @@ struct ReplayModel {
         }
         if let album = summary.albums.first {
             list.append(ReplayHeroCard(
-                label: "Top album",
+                label: String(localized: "Top album"),
                 value: album.name,
                 detail: "\(Self.formatListening(album.ms)) · \(Self.plays(album.plays))",
                 artwork: summary.songs.first { $0.album == album.name }?.art,
@@ -83,9 +83,9 @@ struct ReplayModel {
 
     static func formatListening(_ ms: Double) -> String {
         let minutes = Int(ms / 60_000)
-        if minutes < 60 { return "\(minutes) min" }
-        if minutes < 1_440 { return "\(minutes / 60) hr \(minutes % 60) min" }
-        return "\(grouped(minutes)) min"
+        // Past a day the total stays in minutes, the figure the page is about.
+        let units: Set<Duration.UnitsFormatStyle.Unit> = (60..<1_440).contains(minutes) ? [.hours, .minutes] : [.minutes]
+        return Duration.seconds(minutes * 60).formatted(.units(allowed: units, width: .abbreviated))
     }
 
     static func grouped(_ value: Int) -> String {
@@ -96,7 +96,7 @@ struct ReplayModel {
 
     /// "1 play" against "7 plays" — the card footer misreads with a bare plural.
     static func plays(_ count: Int) -> String {
-        count == 1 ? "1 play" : "\(count) plays"
+        Counted.plays(count)
     }
 
     /// The hour of the day with the most listening, or nil when the period has
@@ -112,10 +112,12 @@ struct ReplayModel {
     /// sentence reads "around midnight" rather than "around 12 AM".
     static func formatHour(_ hour: Int) -> String {
         switch hour {
-        case 0: return "midnight"
-        case 12: return "midday"
-        case 1...11: return "\(hour) AM"
-        default: return "\(hour - 12) PM"
+        case 0: return String(localized: "midnight")
+        case 12: return String(localized: "midday")
+        default:
+            // "3 PM" or "15", as the reader's own clock has it.
+            let date = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) ?? Date()
+            return date.formatted(.dateTime.hour())
         }
     }
 
@@ -252,12 +254,12 @@ struct ReplayView: View {
                     Button {
                         storyPage = .intro
                     } label: {
-                        actionRow(system: "play.fill", title: "Play your Replay")
+                        actionRow(system: "play.fill", title: String(localized: "Play your Replay"))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 24)
 
-                    chart("Top songs", rows: model.summary.songs.prefix(10).map {
+                    chart(String(localized: "Top songs"), rows: model.summary.songs.prefix(10).map {
                         ReplayChartRow(id: $0.id, rank: 0, title: $0.title, subtitle: $0.artist, art: $0.art, ms: $0.ms)
                     }) { row in
                         if let song = model.summary.songs.first(where: { $0.id == row.id }) {
@@ -270,7 +272,7 @@ struct ReplayView: View {
                             ], at: 0)
                         }
                     }
-                    chart("Top artists", rows: model.summary.artists.prefix(10).enumerated().map {
+                    chart(String(localized: "Top artists"), rows: model.summary.artists.prefix(10).enumerated().map {
                         ReplayChartRow(
                             id: $0.element.id, rank: $0.offset, title: $0.element.name,
                             subtitle: $0.element.sub, art: $0.element.art, ms: $0.element.ms
@@ -280,7 +282,7 @@ struct ReplayView: View {
                             appModel.pendingDetail = .detail(browseId: id, title: artist.name)
                         }
                     }
-                    chart("Top albums", rows: model.summary.albums.prefix(10).enumerated().map {
+                    chart(String(localized: "Top albums"), rows: model.summary.albums.prefix(10).enumerated().map {
                         ReplayChartRow(
                             id: $0.element.id, rank: $0.offset, title: $0.element.name,
                             subtitle: $0.element.sub, art: $0.element.art, ms: $0.element.ms
@@ -291,7 +293,7 @@ struct ReplayView: View {
                         }
                     }
                     if !model.summary.genres.isEmpty {
-                        chart("Top genres", rows: model.summary.genres.prefix(10).enumerated().map {
+                        chart(String(localized: "Top genres"), rows: model.summary.genres.prefix(10).enumerated().map {
                             ReplayChartRow(
                                 id: $0.element.id, rank: $0.offset, title: $0.element.name,
                                 subtitle: nil, art: nil, ms: $0.element.ms
@@ -304,7 +306,7 @@ struct ReplayView: View {
                     Button {
                         shareItem = ReplayShareItem(model: model, page: nil)
                     } label: {
-                        actionRow(system: "square.and.arrow.up", title: "Share my Replay")
+                        actionRow(system: "square.and.arrow.up", title: String(localized: "Share my Replay"))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 24)
@@ -350,16 +352,16 @@ struct ReplayView: View {
                 .padding(.top, 8)
 
             HStack(spacing: 10) {
-                statTile("Songs", summary.distinctSongs)
-                statTile("Artists", summary.distinctArtists)
-                statTile("Albums", summary.distinctAlbums)
+                statTile(String(localized: "Songs"), summary.distinctSongs)
+                statTile(String(localized: "Artists"), summary.distinctArtists)
+                statTile(String(localized: "Albums"), summary.distinctAlbums)
             }
 
             if let peak {
-                note("You listen most around \(ReplayModel.formatHour(peak)).")
+                note(String(localized: "You listen most around \(ReplayModel.formatHour(peak))."))
             }
             if let day = summary.busiestDay, summary.busiestDayMs > 0 {
-                note("Your biggest day was \(ReplayModel.formatDay(day)) with \(ReplayModel.formatListening(summary.busiestDayMs)) of listening.")
+                note(String(localized: "Your biggest day was \(ReplayModel.formatDay(day)) with \(ReplayModel.formatListening(summary.busiestDayMs)) of listening."))
             }
         }
         .padding(.horizontal, 24)
@@ -442,7 +444,7 @@ struct ReplayView: View {
 
     private func reload() {
         let name = auth.accountName ?? ""
-        model = ReplayModel.load(period: period, holder: name.isEmpty ? "You" : name)
+        model = ReplayModel.load(period: period, holder: name.isEmpty ? String(localized: "You") : name)
         let artists = model.summary.artists.map(\.name)
         Task {
             await ArtistFacts.shared.warmup(artists: artists)
@@ -624,7 +626,7 @@ struct ReplayCreditCardView: View {
         var parts = ["\(card.label): \(card.value)"]
         if let detail = card.detail, !detail.isEmpty { parts.append(detail) }
         parts.append(holder)
-        if let memberSince { parts.append("Member since \(memberSince)") }
+        if let memberSince { parts.append(String(localized: "Member since \(memberSince)")) }
         return parts.joined(separator: ". ")
     }
 }
@@ -639,7 +641,7 @@ struct ReplayHeroSection: View {
     /// Inset only the content so scrolling reaches both edges.
     var inset: CGFloat = 24
     @Environment(AuthController.self) private var auth
-    @State private var model = ReplayModel.load(period: .thisYear, holder: "You")
+    @State private var model = ReplayModel.load(period: .thisYear, holder: String(localized: "You"))
 
     var body: some View {
         Group {
@@ -670,13 +672,13 @@ struct ReplayHeroSection: View {
 
     private func reload() {
         let name = auth.accountName ?? ""
-        model = ReplayModel.load(period: .thisYear, holder: name.isEmpty ? "You" : name)
+        model = ReplayModel.load(period: .thisYear, holder: name.isEmpty ? String(localized: "You") : name)
     }
 }
 
 struct ReplayBanner: View {
     var onOpen: () -> Void
-    @State private var model = ReplayModel.load(period: .thisYear, holder: "You")
+    @State private var model = ReplayModel.load(period: .thisYear, holder: String(localized: "You"))
 
     var body: some View {
         Button(action: onOpen) {
@@ -706,14 +708,14 @@ struct ReplayBanner: View {
             .clipShape(.rect(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onAppear { model = ReplayModel.load(period: .thisYear, holder: "You") }
+        .onAppear { model = ReplayModel.load(period: .thisYear, holder: String(localized: "You")) }
     }
 
     private var bannerDetail: String {
         if model.summary.isEmpty {
-            return "Top songs, artists, albums and genres, counted on this device"
+            return String(localized: "Top songs, artists, albums and genres, counted on this device")
         }
-        return "\(ReplayModel.grouped(model.summary.minutes)) minutes listened · \(model.summary.totalPlays) plays"
+        return String(localized: "\(ReplayModel.grouped(model.summary.minutes)) minutes listened · \(model.summary.totalPlays) plays")
     }
 }
 

@@ -95,7 +95,7 @@ struct EqualizerView: View {
                     .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
             }
             Picker("Mode", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue.localizedLabel).tag($0) }
             }
             .pickerStyle(.segmented)
             .padding(.horizontal)
@@ -150,7 +150,7 @@ struct EqualizerView: View {
                             bands = preset.gains
                             persistManual(presetName: preset.name)
                         } label: {
-                            Text(preset.name)
+                            Text(preset.name.localizedLabel)
                                 .font(.subheadline)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)

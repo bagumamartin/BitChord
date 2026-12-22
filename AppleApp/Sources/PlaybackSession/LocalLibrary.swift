@@ -90,7 +90,7 @@ final class LocalLibrary {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.message = "Choose the folder holding your music library"
+        panel.message = String(localized: "Choose the folder holding your music library")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         adoptAccess(to: url)
         persistBookmark(for: url)
@@ -369,10 +369,10 @@ enum LocalMusicSort: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .titleAscending: return "Title"
-        case .titleDescending: return "Title (Reverse)"
-        case .dateAdded: return "Date Added"
-        case .dateModified: return "Date Modified"
+        case .titleAscending: return String(localized: "Title")
+        case .titleDescending: return String(localized: "Title (Reverse)")
+        case .dateAdded: return String(localized: "Date Added")
+        case .dateModified: return String(localized: "Date Modified")
         }
     }
 }
@@ -397,8 +397,8 @@ enum LocalViewType: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .list: return "List"
-        case .grid: return "Grid"
+        case .list: return String(localized: "List")
+        case .grid: return String(localized: "Grid")
         }
     }
 }

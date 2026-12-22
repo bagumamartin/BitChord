@@ -313,7 +313,7 @@ struct SourcesView: View {
             }
             sourceState.finishChange()
             guard result.0 else {
-                toast.show(result.1 ?? "Could not save this source change. Try again.", kind: .failure)
+                toast.show(result.1 ?? String(localized: "Could not save this source change. Try again."), kind: .failure)
                 return
             }
             accepted()

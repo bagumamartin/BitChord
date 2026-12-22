@@ -25,7 +25,7 @@ enum MacInspectorKind: String, Identifiable {
     var id: String { rawValue }
 
     var label: String {
-        self == .lyrics ? "Lyrics" : "Queue"
+        self == .lyrics ? String(localized: "Lyrics") : String(localized: "Queue")
     }
 }
 
@@ -102,7 +102,7 @@ private struct MacCompactNavigationBar: View {
                 Button {
                     appModel.requestedTab = tab
                 } label: {
-                    Label(title, systemImage: symbol)
+                    Label(title.localizedLabel, systemImage: symbol)
                         .labelStyle(.iconOnly)
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
@@ -113,8 +113,8 @@ private struct MacCompactNavigationBar: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .help(title)
-                .accessibilityLabel(title)
+                .help(title.localizedLabel)
+                .accessibilityLabel(title.localizedLabel)
             }
         }
         .padding(.horizontal, 8)
@@ -187,7 +187,7 @@ private struct MacAccountToolbarButton: View {
                         if let image = phase.image, let icon = Self.toolbarIcon(image) {
                             Image(nsImage: icon).renderingMode(.original)
                         } else {
-                            Avatar(url: nil, name: auth.accountName ?? "Account", side: 24, host: .macToolbar)
+                            Avatar(url: nil, name: auth.accountName ?? String(localized: "Account"), side: 24, host: .macToolbar)
                         }
                     }
                     .frame(width: 24, height: 24)

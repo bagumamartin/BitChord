@@ -68,7 +68,7 @@ extension DetailPageModel {
         return DetailPageModel(
             browseId: browseId,
             title: store.savedTitle(for: browseId) ?? browseId,
-            subtitle: "Downloaded",
+            subtitle: String(localized: "Downloaded"),
             thumbnailUrl: entries.compactMap(\.thumbnailUrl).first,
             songs: songs,
             sections: [],

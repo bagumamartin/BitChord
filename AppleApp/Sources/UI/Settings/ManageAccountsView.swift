@@ -139,7 +139,7 @@ struct ManageAccountsView: View {
                         .textCase(nil)
                 }
                 if !account.profiles.isEmpty {
-                    Text("\(account.profiles.count) channel\(account.profiles.count == 1 ? "" : "s")")
+                    Text("\(account.profiles.count) channels")
                         .scaledFont(size: 11)
                         .foregroundStyle(.secondary)
                 }

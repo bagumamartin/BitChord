@@ -378,7 +378,7 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                 self.preparing = false
                 guard let fallback else {
                     PlaybackDebugLog.shared.record("video: no music video for this song", about: id)
-                    self.say("No music video for this song")
+                    self.say(String(localized: "No music video for this song"))
                     self.prepareAhead()
                     self.side = nil
                     self.controller.detach()
@@ -400,7 +400,7 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                 self.resolveTask = nil
                 self.side = nil
                 self.controller.detach()
-                self.say("The music video couldn’t be loaded")
+                self.say(String(localized: "The music video couldn’t be loaded"))
             }
         }
     }
@@ -676,7 +676,7 @@ struct VideoSurface<Fallback: View>: View {
                         .padding(10)
                     }
             } else if announcesLoading, showMusicVideos || VideoPlayback.shared.hasShelfRequest, VideoPlayback.shared.isLoading {
-                caption("Loading music video", loading: true)
+                caption(String(localized: "Loading music video"), loading: true)
                     .accessibilityIdentifier("player.musicVideoLoading")
             } else if announcesLoading, showMusicVideos || VideoPlayback.shared.hasShelfRequest, let notice = VideoPlayback.shared.notice {
                 caption(notice, loading: false)

@@ -56,7 +56,7 @@ struct DiagnosticReportsView: View {
             let staged = try PlaybackDebugLog.shared.saveReport(snapshot: controller.diagnosticSnapshot)
             #if os(macOS)
             let panel = NSSavePanel()
-            panel.title = "Save Diagnostic Report"
+            panel.title = String(localized: "Save Diagnostic Report")
             panel.allowedContentTypes = [.plainText]
             panel.canCreateDirectories = true
             panel.nameFieldStringValue = staged.lastPathComponent

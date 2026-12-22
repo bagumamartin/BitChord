@@ -148,11 +148,11 @@ struct PlaybackCommands: Commands {
                 // track should do to the listener's queue.
                 Button("Play Next") {
                     controller.playNext(entry)
-                    toast.queueNotice("Playing next: \(entry.title)")
+                    toast.queueNotice(String(localized: "Playing next: \(entry.title)"))
                 }
                 Button("Add to Queue") {
                     controller.addToQueue(entry)
-                    toast.queueNotice("Added to queue: \(entry.title)")
+                    toast.queueNotice(String(localized: "Added to queue: \(entry.title)"))
                 }
                 Button("Start Radio") { controller.playRadio(entry) }
 
@@ -239,21 +239,21 @@ struct PlaybackCommands: Commands {
     /// to know whether repeat is on, not to be told what happens if they press it.
     private var repeatTitle: String {
         switch controller.repeatMode {
-        case .off: "Repeat Off"
-        case .all: "Repeat All"
-        case .one: "Repeat One"
+        case .off: String(localized: "Repeat Off")
+        case .all: String(localized: "Repeat All")
+        case .one: String(localized: "Repeat One")
         }
     }
 
     private func downloadTitle(_ entry: QueueEntry) -> String {
-        if DownloadStore.shared.isDownloaded(entry) { return "Downloaded" }
+        if DownloadStore.shared.isDownloaded(entry) { return String(localized: "Downloaded") }
         if DownloadStore.shared.jobs.contains(where: { job in
             job.entry.source == entry.source && job.entry.id == entry.id
                 && (job.status == .queued || job.status == .running)
         }) {
-            return "Downloading…"
+            return String(localized: "Downloading…")
         }
-        return "Download"
+        return String(localized: "Download")
     }
 
     private func canDownload(_ entry: QueueEntry) -> Bool {

@@ -60,7 +60,7 @@ final class WebDavStore {
     /// A short description of the share for a settings row: the address, and the
     /// account on it when there is one.
     var subtitle: String {
-        guard !url.isEmpty else { return "Not set up" }
+        guard !url.isEmpty else { return String(localized: "Not set up") }
         return username.isEmpty ? url : "\(url) · \(username)"
     }
 
@@ -282,10 +282,10 @@ final class WebDavStore {
             let said = ns.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             if !said.isEmpty { return said }
         }
-        if let url = ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL {
-            return "Couldn’t reach \(url.host() ?? "that server")."
+        if let host = (ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host() {
+            return String(localized: "Couldn’t reach \(host).")
         }
-        return "Couldn’t reach that server."
+        return String(localized: "Couldn’t reach that server.")
     }
 }
 
@@ -294,14 +294,14 @@ private enum WebDavUploadError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notAvailable: "This track cannot be uploaded to WebDAV."
-        case .unreadable: "Could not read this audio file."
-        case .invalidAddress, .unreachable: "Could not reach the WebDAV share."
-        case .refused(401): "The server did not accept the WebDAV username and password."
-        case .refused(403): "The server refused the upload."
-        case .refused(507): "The WebDAV share is out of storage."
-        case let .refused(status): "The WebDAV server refused the upload (\(status))."
-        case .tooManyConflicts: "Could not find an unused name for this upload."
+        case .notAvailable: String(localized: "This track cannot be uploaded to WebDAV.")
+        case .unreadable: String(localized: "Could not read this audio file.")
+        case .invalidAddress, .unreachable: String(localized: "Could not reach the WebDAV share.")
+        case .refused(401): String(localized: "The server did not accept the WebDAV username and password.")
+        case .refused(403): String(localized: "The server refused the upload.")
+        case .refused(507): String(localized: "The WebDAV share is out of storage.")
+        case let .refused(status): String(localized: "The WebDAV server refused the upload (\(status)).")
+        case .tooManyConflicts: String(localized: "Could not find an unused name for this upload.")
         }
     }
 }

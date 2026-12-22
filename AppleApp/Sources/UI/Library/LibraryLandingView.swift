@@ -172,7 +172,7 @@ struct LibraryLandingView: View {
                     title: "Recently Played",
                     songs: Array(historySongs.prefix(10)),
                     queue: Array(historySongs.prefix(20)),
-                    context: "Recently Played",
+                    context: String(localized: "Recently Played"),
                     contextID: "library:history"
                 ) {
                     YoutubeLibraryView()
@@ -199,7 +199,7 @@ struct LibraryLandingView: View {
                     title: "Songs",
                     songs: Array(librarySongs.prefix(10)),
                     queue: Array(librarySongs.prefix(20)),
-                    context: "Songs",
+                    context: String(localized: "Songs"),
                     contextID: "library:songs"
                 ) {
                     UnifiedSongsView()
@@ -211,7 +211,7 @@ struct LibraryLandingView: View {
                 cardPreviewShelf(.librarySubscriptions, title: "Subscriptions", items: Array(subscriptionsShelf.items.prefix(10)), circular: true) {
                     SavedShelfView(
                         shelfName: "Subscriptions",
-                        title: "Subscriptions",
+                        title: String(localized: "Subscriptions"),
                         emptySubtitle: "Channels you subscribe to show up here."
                     )
                 }
@@ -253,7 +253,7 @@ struct LibraryLandingView: View {
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
         HStack {
-            Text(title)
+            Text(title.localizedLabel)
                 .font(Theme.Fonts.sectionTitle)
             Spacer()
             shelfLink(tab, destination: destination) {
@@ -365,8 +365,8 @@ struct LibraryLandingView: View {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     if tracks.isEmpty {
                         destinationHeroTile(.libraryDownloads,
-                            title: "Downloads",
-                            subtitle: "Offline library",
+                            title: String(localized: "Downloads"),
+                            subtitle: String(localized: "Offline library"),
                             symbol: "arrow.down",
                             colors: [
                                 Color(red: 0.24, green: 0.14, blue: 0.18),
@@ -399,7 +399,7 @@ struct LibraryLandingView: View {
                                 controller.play(
                                     entries,
                                     at: index,
-                                    context: "Downloads",
+                                    context: String(localized: "Downloads"),
                                     contextID: "downloads:songs"
                                 )
                             }
@@ -422,8 +422,8 @@ struct LibraryLandingView: View {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     if tracks.isEmpty {
                         destinationHeroTile(.libraryOnDevice,
-                            title: "On Device",
-                            subtitle: "Local music",
+                            title: String(localized: "On Device"),
+                            subtitle: String(localized: "Local music"),
                             symbol: "music.note.house",
                             colors: [
                                 Color(red: 0.12, green: 0.22, blue: 0.20),
@@ -443,7 +443,7 @@ struct LibraryLandingView: View {
                                 controller.play(
                                     local.visibleTracks.map(QueueEntry.from),
                                     at: index,
-                                    context: "On Device",
+                                    context: String(localized: "On Device"),
                                     contextID: "local:songs"
                                 )
                             }
@@ -487,7 +487,7 @@ struct LibraryLandingView: View {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     destinationHeroTile(.libraryWebDav,
                         title: "WebDAV",
-                        subtitle: "Remote library",
+                        subtitle: String(localized: "Remote library"),
                         symbol: "cloud",
                         colors: [
                             Color(red: 0.14, green: 0.18, blue: 0.26),

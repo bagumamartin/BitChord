@@ -250,7 +250,7 @@ extension NowPlayingView {
                 BestPartPill()
                     .padding(.bottom, 16)
             }
-            .accessibilityLabel(controller.current?.title ?? "Nothing playing")
+            .accessibilityLabel(controller.current?.title ?? String(localized: "Nothing playing"))
         } else {
             VideoSurface(cornerRadius: 12, announcesLoading: true, presentation: .card) {
                 SleeveArt(
@@ -269,7 +269,7 @@ extension NowPlayingView {
                 BestPartPill()
                     .padding(.bottom, 28)
             }
-            .accessibilityLabel(controller.current?.title ?? "Nothing playing")
+            .accessibilityLabel(controller.current?.title ?? String(localized: "Nothing playing"))
         }
     }
 

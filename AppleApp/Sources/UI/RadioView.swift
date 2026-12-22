@@ -57,13 +57,13 @@ struct RadioView: View {
             case .loading:
                 RadioLoading()
             case .failed(let message):
-                RadioMessageState(message, actionTitle: "Retry") {
+                RadioMessageState(message, actionTitle: String(localized: "Retry")) {
                     Task { await model.retry() }
                 }
             case .loaded(let sections):
                 if sections.isEmpty {
                     RadioMessageState(
-                        "No mixes yet. Keep listening and YouTube Music will make some for you."
+                        String(localized: "No mixes yet. Keep listening and YouTube Music will make some for you.")
                     )
                 } else {
                     RadioSectionsView(sections: sections)

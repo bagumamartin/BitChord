@@ -131,7 +131,7 @@ struct OnDeviceView: View {
     private var countCaption: String {
         let songs = local.tracks.count
         let albums = local.albumGroups.count
-        return "\(songs) \(songs == 1 ? "song" : "songs") · \(albums) \(albums == 1 ? "album" : "albums")"
+        return "\(Counted.songs(songs)) · \(Counted.albums(albums))"
     }
 
     private func heroArtworkTile(side: CGFloat) -> some View {
@@ -171,7 +171,7 @@ struct OnDeviceView: View {
             Button {
                 controller.play(
                     local.visibleTracks.map(QueueEntry.from),
-                    context: "On Device", contextID: "local:songs",
+                    context: String(localized: "On Device"), contextID: "local:songs",
                     shuffleRequested: true, shuffleStart: true
                 )
             } label: {
@@ -289,7 +289,7 @@ struct OnDeviceView: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) { selectedTab = tab }
                     } label: {
-                        Text("\(tab.rawValue) \(count(for: tab))")
+                        Text(verbatim: "\(tab.rawValue.localizedLabel) \(count(for: tab))")
                             .font(.subheadline.weight(selectedTab == tab ? .semibold : .regular))
                             .foregroundStyle(selectedTab == tab ? Color.primary : Color.secondary)
                             .padding(.horizontal, 14)
@@ -427,7 +427,7 @@ struct OnDeviceView: View {
                             entry: QueueEntry.from(track),
                             play: {
                                 let shown = local.visibleTracks
-                                controller.play(shown.map(QueueEntry.from), at: index, context: "On Device", contextID: "local:songs")
+                                controller.play(shown.map(QueueEntry.from), at: index, context: String(localized: "On Device"), contextID: "local:songs")
                             },
                             playNext: { controller.playNext(QueueEntry.from(track)) },
                             addToQueue: { controller.addToQueue(QueueEntry.from(track)) }
@@ -460,7 +460,7 @@ struct OnDeviceView: View {
             Button {
                 controller.play(
                     local.visibleTracks.map(QueueEntry.from),
-                    context: "On Device", contextID: "local:songs",
+                    context: String(localized: "On Device"), contextID: "local:songs",
                     shuffleRequested: true, shuffleStart: true
                 )
             } label: {
@@ -498,7 +498,7 @@ struct OnDeviceView: View {
                     PushLink {
                         LocalGroupPage(
                             title: group.name,
-                            subtitle: "\(group.artist) • \(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")",
+                            subtitle: "\(group.artist) • \(Counted.songs(group.tracks.count))",
                             artwork: group.tracks.first?.artwork,
                             tracks: group.tracks,
                             contextID: "local-album:\(group.artist):\(group.name)",
@@ -544,7 +544,7 @@ struct OnDeviceView: View {
                                 .lineLimit(1)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity)
-                            Text("\(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")")
+                            Text(Counted.songs(group.tracks.count))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -571,7 +571,7 @@ struct LocalArtistDetailView: View {
     /// The artist's albums, grouped from their own tracks and ordered the
     /// same way the library orders an album's songs.
     private var albums: [(name: String, tracks: [LocalTrack])] {
-        Dictionary(grouping: group.tracks) { $0.album.isEmpty ? "Unknown Album" : $0.album }
+        Dictionary(grouping: group.tracks) { $0.album.isEmpty ? String(localized: "Unknown Album") : $0.album }
             .map { name, tracks in
                 (name: name, tracks: tracks.sorted { lhs, rhs in
                     localTrackComesBefore(
@@ -597,7 +597,7 @@ struct LocalArtistDetailView: View {
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
                         .multilineTextAlignment(.center)
-                    Text("\(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s") · \(albums.count) album\(albums.count == 1 ? "" : "s")")
+                    Text(verbatim: "\(Counted.songs(group.tracks.count)) · \(Counted.albums(albums.count))")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -648,7 +648,7 @@ struct LocalArtistDetailView: View {
                             PushLink {
                                 LocalGroupPage(
                                     title: album.name,
-                                    subtitle: "\(group.name) • \(album.tracks.count) song\(album.tracks.count == 1 ? "" : "s")",
+                                    subtitle: "\(group.name) • \(Counted.songs(album.tracks.count))",
                                     artwork: album.tracks.first?.artwork,
                                     tracks: album.tracks,
                                     contextID: "local-album:\(group.name):\(album.name)",
@@ -662,7 +662,7 @@ struct LocalArtistDetailView: View {
                                     Text(album.name)
                                         .font(.callout.weight(.semibold))
                                         .lineLimit(1)
-                                    Text("\(album.tracks.count) song\(album.tracks.count == 1 ? "" : "s")")
+                                    Text(Counted.songs(album.tracks.count))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)

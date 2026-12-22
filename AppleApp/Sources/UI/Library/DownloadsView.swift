@@ -102,14 +102,14 @@ struct DownloadsView: View {
     }
 
     private var albumGroups: [(name: String, artist: String, tracks: [LocalTrack])] {
-        let grouped = Dictionary(grouping: filteredAndSortedTracks) { $0.album.isEmpty ? "Unknown Album" : $0.album }
+        let grouped = Dictionary(grouping: filteredAndSortedTracks) { $0.album.isEmpty ? String(localized: "Unknown Album") : $0.album }
         return grouped.map { name, tracks in
-            (name: name, artist: tracks.first?.artist ?? "Unknown artist", tracks: tracks)
+            (name: name, artist: tracks.first?.artist ?? String(localized: "Unknown artist"), tracks: tracks)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     private var artistGroups: [(name: String, tracks: [LocalTrack])] {
-        let grouped = Dictionary(grouping: filteredAndSortedTracks) { $0.artist.isEmpty ? "Unknown Artist" : $0.artist }
+        let grouped = Dictionary(grouping: filteredAndSortedTracks) { $0.artist.isEmpty ? String(localized: "Unknown Artist") : $0.artist }
         return grouped.map { name, tracks in
             (name: name, tracks: tracks)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -117,11 +117,11 @@ struct DownloadsView: View {
 
     /// Live pill counts, independent of the search filter.
     private var albumCount: Int {
-        Dictionary(grouping: localTracks) { $0.album.isEmpty ? "Unknown Album" : $0.album }.count
+        Dictionary(grouping: localTracks) { $0.album.isEmpty ? String(localized: "Unknown Album") : $0.album }.count
     }
 
     private var artistCount: Int {
-        Dictionary(grouping: localTracks) { $0.artist.isEmpty ? "Unknown Artist" : $0.artist }.count
+        Dictionary(grouping: localTracks) { $0.artist.isEmpty ? String(localized: "Unknown Artist") : $0.artist }.count
     }
 
     /// The queue section surfaces unfinished work: queued, running, failed.
@@ -224,7 +224,7 @@ struct DownloadsView: View {
             Text("Offline Library")
                 .font(.title3.weight(.medium))
                 .foregroundStyle(Color.accentColor)
-            Text("\(store.items.count) \(store.items.count == 1 ? "song" : "songs")")
+            Text(Counted.songs(store.items.count))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -265,7 +265,7 @@ struct DownloadsView: View {
         let empty = filteredAndSortedTracks.isEmpty
         return HStack(spacing: 8) {
             Button {
-                controller.play(filteredAndSortedTracks.map(QueueEntry.from), context: "Downloads", contextID: "downloads:songs", shuffleRequested: true, shuffleStart: true)
+                controller.play(filteredAndSortedTracks.map(QueueEntry.from), context: String(localized: "Downloads"), contextID: "downloads:songs", shuffleRequested: true, shuffleStart: true)
             } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 15, weight: .medium))
@@ -306,7 +306,7 @@ struct DownloadsView: View {
     private var sortMenuButton: some View {
         Menu {
             Picker("Sort By", selection: $sort) {
-                ForEach(SortOption.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(SortOption.allCases) { Text($0.rawValue.localizedLabel).tag($0) }
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
@@ -404,7 +404,7 @@ struct DownloadsView: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) { selectedTab = tab }
                     } label: {
-                        Text(tab == .cached ? tab.rawValue : "\(tab.rawValue) \(count(for: tab))")
+                        Text(verbatim: tab == .cached ? tab.rawValue.localizedLabel : "\(tab.rawValue.localizedLabel) \(count(for: tab))")
                             .font(.subheadline.weight(selectedTab == tab ? .semibold : .regular))
                             .foregroundStyle(selectedTab == tab ? Color.primary : Color.secondary)
                             .padding(.horizontal, 14)
@@ -592,7 +592,7 @@ struct DownloadsView: View {
     private var localContent: some View {
         Group {
             if local.scanned {
-                LocalMusicView(title: "Local Music", onPickFolder: { pickFolder() })
+                LocalMusicView(title: String(localized: "Local Music"), onPickFolder: { pickFolder() })
             } else {
                 EmptyStateView(
                     icon: Image(.bchLibrary),
@@ -683,7 +683,7 @@ struct DownloadsView: View {
                                 if selecting {
                                     toggleSelection(track.path)
                                 } else {
-                                    controller.play(filteredAndSortedTracks.map(QueueEntry.from), at: index, context: "Downloads", contextID: "downloads:songs")
+                                    controller.play(filteredAndSortedTracks.map(QueueEntry.from), at: index, context: String(localized: "Downloads"), contextID: "downloads:songs")
                                 }
                             },
                             playNext: { controller.playNext(QueueEntry.from(track)) },
@@ -697,7 +697,7 @@ struct DownloadsView: View {
             }
         }
         .confirmationDialog("Delete the selected downloads?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete \(selectedPaths.count) download\(selectedPaths.count == 1 ? "" : "s")", role: .destructive) {
+            Button("Delete \(selectedPaths.count) downloads", role: .destructive) {
                 let doomed = selectedPaths
                 selectedPaths = []
                 selecting = false
@@ -748,9 +748,9 @@ struct DownloadsView: View {
             }
             if uploaded > 0 { await webDavStore.load(force: true) }
             uploadingSelection = false
-            var summary = "Uploaded \(uploaded) of \(selected.count) selected download\(selected.count == 1 ? "" : "s")."
+            var summary = String(localized: "Uploaded \(uploaded) of \(selected.count) selected downloads.")
             if failed > 0 {
-                summary += " Failed: \(failed)."
+                summary += String(localized: " Failed: \(failed).")
                 if let firstFailure { summary += " \(firstFailure)" }
             }
             uploadSummary = summary
@@ -771,7 +771,7 @@ struct DownloadsView: View {
                             PushLink {
                                 LocalGroupPage(
                                     title: group.name,
-                                    subtitle: "\(group.artist) • \(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")",
+                                    subtitle: "\(group.artist) • \(Counted.songs(group.tracks.count))",
                                     artwork: group.tracks.first?.artwork,
                                     tracks: group.tracks,
                                     contextID: "local-album:\(group.artist):\(group.name)",
@@ -785,7 +785,7 @@ struct DownloadsView: View {
                                     Text(group.name)
                                         .font(.callout.weight(.semibold))
                                         .lineLimit(1)
-                                    Text("\(group.artist) • \(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")")
+                                    Text(verbatim: "\(group.artist) • \(Counted.songs(group.tracks.count))")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)

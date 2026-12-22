@@ -269,7 +269,7 @@ private struct SMBAlbumHeader: View {
     }
 
     private var subtitle: String {
-        let tracks = album.songs.count == 1 ? "1 track" : "\(album.songs.count) tracks"
+        let tracks = album.songs.count == 1 ? String(localized: "1 track") : String(localized: "\(album.songs.count) tracks")
         if let shareName { return "\(shareName) · \(tracks)" }
         return tracks
     }

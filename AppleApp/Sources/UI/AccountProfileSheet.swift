@@ -154,7 +154,7 @@ struct AccountProfileSheet: View {
         HStack(spacing: 16) {
             Avatar(
                 url: auth.accountPhotoUrl,
-                name: auth.accountName ?? "Account",
+                name: auth.accountName ?? String(localized: "Account"),
                 side: 54
             )
             .overlay(
@@ -397,7 +397,7 @@ struct TopBarAccountButton: View {
         if auth.signedIn, let photoUrl = auth.accountPhotoUrl {
             Avatar(
                 url: photoUrl,
-                name: auth.accountName ?? "Account",
+                name: auth.accountName ?? String(localized: "Account"),
                 side: 34
             )
             .clipShape(Circle())
@@ -468,7 +468,7 @@ struct AccountAvatarButton: View {
         Button {
             showingSheet = true
         } label: {
-            Avatar(url: profile?.avatar, name: profile?.name ?? "Account", side: 34)
+            Avatar(url: profile?.avatar, name: profile?.name ?? String(localized: "Account"), side: 34)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "person.crop.circle.badge.checkmark")
                         .scaledFont(size: 11, weight: .semibold)
@@ -479,7 +479,7 @@ struct AccountAvatarButton: View {
         .buttonStyle(.plain)
         .disabled(!auth.signedIn || auth.listeningAs == nil)
         .opacity(auth.signedIn && auth.listeningAs != nil ? 1 : 0.4)
-        .accessibilityLabel(auth.listeningAs.map { "Listening as \($0.activeProfile?.name ?? $0.displayName)" } ?? "Not signed in")
+        .accessibilityLabel(auth.listeningAs.map { String(localized: "Listening as \($0.activeProfile?.name ?? $0.displayName)") } ?? String(localized: "Not signed in"))
         .accessibilityHint("Choose which YouTube channel to listen as")
         .sheet(isPresented: $showingSheet) {
             AccountProfileSheet(scopedAccountId: auth.listeningAs?.id)

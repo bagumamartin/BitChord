@@ -25,7 +25,7 @@ checks = {
     "owned playlist deletion keeps its modal confirmation":
         'Button("Delete Playlist", role: .destructive)' in detail
         and 'confirmDelete(page)' in detail
-        and 'title: "Delete this playlist?"' in detail,
+        and 'title: String(localized: "Delete this playlist?")' in detail,
     "release overflow contains queue and download actions":
         'releaseMoreMenu(page)' in detail and 'Button("Play Next")' in detail
         and 'Button("Add to Queue")' in detail and 'CollectionDownloadActions(browseId: browseId' in detail,

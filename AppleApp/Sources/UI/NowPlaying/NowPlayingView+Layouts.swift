@@ -339,11 +339,11 @@ extension NowPlayingView {
         // tapping the highlighted pane returns to the main player, so the
         // switcher can always reach the neither-selected state.
         HStack(spacing: 18) {
-            actionGlyph(.bchLyrics, selected: pane == .lyrics, label: "Lyrics") {
+            actionGlyph(.bchLyrics, selected: pane == .lyrics, label: String(localized: "Lyrics")) {
                 Haptics.play(.expand)
                 pane = pane == .lyrics ? .main : .lyrics
             }
-            actionGlyph(.bchQueue, selected: pane == .queue, label: "Up Next") {
+            actionGlyph(.bchQueue, selected: pane == .queue, label: String(localized: "Up Next")) {
                 Haptics.play(.expand)
                 pane = pane == .queue ? .main : .queue
             }

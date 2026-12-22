@@ -500,7 +500,7 @@ struct SettingsView: View {
             if section == .account, auth.signedIn {
                 Avatar(url: auth.accountPhotoUrl, name: auth.accountName ?? "", side: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(auth.accountName ?? "Signed In").font(.headline)
+                    Text(auth.accountName ?? String(localized: "Signed In")).font(.headline)
                     Text("YouTube Music, Discord, scrobbling")
                         .font(.footnote)
                         .foregroundStyle(.secondary)

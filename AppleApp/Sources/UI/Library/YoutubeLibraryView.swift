@@ -106,11 +106,11 @@ struct YoutubeLibraryView: View {
                         ForEach(pinnedShelves(shelves)) { shelf in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
-                                    Text(shelf.title).font(.title3.weight(.bold))
+                                    Text(shelf.title.localizedLabel).font(.title3.weight(.bold))
                                     Spacer()
                                     if shelf.items.count > 5 {
                                         PushLink("Show all") {
-                                            LibraryGridView(title: shelf.title, items: shelf.items, isPlaylists: isPlaylistsShelf(shelf))
+                                            LibraryGridView(title: shelf.title.localizedLabel, items: shelf.items, isPlaylists: isPlaylistsShelf(shelf))
                                         }
                                         .font(.callout)
                                     }

@@ -29,7 +29,7 @@ struct HomeRecapFeature: View {
             return value
         }
         let value = recap.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? "Your Recap" : value
+        return value.isEmpty ? String(localized: "Your Recap") : value
     }
 
     private var strapline: String? {
@@ -54,7 +54,7 @@ struct HomeRecapFeature: View {
 
     private var actionLabel: String {
         let cta = primaryPanel?.ctaTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return cta.isEmpty ? "Open Recap" : cta
+        return cta.isEmpty ? String(localized: "Open Recap") : cta
     }
 
     var body: some View {
@@ -152,7 +152,7 @@ struct RecapDetailView: View {
         let header = recap.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !header.isEmpty { return header }
         let initial = initialTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return initial.isEmpty ? "Your Recap" : initial
+        return initial.isEmpty ? String(localized: "Your Recap") : initial
     }
 
     private var subtitle: String? {
@@ -251,20 +251,20 @@ struct RecapDetailView: View {
                 initialTitle: panel.title.isEmpty ? title : panel.title,
                 params: panel.params
             )) {
-                actionPill(panel.ctaTitle?.recapNonEmpty ?? "Play Recap", systemImage: "play.fill")
+                actionPill(panel.ctaTitle?.recapNonEmpty ?? String(localized: "Play Recap"), systemImage: "play.fill")
             }
             .buttonStyle(.plain)
         } else if let videoId = recap.panels.first?.videoId, !videoId.isEmpty {
             Button {
                 playPanel(recap.panels[0])
             } label: {
-                actionPill(recap.panels[0].ctaTitle?.recapNonEmpty ?? "Play Recap", systemImage: "play.fill")
+                actionPill(recap.panels[0].ctaTitle?.recapNonEmpty ?? String(localized: "Play Recap"), systemImage: "play.fill")
             }
             .buttonStyle(.plain)
         } else if let fallback = fallbackItem {
             if let browseId = fallback.browseId, !browseId.isEmpty {
                 PushLink(destination: DetailView(browseId: browseId, initialTitle: fallback.title)) {
-                    actionPill("Open Recap", systemImage: "arrow.right")
+                    actionPill(String(localized: "Open Recap"), systemImage: "arrow.right")
                 }
                 .buttonStyle(.plain)
             } else if let videoId = fallback.videoId, !videoId.isEmpty {
@@ -272,9 +272,9 @@ struct RecapDetailView: View {
                     controller.playRadio(QueueEntry.youtube(
                         videoId: videoId, title: fallback.title, artist: fallback.subtitle ?? "",
                         thumbnailUrl: fallback.thumbnailUrl, isExplicit: fallback.isExplicit
-                    ), context: "Your Recap")
+                    ), context: String(localized: "Your Recap"))
                 } label: {
-                    actionPill("Play Recap", systemImage: "play.fill")
+                    actionPill(String(localized: "Play Recap"), systemImage: "play.fill")
                 }
                 .buttonStyle(.plain)
             }
@@ -323,7 +323,7 @@ struct RecapDetailView: View {
                 title: panel.title.isEmpty ? title : panel.title,
                 artist: panel.strapline,
                 thumbnailUrl: panel.thumbnailUrl ?? panel.backgroundUrl
-            ), context: "Your Recap")
+            ), context: String(localized: "Your Recap"))
         } else if let browseId = panel.browseId, !browseId.isEmpty {
             // Browse panels are rendered as PushLinks in the card itself.
             _ = browseId

@@ -80,10 +80,10 @@ struct SMBShare: Identifiable, Equatable {
     /// A short label for a shelf tile or a share row.
     var stateLabel: String {
         switch state {
-        case .loading: "Scanning…"
-        case .empty: "No audio files"
-        case .loaded: trackCount == 1 ? "1 track" : "\(trackCount) tracks"
-        case .failed: "Not reachable"
+        case .loading: String(localized: "Scanning…")
+        case .empty: String(localized: "No audio files")
+        case .loaded: trackCount == 1 ? String(localized: "1 track") : String(localized: "\(trackCount) tracks")
+        case .failed: String(localized: "Not reachable")
         }
     }
 }

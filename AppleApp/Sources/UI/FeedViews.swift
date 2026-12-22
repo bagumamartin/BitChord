@@ -305,12 +305,12 @@ struct FeedSectionHeader<Destination: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(title.localizedLabel)
                     .font(Theme.Fonts.sectionTitle)
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+                    Text(subtitle.localizedLabel)
                         .font(Theme.Fonts.sectionSubtitle)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -320,11 +320,11 @@ struct FeedSectionHeader<Destination: View>: View {
             if let onShowAll {
                 Button(action: onShowAll) { ShowAllLabel() }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Show all \(title)")
+                    .accessibilityLabel("Show all \(title.localizedLabel)")
             } else if let showAll {
                 PushLink(destination: showAll) { ShowAllLabel() }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Show all \(title)")
+                    .accessibilityLabel("Show all \(title.localizedLabel)")
             }
         }
     }

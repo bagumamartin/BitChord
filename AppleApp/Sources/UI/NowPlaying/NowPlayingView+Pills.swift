@@ -26,7 +26,7 @@ extension NowPlayingView {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Marquee(enabled: scrolls, onOverflowChange: { titleCrawls = $0 }) {
-                        Text(current?.title ?? "Nothing playing")
+                        Text(current?.title ?? String(localized: "Nothing playing"))
                             .font(.system(size: 20, weight: .bold))
                             .tracking(-0.2)
                             .foregroundStyle(.white)
@@ -37,7 +37,7 @@ extension NowPlayingView {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard let albumId = current?.albumId else { return }
-                        appModel.openPage(browseId: albumId, title: current?.albumName ?? "Album")
+                        appModel.openPage(browseId: albumId, title: current?.albumName ?? String(localized: "Album"))
                     }
                     .accessibilityAddTraits(current?.albumId != nil ? .isButton : [])
                     // Explicit badge trails the title, matching Apple Music and
@@ -66,7 +66,7 @@ extension NowPlayingView {
                 GlassCircleButton(
                     system: controller.isLiked ? "star.fill" : "star",
                     selected: controller.isLiked,
-                    label: controller.isLiked ? "Remove from Liked" : "Like"
+                    label: controller.isLiked ? String(localized: "Remove from Liked") : String(localized: "Like")
                 ) {
                     Haptics.play(.tap)
                     controller.toggleLike()
@@ -110,7 +110,7 @@ extension NowPlayingView {
             GeometryReader { geometry in
                 let edgeInset = actionRowEdgeInset(width: geometry.size.width)
                 HStack {
-                    actionGlyph(.bchLyrics, selected: pane == .lyrics, label: "Lyrics") {
+                    actionGlyph(.bchLyrics, selected: pane == .lyrics, label: String(localized: "Lyrics")) {
                         Haptics.play(.expand)
                         pane = pane == .lyrics ? .main : .lyrics
                     }
@@ -161,8 +161,8 @@ extension NowPlayingView {
         if error.localizedCaseInsensitiveContains("offline playback is on") { return error }
         if error.localizedCaseInsensitiveContains("waiting for the network")
             || error.localizedCaseInsensitiveContains("notconnected")
-            || error.localizedCaseInsensitiveContains("network") { return "Waiting for a connection." }
-        return "Playback couldn't continue."
+            || error.localizedCaseInsensitiveContains("network") { return String(localized: "Waiting for a connection.") }
+        return String(localized: "Playback couldn't continue.")
     }
 
     /// Where the action row's two 44pt glyph buttons start in from either edge.
@@ -208,7 +208,7 @@ extension NowPlayingView {
         let queueOpen = pane == .queue
         let repeatActive = controller.shuffleEnabled || controller.repeatMode != .off
         let autoplayActive = controller.autoplayEnabled
-        return actionGlyph(.bchQueue, selected: queueOpen, label: "Up Next") {
+        return actionGlyph(.bchQueue, selected: queueOpen, label: String(localized: "Up Next")) {
             Haptics.play(.expand)
             pane = queueOpen ? .main : .queue
         }
@@ -253,10 +253,10 @@ extension NowPlayingView {
     private func queueStateAccessibilityValue(repeatActive: Bool, autoplayActive: Bool) -> String {
         var parts: [String] = []
         if repeatActive {
-            parts.append(controller.shuffleEnabled ? "Shuffle on" : repeatLabel)
+            parts.append(controller.shuffleEnabled ? String(localized: "Shuffle on") : repeatLabel)
         }
-        if autoplayActive { parts.append("AutoPlay on") }
-        return parts.isEmpty ? "No queue modes active" : parts.joined(separator: ", ")
+        if autoplayActive { parts.append(String(localized: "AutoPlay on")) }
+        return parts.isEmpty ? String(localized: "No queue modes active") : parts.joined(separator: ", ")
     }
 
     private var outputPartyPill: some View {
@@ -344,9 +344,9 @@ extension NowPlayingView {
             }
 
             if pane == .lyrics {
-                lyricsPillButton("stopwatch", label: "Lyrics Timing") { showLyricsOffset = true }
+                lyricsPillButton("stopwatch", label: String(localized: "Lyrics Timing")) { showLyricsOffset = true }
                 pillDivider
-                lyricsPillButton("text.badge.checkmark", label: "Lyrics Source") { showLyricsSources = true }
+                lyricsPillButton("text.badge.checkmark", label: String(localized: "Lyrics Source")) { showLyricsSources = true }
                 pillDivider
             }
 
@@ -487,7 +487,7 @@ extension NowPlayingView {
            !lowered.contains("default output") {
             return routeName
         }
-        if party.inParty { return party.state.you?.name ?? "Playing together" }
-        return "Default Device"
+        if party.inParty { return party.state.you?.name ?? String(localized: "Playing together") }
+        return String(localized: "Default Device")
     }
 }
