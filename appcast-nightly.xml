@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+
+This is the Nightly feed. Entries here are early access prereleases from the
+Nightly branch, offered only to listeners who selected the Nightly channel in
+Version & Updates. Stable installs read appcast.xml and never see these.
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>BitChord Nightly</title>
+        <link>https://github.com/bagumamartin/BitChord</link>
+        <description>Early access prereleases of BitChord from the Nightly branch.</description>
+        <language>en</language>
+        <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
+        <item>
+            <title>1.2.2</title>
+            <pubDate>Tue, 22 Dec 2026 11:24:04 +0100</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.2</sparkle:fullReleaseNotesLink>
+            <sparkle:version>22</sparkle:version>
+            <sparkle:shortVersionString>1.2.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.2 (Nightly)
+
+This is an early access prerelease from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data. To keep receiving early builds like this one, select the Nightly channel under Version & Updates; stable listeners keep receiving reviewed releases only.
+
+## What's new
+
+- Playback no longer gives up on a track whose source stops serving new data part way through. When a server refuses to serve the rest of a stream, BitChord now moves that source aside, picks a different one and resumes at the same position instead of stuttering and skipping to the next song.
+- A replacement stream may now use a different format or length than the one it replaces. Recovery resumes at the current position either way, and a format change reloads a fresh file rather than failing the track.
+- Local credentials are stored together in a single Keychain item, read once per launch. After an update, macOS asks once instead of once per stored credential.
+- The playback token solver can no longer get stuck when its challenge page is slow to load.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (Apple silicon, macOS 15 or later)**
+
+Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.2/BitChord-1.2.2-build22-mac-arm64.dmg" length="21322940" type="application/octet-stream" sparkle:edSignature="jgS5DuN4RZHBjRLD74806uz5GDdcR3ojkkuJ8pChuz2Vc/v5O27Vbb3+hcPkWgHbh3BSPJfb921NWZPy6NUOCw=="/>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: 5grL08+YFwyHAel0wd9OmDnmAwEcjIwYZJ6Y58cF/2zb6jc9tSTCRQ9prZhfW774CeNexrCt6eQrdr9rPdBtCg==
+length: 4332
+-->
