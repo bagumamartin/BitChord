@@ -191,8 +191,7 @@ extension HomeLayout {
 /// same `PlatformSettings` store the rest of the app uses (upstream keeps
 /// them in `AppSettings` as `home_layout` / `home_speed_dial`; the Apple
 /// shared `AppSettings` does not carry these keys, so they live here against
-/// `PlatformSettings` directly, the same store `home_recents_view_type`
-/// already uses).
+/// `PlatformSettings` directly).
 @MainActor @Observable
 final class HomePrefs {
     static let shared = HomePrefs()

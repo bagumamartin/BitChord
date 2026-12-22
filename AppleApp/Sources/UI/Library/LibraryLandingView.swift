@@ -254,16 +254,10 @@ struct LibraryLandingView: View {
     ) -> some View {
         HStack {
             Text(title)
-                .font(.title2.weight(.bold))
+                .font(Theme.Fonts.sectionTitle)
             Spacer()
             shelfLink(tab, destination: destination) {
-                HStack(spacing: 2) {
-                    Text("Show all")
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                }
-                .font(.callout.weight(.medium))
-                .foregroundStyle(Theme.accent)
+                ShowAllLabel()
             }
             .buttonStyle(.plain)
         }
@@ -517,16 +511,10 @@ struct LibraryLandingView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("SMB")
-                    .font(.title2.weight(.bold))
+                    .font(Theme.Fonts.sectionTitle)
                 Spacer()
                 PushLink { SMBLibraryView() } label: {
-                    HStack(spacing: 2) {
-                        Text("Show all")
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(Theme.accent)
+                    ShowAllLabel()
                 }
                 .buttonStyle(.plain)
             }

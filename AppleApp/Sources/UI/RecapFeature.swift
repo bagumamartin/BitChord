@@ -169,7 +169,7 @@ struct RecapDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
                 header
                 if recap.panels.count > 1 {
                     panels

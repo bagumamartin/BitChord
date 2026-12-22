@@ -798,7 +798,7 @@ struct DetailView: View {
         if kind(of: page) != .playlist, desc != nil || hasStats || footerSignature != nil {
             VStack(alignment: .leading, spacing: 10) {
                 Text(isArtist ? "About the artist" : "About the album")
-                    .font(.title3.bold())
+                    .font(Theme.Fonts.sectionTitle)
                 if let desc {
                     Text(desc)
                         .font(.callout)
@@ -1128,7 +1128,7 @@ struct DetailView: View {
         if kind(of: page) == .artist {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Top songs")
-                    .font(.title3.bold())
+                    .font(Theme.Fonts.sectionTitle)
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                 artistTopSongs(page, songs: songs, width: width, fallback: fallback)

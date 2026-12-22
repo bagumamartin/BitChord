@@ -254,7 +254,7 @@ struct HomeChipContent: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 20)
             } else {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
                     ForEach(shelves) { shelf in
                         ShelfCarousel(shelf: shelf, preferTrack: true, inset: 24)
                     }

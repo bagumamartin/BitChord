@@ -6,12 +6,18 @@ extension FeedShelf {
         // Recap headers sometimes point back to the listener's own channel.
         return !(id.hasPrefix("UC") && title.localizedCaseInsensitiveContains("recap"))
     }
+
+    /// Whether the shelf has more to show than its row: a collection behind
+    /// it, or more cards than fit across a row at once.
+    var offersShowAll: Bool { hasCollection || items.count > 5 }
 }
 
 /// A shelf destination is a collection of cards. Only individual cards open
 /// album, artist or playlist details, or start playback.
 struct ShelfCollectionView: View {
     let shelf: FeedShelf
+    /// The page's title, where Home names the shelf differently from the feed.
+    var title: String? = nil
     @State private var results: [ShelfCard] = []
     @State private var next: String?
     @State private var seenTokens = Set<String>()
@@ -44,9 +50,7 @@ struct ShelfCollectionView: View {
                         Button("Retry") { Task { await load(next) } }
                     }
                     if shelf.layout == "LIST" && !videos {
-                        ForEach(cards) { card in
-                            ShelfTrackRow(card: card, context: shelf.title)
-                        }
+                        ShelfTrackGrid(cards: cards, context: shelf.title)
                     } else {
                         LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 16, alignment: .top), count: count), spacing: 20) {
                             ForEach(cards) { card in
@@ -66,12 +70,12 @@ struct ShelfCollectionView: View {
                 .padding(.bottom, 90)
             }
         }
-        .navigationTitle(shelf.title)
+        .navigationTitle(title ?? shelf.title)
         .task { if results.isEmpty { await load(nil) } }
     }
 
     private func load(_ token: String?) async {
-        guard !loading, let id = shelf.moreBrowseId, generation == PageSession.generation() else { return }
+        guard !loading, shelf.hasCollection, let id = shelf.moreBrowseId, generation == PageSession.generation() else { return }
         loading = true
         defer { loading = false }
         do {

@@ -272,57 +272,100 @@ private extension Array where Element == FeedShelf {
     }
 }
 
-/// Shared shelf heading: bold headline over a subtitle, with an optional
-/// "Show all" chevron link. One shape for Home, Explore and Library so the
-/// headings line up across tabs. `onShowAll` is only ever set on Library,
-/// whose rows stop at five cards rather than running the shelf's whole
-/// length — Home and Explore never pass it.
-struct FeedSectionHeader: View {
+/// The link at the end of a section's heading, drawn the same everywhere.
+struct ShowAllLabel: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Text("Show all")
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+        }
+        .font(.subheadline)
+        .foregroundStyle(.tint)
+        .lineLimit(1)
+        .fixedSize()
+        // A finger-sized target without making the heading any taller.
+        .padding(.vertical, 12)
+        .padding(.leading, 12)
+        .contentShape(.rect)
+        .padding(.vertical, -12)
+    }
+}
+
+/// The heading of every section on Home, Explore, Radio and the detail pages:
+/// a title, an optional line under it, and an optional "Show all" link.
+struct FeedSectionHeader<Destination: View>: View {
     let title: String
     var subtitle: String? = nil
+    /// Opens the rest where the page shows it itself; wins over `showAll`.
     var onShowAll: (() -> Void)? = nil
-    var collection: FeedShelf? = nil
+    /// The page "Show all" pushes, when there is more to see than the row.
+    var showAll: (() -> Destination)? = nil
 
     var body: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.headline)
+                    .font(Theme.Fonts.sectionTitle)
                     .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.subheadline)
+                        .font(Theme.Fonts.sectionSubtitle)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             if let onShowAll {
-                Button(action: onShowAll) {
-                    HStack(spacing: 2) {
-                        Text("Show all")
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .font(.callout)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.tint)
-                .accessibilityLabel("Show all \(title)")
-            } else if let collection, collection.hasCollection {
-                PushLink(destination: ShelfCollectionView(shelf: collection)) {
-                    HStack(spacing: 2) {
-                        Text("Show all")
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .font(.callout)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.tint)
-                .accessibilityLabel("Show all \(title)")
+                Button(action: onShowAll) { ShowAllLabel() }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show all \(title)")
+            } else if let showAll {
+                PushLink(destination: showAll) { ShowAllLabel() }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show all \(title)")
             }
         }
+    }
+}
+
+extension FeedSectionHeader where Destination == ShelfCollectionView {
+    /// A feed shelf's heading. "Show all" opens the shelf's own collection, or
+    /// every card it carries when the feed names no collection for it.
+    init(title: String, subtitle: String? = nil, shelf: FeedShelf, onShowAll: (() -> Void)? = nil) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            onShowAll: onShowAll,
+            showAll: shelf.offersShowAll ? { ShelfCollectionView(shelf: shelf, title: title) } : nil
+        )
+    }
+}
+
+/// Track rows down a page, in as many columns as it has room for.
+struct ShelfTrackGrid: View {
+    let cards: [ShelfCard]
+    var context: String? = nil
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 24)], spacing: 0) {
+            ForEach(cards) { ShelfTrackRow(card: $0, context: context) }
+        }
+    }
+}
+
+/// The loading state of a section's heading: a bar on a line as tall as the
+/// real one, so the content below does not move when it lands.
+struct SectionTitleSkeleton: View {
+    let width: CGFloat
+
+    var body: some View {
+        Text(verbatim: " ")
+            .font(Theme.Fonts.sectionTitle)
+            .hidden()
+            .frame(width: width)
+            .overlay(alignment: .leading) { SkeletonBlock(height: 20, cornerRadius: 6) }
     }
 }
 
@@ -350,6 +393,8 @@ struct ShelfCarousel: View {
     /// [ShelfCardView] for why the two orders are not interchangeable.
     var preferTrack: Bool = false
     var onShowAll: (() -> Void)? = nil
+    /// False where the caller draws a heading of its own above the row.
+    var showsHeader = true
     /// The side padding of the page the shelf sits in; see [ShelfScroller].
     var inset: CGFloat = 24
     @Environment(PlaybackController.self) private var controller
@@ -373,13 +418,15 @@ struct ShelfCarousel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            FeedSectionHeader(
-                title: shelf.title,
-                subtitle: shelf.subtitle,
-                onShowAll: onShowAll,
-                collection: shelf
-            )
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            if showsHeader {
+                FeedSectionHeader(
+                    title: shelf.title,
+                    subtitle: shelf.subtitle,
+                    shelf: shelf,
+                    onShowAll: onShowAll
+                )
+            }
             switch layout {
             case .cards: cardRow
             case .list: listPager
@@ -492,9 +539,9 @@ struct SkeletonGrid: View {
     var count = 18
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
             if showsTitle {
-                SkeletonBlock(height: 22, cornerRadius: 6).frame(width: 140)
+                SectionTitleSkeleton(width: 140)
                     .padding(.horizontal, 24)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
@@ -543,8 +590,8 @@ struct SkeletonShelf: View {
             ? ShelfCarousel.cardSide(width: width, sizeClass: sizeClass)
             : Theme.Metrics.shelfCard
         let count = width > 0 ? Int((width / (side + 14)).rounded(.up)) + 1 : 2
-        VStack(alignment: .leading, spacing: 10) {
-            SkeletonBlock(height: 22, cornerRadius: 6).frame(width: titleWidth)
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            SectionTitleSkeleton(width: titleWidth)
             HStack(alignment: .top, spacing: 14) {
                 ForEach(0..<count, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 8) {
@@ -584,6 +631,9 @@ struct ShelfScroller<Content: View>: View {
     @State private var viewport: CGFloat = 0
     @State private var extent: CGFloat = 0
     @State private var hovering = false
+    /// Whether the listener has scrolled this row. Until then it stays at its
+    /// start while its cards settle to the size the page has room for.
+    @State private var scrolled = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -595,7 +645,12 @@ struct ShelfScroller<Content: View>: View {
         .onScrollGeometryChange(for: [CGFloat].self) { geometry in
             [geometry.contentOffset.x, geometry.containerSize.width, geometry.contentSize.width]
         } action: { _, value in
+            let resized = viewport != value[1] || extent != value[2]
             offset = value[0]; viewport = value[1]; extent = value[2]
+            if resized, !scrolled { position.scrollTo(edge: .leading) }
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { scrolled = true }
         }
         .padding(.horizontal, -inset)
         .overlay(alignment: .leading) { pager(forward: false) }
@@ -608,6 +663,7 @@ struct ShelfScroller<Content: View>: View {
         let canPage = forward ? offset + viewport < extent - 1 : offset > -inset + 1
         if hovering, canPage {
             Button {
+                scrolled = true
                 let page = max(viewport - inset * 3, 120)
                 let target = forward
                     ? min(offset + page, extent - viewport)
@@ -764,7 +820,7 @@ struct ShelfCardView: View {
             }
             HStack(spacing: 4) {
                 Text(card.title)
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.Fonts.itemTitle)
                     .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
                     .lineLimit(1)
                 if card.isExplicit == true {
@@ -773,7 +829,7 @@ struct ShelfCardView: View {
             }
             if let subtitle = card.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.caption)
+                    .font(Theme.Fonts.itemSubtitle)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -840,7 +896,7 @@ struct ShelfTrackRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
                             Text(card.title)
-                                .font(.body.weight(.medium))
+                                .font(Theme.Fonts.itemTitle)
                                 .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
                                 .lineLimit(1)
                             if card.isExplicit == true {
@@ -849,7 +905,7 @@ struct ShelfTrackRow: View {
                         }
                         if let subtitle = card.subtitle, !subtitle.isEmpty {
                             Text(subtitle)
-                                .font(.subheadline)
+                                .font(Theme.Fonts.itemSubtitle)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -918,7 +974,7 @@ struct ShelfVideoCard: View {
                     ))
                 HStack(spacing: 4) {
                     Text(card.title)
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.Fonts.itemTitle)
                         .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
                         .lineLimit(1)
                     if card.isExplicit == true {
@@ -927,7 +983,7 @@ struct ShelfVideoCard: View {
                 }
                 if let subtitle = card.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.caption)
+                        .font(Theme.Fonts.itemSubtitle)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -1008,7 +1064,7 @@ struct FeedSkeleton: View {
     var padded = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
             ForEach(0..<3, id: \.self) { index in
                 SkeletonShelf(titleWidth: [140, 110, 160][index])
             }
@@ -1044,14 +1100,14 @@ struct HeroCard: View {
                 ArtworkView(url: card.thumbnailUrl, data: nil, side: side)
                     .frame(width: side, height: side * 0.92)
                 LinearGradient(
-                    colors: [.clear, .black.opacity(0.10), .black.opacity(0.72)],
+                    colors: [.clear, .black.opacity(0.45), .black.opacity(0.82)],
                     startPoint: .center,
                     endPoint: .bottom
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(card.title)
-                            .font(.callout.weight(.semibold))
+                            .font(Theme.Fonts.tileTitle)
                             .foregroundStyle(isCurrentTrack ? Theme.accent : .white)
                             .lineLimit(1)
                         if card.isExplicit == true {
@@ -1060,12 +1116,12 @@ struct HeroCard: View {
                     }
                     if let subtitle = card.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.caption)
+                            .font(Theme.Fonts.tileSubtitle)
                             .foregroundStyle(.white.opacity(0.78))
                             .lineLimit(1)
                     }
                 }
-                .padding(12)
+                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(width: side, height: side * 0.92)
@@ -1110,26 +1166,8 @@ struct HeroShelf: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                Text(shelf.title)
-                    .font(.title2.weight(.bold))
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                if shelf.hasCollection {
-                    PushLink(destination: ShelfCollectionView(shelf: shelf)) {
-                        HStack(spacing: 2) {
-                            Text("Show all")
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .font(.callout)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.tint)
-                    .accessibilityLabel("Show all \(shelf.title)")
-                }
-            }
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            FeedSectionHeader(title: shelf.title, subtitle: shelf.subtitle, shelf: shelf)
             ShelfScroller(inset: inset) {
                 LazyHStack(spacing: 16) {
                     ForEach(shelf.items) { card in
@@ -1181,7 +1219,7 @@ struct HomeFeedContent: View {
             key: speedDialKey
         )
 
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
             if let recap, !recap.isEmpty {
                 HomeRecapFeature(recap: recap)
             }
@@ -1232,7 +1270,7 @@ struct HomeFeedContent: View {
                 if section.key == speedDialKey {
                     SpeedDialShelf(shelf: shelf, inset: inset)
                 } else if section.key == HomeLayout.recents {
-                    RecentShelf(shelf: shelf)
+                    RecentShelf(shelf: shelf, inset: inset)
                 } else if section.key == leadHeroKey && shelf.layout?.uppercased() != "LIST" {
                     HeroShelf(shelf: shelf, preferTrack: true, inset: inset)
                 } else {

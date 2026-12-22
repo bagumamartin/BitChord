@@ -63,6 +63,31 @@ enum Theme {
         static let shelfCard: CGFloat = 160
         static let gridCard: CGFloat = 140
         static let headerArt: CGFloat = 170
+
+        /// The feed pages' vertical rhythm: between sections, and between a
+        /// section's heading and its content.
+        static let sectionSpacing: CGFloat = 32
+        static let headingSpacing: CGFloat = 12
+    }
+
+    /// The type scale of the feed pages: one size for a section's heading, one
+    /// for an item's name and one for the line under it, so the three always
+    /// read as three levels. The Mac's text styles sit closer together than the
+    /// phone's, so it takes its own steps.
+    enum Fonts {
+        static let sectionTitle = Font.title2.weight(.bold)
+        static let sectionSubtitle = Font.subheadline
+        #if os(macOS)
+        static let itemTitle = Font.body.weight(.medium)
+        static let itemSubtitle = Font.subheadline
+        #else
+        static let itemTitle = Font.callout.weight(.medium)
+        static let itemSubtitle = Font.footnote
+        #endif
+        /// Text drawn over a large tile's artwork.
+        static let tileTitle = Font.title3.weight(.bold)
+        static let tileSubtitle = Font.subheadline
+        static let tileEyebrow = Font.caption.weight(.semibold)
     }
 
     /// Chrome surfaces' colour tokens.

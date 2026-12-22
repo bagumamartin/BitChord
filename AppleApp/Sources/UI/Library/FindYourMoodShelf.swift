@@ -236,24 +236,8 @@ struct FindYourMoodShelf: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                Text("Find Your Mood")
-                    .font(.headline)
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                PushLink(destination: MoodGridPage()) {
-                    HStack(spacing: 2) {
-                        Text("Show all")
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.tint)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Show all moods")
-            }
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            FeedSectionHeader(title: String(localized: "Find Your Mood"), showAll: { MoodGridPage() })
             ShelfScroller(inset: inset) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(moods) { mood in
@@ -318,7 +302,7 @@ struct FindYourMoodTile: View {
                 .clipShape(.rect(cornerRadius: 12, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
                 Text(mood.displayName)
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.Fonts.itemTitle)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .frame(width: side, alignment: .leading)

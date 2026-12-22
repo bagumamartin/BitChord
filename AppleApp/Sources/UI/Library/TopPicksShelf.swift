@@ -888,35 +888,82 @@ struct TopPicksShelf: View {
     var listenerName: String? = nil
     var inset: CGFloat = 24
 
-    @Environment(PlaybackController.self) private var controller
-    @Environment(AuthController.self) private var auth
-    @Environment(ToastCenter.self) private var toast
     @State private var width: CGFloat = 0
-    @State private var loadingPickId: String?
 
     private var cardWidth: CGFloat {
         TopPickMetrics.width(for: width)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            FeedSectionHeader(title: "Top Picks for You")
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            FeedSectionHeader(
+                title: String(localized: "Top Picks for You"),
+                showAll: picks.count > 3 ? { TopPicksPage(picks: picks, listenerName: listenerName) } : nil
+            )
             ShelfScroller(inset: inset) {
                 LazyHStack(alignment: .top, spacing: TopPickMetrics.spacing) {
                     ForEach(picks) { pick in
-                        TopPickCard(
-                            pick: pick,
-                            listenerName: listenerName,
-                            cardWidth: cardWidth,
-                            isLoading: loadingPickId == pick.id,
-                            onTap: { Task { await handleTap(pick) } }
-                        )
+                        TopPickButton(pick: pick, listenerName: listenerName, cardWidth: cardWidth)
                     }
                 }
                 .padding(.vertical, 2)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// Every Top Pick at once: the page behind the row's "Show all".
+private struct TopPicksPage: View {
+    let picks: [TopPick]
+    let listenerName: String?
+
+    @State private var width: CGFloat = 0
+
+    private var count: Int {
+        max(2, Int((width + TopPickMetrics.spacing) / (220 + TopPickMetrics.spacing)))
+    }
+    private var side: CGFloat {
+        max(1, (width - CGFloat(count - 1) * TopPickMetrics.spacing) / CGFloat(count))
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.fixed(side), spacing: TopPickMetrics.spacing), count: count),
+                spacing: TopPickMetrics.spacing
+            ) {
+                ForEach(picks) { pick in
+                    TopPickButton(pick: pick, listenerName: listenerName, cardWidth: side)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+        }
+        .navigationTitle("Top Picks for You")
+    }
+}
+
+/// A Top Pick and what tapping it does, shared by the row and its page.
+private struct TopPickButton: View {
+    let pick: TopPick
+    let listenerName: String?
+    let cardWidth: CGFloat
+
+    @Environment(PlaybackController.self) private var controller
+    @Environment(ToastCenter.self) private var toast
+    @State private var loading = false
+
+    var body: some View {
+        TopPickCard(
+            pick: pick,
+            listenerName: listenerName,
+            cardWidth: cardWidth,
+            isLoading: loading,
+            onTap: { Task { await handleTap(pick) } }
+        )
     }
 
     /// What a tap does, by the card's kind: a release or New Release Mix opens
@@ -974,8 +1021,8 @@ struct TopPicksShelf: View {
     /// Fetches a mix playlist's songs and plays them shuffled, the way
     /// upstream's station cards do.
     private func playMix(_ pick: TopPick, browseId: String) async {
-        loadingPickId = pick.id
-        defer { loadingPickId = nil }
+        loading = true
+        defer { loading = false }
         do {
             let page = try await InnertubeDetail.shared.browse(browseId: browseId)
             let excluded = Set(pick.excludeVideoIds ?? [])
@@ -1001,8 +1048,8 @@ struct TopPicksShelf: View {
     /// no unheard tracks.
     private func playDiscovery(_ pick: TopPick) async {
         guard let videoId = pick.seedVideoId, !videoId.isEmpty else { return }
-        loadingPickId = pick.id
-        defer { loadingPickId = nil }
+        loading = true
+        defer { loading = false }
         let excluded = Set(pick.excludeVideoIds ?? [])
         let songs = await PlaylistSuggestions.radio(videoId: videoId)
         let entries = songs.filter { !excluded.contains($0.videoId) }.map {
@@ -1034,8 +1081,8 @@ struct TopPicksShelf: View {
             }
             return
         }
-        loadingPickId = pick.id
-        defer { loadingPickId = nil }
+        loading = true
+        defer { loading = false }
         do {
             let page = try await InnertubeDetail.shared.browseArtist(browseId: browseId)
             let entries = page.songs.map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
@@ -1067,8 +1114,8 @@ struct TopPicksShelf: View {
     private func playMood(_ pick: TopPick) async {
         guard let key = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }),
               let mood = FindYourMood(rawValue: key.rawValue) else { return }
-        loadingPickId = pick.id
-        defer { loadingPickId = nil }
+        loading = true
+        defer { loading = false }
         await MoodStation.play(mood, controller: controller, toast: toast)
     }
 }
@@ -1145,30 +1192,30 @@ private struct TopPickCard: View {
 
             // Scrim + caption.
             LinearGradient(
-                colors: [.clear, .black.opacity(0.08), .black.opacity(0.72)],
-                startPoint: .center,
+                colors: [.clear, .black.opacity(0.55), .black.opacity(0.85)],
+                startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: cardHeight * 0.55)
+            .frame(height: cardHeight * 0.5)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(pick.eyebrow)
-                    .font(.caption2.weight(.medium))
+                    .font(Theme.Fonts.tileEyebrow)
                     .foregroundStyle(eyebrowColor)
                     .lineLimit(1)
                 Text(displayTitle)
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.Fonts.tileTitle)
                     .foregroundStyle(.white)
                     .lineLimit(2)
                 if !pick.subtitle.isEmpty {
                     Text(pick.subtitle)
-                        .font(.caption2)
+                        .font(Theme.Fonts.itemSubtitle)
                         .foregroundStyle(.white.opacity(0.78))
                         .lineLimit(2)
                 }
             }
-            .padding(12)
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isLoading {
@@ -1245,43 +1292,20 @@ private struct TopPickCard: View {
         .clipped()
     }
 
-    /// A mood card's artwork: a flat colour with a pale outline emblem,
-    /// in the hand of Apple Music's mood tiles.
+    /// A mood card's artwork: the same drawing Find Your Mood uses, raised a
+    /// little to leave the caption its room.
     @ViewBuilder
     private var moodArtwork: some View {
-        if let mood = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }) {
-            ZStack {
-                mood.backgroundColor
-                moodEmblem(mood)
-                    .frame(width: cardWidth * 0.42, height: cardWidth * 0.42)
-                    .foregroundStyle(mood.strokeColor)
-                    .offset(y: -cardHeight * 0.08)
-            }
-            .frame(width: cardWidth, height: cardHeight)
+        if let key = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }),
+           let mood = FindYourMood(rawValue: key.rawValue) {
+            MoodTileArtwork(mood: mood)
+                .frame(width: cardWidth, height: cardWidth)
+                .frame(width: cardWidth, height: cardHeight, alignment: .top)
+                .background(mood.backgroundColor)
         } else {
             Rectangle()
                 .fill(.quaternary)
                 .frame(width: cardWidth, height: cardHeight)
-        }
-    }
-
-    @ViewBuilder
-    private func moodEmblem(_ mood: HomeMood) -> some View {
-        switch mood {
-        case .energy:
-            Image(systemName: "bolt.fill")
-        case .relax:
-            Image(systemName: "leaf.fill")
-        case .feelingBlue:
-            Image(systemName: "cloud.rain.fill")
-        case .feelGood:
-            Image(systemName: "sun.max.fill")
-        case .focus:
-            Image(systemName: "circle.circle.fill")
-        case .heartbreak:
-            Image(systemName: "heart.slash.fill")
-        case .love:
-            Image(systemName: "heart.fill")
         }
     }
 }
@@ -1303,9 +1327,8 @@ struct TopPicksSkeleton: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SkeletonBlock(height: 22, cornerRadius: 6)
-                .frame(width: 160)
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            SectionTitleSkeleton(width: 160)
             // Use the same cross-platform scroller and metrics as the loaded
             // row, so the placeholder occupies exactly the same geometry on
             // iPhone, iPad, and Mac.

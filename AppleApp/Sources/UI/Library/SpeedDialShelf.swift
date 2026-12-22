@@ -70,7 +70,7 @@ private func speedDialTileSize(available: CGFloat, inset: CGFloat) -> CGFloat {
 struct SpeedDialShelf: View {
     let shelf: FeedShelf
     /// The heading, "Speed Dial"; `shelf` is still titled as YouTube sent it.
-    var title: String = "Speed Dial"
+    var title: String = String(localized: "Speed Dial")
     var preferTrack: Bool = true
     /// The side padding of the page the shelf sits in.
     var inset: CGFloat = 24
@@ -85,8 +85,8 @@ struct SpeedDialShelf: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            FeedSectionHeader(title: title)
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            FeedSectionHeader(title: title, shelf: shelf)
             ShelfScroller(inset: inset) {
                 LazyHStack(alignment: .top, spacing: speedDialGap) {
                     ForEach(Array(shelf.items.chunked(speedDialRows).enumerated()), id: \.offset) { _, column in
@@ -143,7 +143,7 @@ private struct SpeedDialTile: View {
                 .frame(height: side * 0.45)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 Text(card.title)
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .padding(.horizontal, 7)
@@ -185,9 +185,8 @@ struct SpeedDialSkeleton: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SkeletonBlock(height: 22, cornerRadius: 6)
-                .frame(width: 120)
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            SectionTitleSkeleton(width: 120)
             let side = width > 0 ? speedDialTileSize(available: width, inset: inset) : 104
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: speedDialGap) {

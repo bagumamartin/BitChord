@@ -183,7 +183,7 @@ struct HomeView: View {
                 if chipState.selected != nil {
                     HomeChipContent(state: chipState)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 28) {
+                    LazyVStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
                         if !auth.signedIn {
                             SignInBanner { auth.loginPresented = true }
                         }
@@ -229,18 +229,6 @@ struct HomeView: View {
     }
 }
 
-private enum RecentShelfLayout {
-    static let columnSpacing: CGFloat = 12
-
-    static func columnWidth(viewportWidth: CGFloat) -> CGFloat {
-        min(viewportWidth * 0.88, 400)
-    }
-
-    static func placeholderCount(availableWidth: CGFloat, itemWidth: CGFloat, spacing: CGFloat) -> Int {
-        max(1, Int(ceil((availableWidth + spacing) / (itemWidth + spacing))))
-    }
-}
-
 /// The Home loading state mirrors the loaded feed's structure — chip capsules,
 /// the sign-in banner, then every section in the editor's arranged order — so
 /// content does not jump when the feed arrives. Predicts the rows Home can
@@ -249,12 +237,7 @@ private enum RecentShelfLayout {
 private struct HomeFeedSkeleton: View {
     @Environment(AuthController.self) private var auth
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var viewType = PlatformSettings.shared.getString(
-        key: "home_recents_view_type", default: "LIST"
-    )
     @State private var width: CGFloat = 0
-
-    private var isList: Bool { viewType.uppercased() != "GRID" }
 
     /// The shelf layouts this skeleton predicts, by section key, so each
     /// placeholder matches the shelf that will land in its place.
@@ -299,7 +282,7 @@ private struct HomeFeedSkeleton: View {
             chipBarPlaceholder
                 .padding(.top, 12)
 
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
                 if !auth.signedIn {
                     signInBannerPlaceholder
                 }
@@ -375,9 +358,9 @@ private struct HomeFeedSkeleton: View {
     /// tiles with a caption line under each, at the shelf-card side.
     private var findYourMoodPlaceholder: some View {
         let side = ShelfCarousel.cardSide(width: width, sizeClass: sizeClass)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
             HStack {
-                SkeletonBlock(height: 22, cornerRadius: 6).frame(width: 130)
+                SectionTitleSkeleton(width: 130)
                 Spacer(minLength: 8)
                 SkeletonBlock(height: 16, cornerRadius: 4).frame(width: 60)
             }
@@ -402,68 +385,9 @@ private struct HomeFeedSkeleton: View {
         .accessibilityHidden(true)
     }
 
-    /// Recents: matches the saved list/grid layout so the shelf lands where
-    /// the real one will, in the listener's chosen view type.
+    /// Recents: its heading and link over columns of four track rows.
     private var recentsPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                RecentsSkeletonBlock(height: 22, cornerRadius: 6).frame(width: 112)
-                Spacer(minLength: 8)
-                RecentsSkeletonBlock(height: 32, cornerRadius: 16).frame(width: 32)
-            }
-            if isList {
-                GeometryReader { geometry in
-                    let columnWidth = RecentShelfLayout.columnWidth(viewportWidth: geometry.size.width + 48)
-                    let count = RecentShelfLayout.placeholderCount(
-                        availableWidth: geometry.size.width, itemWidth: columnWidth,
-                        spacing: RecentShelfLayout.columnSpacing
-                    )
-                    HStack(alignment: .top, spacing: RecentShelfLayout.columnSpacing) {
-                        ForEach(0..<count, id: \.self) { _ in
-                            VStack(spacing: 0) {
-                                ForEach(0..<4, id: \.self) { index in
-                                    HStack(spacing: 12) {
-                                        RecentsSkeletonBlock(height: 48, cornerRadius: 7).frame(width: 48)
-                                        VStack(alignment: .leading, spacing: 7) {
-                                            RecentsSkeletonBlock(height: 14, cornerRadius: 4)
-                                                .frame(width: [150.0, 112.0, 134.0, 96.0][index])
-                                            RecentsSkeletonBlock(height: 12, cornerRadius: 4)
-                                                .frame(width: [92.0, 122.0, 78.0, 106.0][index])
-                                        }
-                                        Spacer(minLength: 4)
-                                        RecentsSkeletonBlock(height: 20, cornerRadius: 10).frame(width: 20)
-                                    }
-                                    .frame(height: 56)
-                                }
-                            }
-                            .frame(width: columnWidth, alignment: .leading)
-                        }
-                    }
-                    .frame(width: geometry.size.width, alignment: .leading)
-                    .clipped()
-                }
-                .frame(height: 4 * 56)
-            } else {
-                GeometryReader { geometry in
-                    let count = RecentShelfLayout.placeholderCount(
-                        availableWidth: geometry.size.width, itemWidth: 160, spacing: 14
-                    )
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(0..<count, id: \.self) { _ in
-                            VStack(alignment: .leading, spacing: 8) {
-                                RecentsSkeletonBlock(height: 160, cornerRadius: 10).frame(width: 160)
-                                RecentsSkeletonBlock(height: 14, cornerRadius: 4).frame(width: 118)
-                                RecentsSkeletonBlock(height: 12, cornerRadius: 4).frame(width: 82)
-                            }
-                        }
-                    }
-                    .frame(width: geometry.size.width, alignment: .leading)
-                    .clipped()
-                }
-                .frame(height: 202)
-            }
-        }
-        .accessibilityHidden(true)
+        listShelfPlaceholder(titleWidth: 112, showsLink: true)
     }
 
     /// A feed shelf placeholder, in the layout the predicted shelf declares:
@@ -483,16 +407,18 @@ private struct HomeFeedSkeleton: View {
 
     /// A LIST-layout shelf: columns of four track rows paging sideways, at
     /// the same column width and row height as `ShelfCarousel`'s list pager.
-    private func listShelfPlaceholder(titleWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SkeletonBlock(height: 22, cornerRadius: 6).frame(width: titleWidth)
+    private func listShelfPlaceholder(titleWidth: CGFloat, showsLink: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            HStack {
+                SectionTitleSkeleton(width: titleWidth)
+                if showsLink {
+                    Spacer(minLength: 8)
+                    SkeletonBlock(height: 16, cornerRadius: 4).frame(width: 60)
+                }
+            }
             GeometryReader { geometry in
                 let columnWidth = ShelfCarousel.trackColumnWidth(viewportWidth: geometry.size.width + 48)
-                let count = RecentShelfLayout.placeholderCount(
-                    availableWidth: geometry.size.width,
-                    itemWidth: columnWidth,
-                    spacing: 12
-                )
+                let count = max(1, Int(ceil((geometry.size.width + 12) / (columnWidth + 12))))
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(0..<count, id: \.self) { _ in
                         VStack(spacing: 0) {
@@ -526,8 +452,8 @@ private struct HomeFeedSkeleton: View {
     private func videoShelfPlaceholder(titleWidth: CGFloat) -> some View {
         let side = ShelfCarousel.cardSide(width: width, sizeClass: sizeClass)
         let cardWidth = side * (248.0 / 150.0)
-        return VStack(alignment: .leading, spacing: 10) {
-            SkeletonBlock(height: 22, cornerRadius: 6).frame(width: titleWidth)
+        return VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            SectionTitleSkeleton(width: titleWidth)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(0..<4, id: \.self) { index in
@@ -552,215 +478,72 @@ private struct HomeFeedSkeleton: View {
     }
 }
 
-/// The Recents placeholder uses the same moving highlight sweep as upstream's
-/// shimmer blocks, while respecting the listener's Reduce Motion setting.
-private struct RecentsSkeletonBlock: View {
-    let height: CGFloat
-    var cornerRadius: CGFloat = 6
-    @State private var sweep = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.quaternary)
-                if !reduceMotion {
-                    LinearGradient(
-                        colors: [.clear, .white.opacity(0.22), .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: geometry.size.width * 0.55)
-                    // Scoped to the sweep's own offset, so a block resized by
-                    // its layout snaps rather than bouncing with the shimmer.
-                    .animation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
-                        $0.offset(x: sweep ? geometry.size.width : -geometry.size.width * 0.55)
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
-        .frame(height: height)
-        .onAppear { sweep = true }
-        .accessibilityHidden(true)
-    }
-}
-
-/// Upstream's `RecentShelf`: the first Home shelf when titled "Recents".
-/// LIST mode is a horizontal rail of two columns × four track rows;
-/// GRID mode is the ordinary card carousel. The choice persists in
-/// `home_recents_view_type` like upstream's `homeRecentsViewType`.
+/// Home's history row: the latest plays, four to a column. "Show all" opens
+/// the rest of the listening history.
 struct RecentShelf: View {
     let shelf: FeedShelf
-    @Environment(PlaybackController.self) private var controller
-
-    /// LIST or GRID, persisted. Read off `PlatformSettings` rather than
-    /// `@AppStorage` so the value is the same store the Android side reads.
-    @State private var viewType: String = PlatformSettings.shared.getString(
-        key: "home_recents_view_type", default: "LIST"
-    )
-    /// The grid row's own width, measured — the hero tile's height hangs off
-    /// it, and a GeometryReader cannot supply that: its ideal height is ten
-    /// points, and the heroes drew straight through the shelf below.
-    @State private var gridWidth: CGFloat = 0
-
-    private var isList: Bool { viewType.uppercased() != "GRID" }
-
-    /// Upstream's hero width: 70% of the row, capped at 320.
-    private var heroSide: CGFloat {
-        guard gridWidth > 0 else { return 240 }
-        return min(gridWidth * 0.70, 320)
-    }
+    var inset: CGFloat = 24
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Recents").font(.title2.weight(.bold)).lineLimit(1)
-                    if let subtitle = shelf.subtitle, !subtitle.isEmpty {
-                        Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                Button {
-                    viewType = isList ? "GRID" : "LIST"
-                    PlatformSettings.shared.putString(key: "home_recents_view_type", value: viewType)
-                } label: {
-                    Image(isList ? .bchGridView : .bchListView)
-                        .resizable()
-                        .scaledToFit()
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            FeedSectionHeader(
+                title: String(localized: "Recents"),
+                subtitle: shelf.subtitle,
+                showAll: { RecentsPage(latest: shelf.items) }
+            )
+            ShelfCarousel(shelf: shelf, preferTrack: true, showsHeader: false, inset: inset)
+        }
+    }
+}
+
+/// The listening history YouTube Music keeps for the account, newest first.
+/// Opens on the plays Home already has while the rest loads.
+private struct RecentsPage: View {
+    let latest: [ShelfCard]
+    @State private var history: [ShelfCard] = []
+    @State private var loading = false
+    @State private var failed = false
+    @State private var generation = PageSession.generation()
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if failed && !loading {
+                    Text("Showing your latest plays. The full history couldn’t load.")
                         .foregroundStyle(.secondary)
-                        .frame(width: 19, height: 19)
-                        .frame(width: 32, height: 32)
+                    Button("Retry") { Task { await load(force: true) } }
                 }
-                .buttonStyle(.plain)
-                .help(isList ? "Switch to grid view" : "Switch to list view")
-                .accessibilityLabel(isList ? "Switch to grid view" : "Switch to list view")
+                ShelfTrackGrid(cards: history.isEmpty ? latest : history, context: "Recents")
+                if loading && history.isEmpty { ProgressView() }
             }
-            if isList {
-                GeometryReader { geometry in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(Array(shelf.items.chunked(4).enumerated()), id: \.offset) { _, column in
-                                VStack(spacing: 0) {
-                                    ForEach(column) { card in
-                                        RecentTrackRow(card: card)
-                                    }
-                                }
-                                // Upstream's trackColumnWidth is 88% of the
-                                // viewport, capped at 400 points.
-                                .frame(width: RecentShelfLayout.columnWidth(viewportWidth: geometry.size.width), alignment: .leading)
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 2)
-                    }
-                }
-                .frame(height: 4 * 56 + 4)
-                .padding(.horizontal, -24)
-            } else {
-                // Upstream's Recents GRID mode is the hero treatment: the
-                // same 0.92-ratio scrim-caption tiles as Home's first shelf.
-                // The row's height is the tile's height, nothing extra — the
-                // caption is inside the tile.
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 14) {
-                        ForEach(shelf.items) { card in
-                            HeroCard(card: card, preferTrack: true, side: heroSide)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                .frame(height: heroSide * 0.92 + 4)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 90)
+        }
+        .navigationTitle("Recents")
+        .refreshable { await load(force: true) }
+        .task { if history.isEmpty { await load(force: true) } }
+    }
+
+    private func load(force: Bool) async {
+        guard !loading, generation == PageSession.generation() else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let songs = try await InnertubeFeed.shared.history(force: force)
+            guard !Task.isCancelled, generation == PageSession.generation() else { return }
+            history = songs.map {
+                ShelfCard(
+                    title: $0.title, subtitle: $0.artist, thumbnailUrl: $0.thumbnailUrl,
+                    videoId: $0.videoId, isExplicit: $0.isExplicit, isVideo: $0.isVideo
+                )
             }
+            failed = false
+        } catch {
+            guard !Task.isCancelled, generation == PageSession.generation() else { return }
+            AuthController.reportIfSessionExpired(error)
+            failed = history.isEmpty
         }
     }
 }
 
-/// One recent track: 48pt sleeve, title/artist, overflow menu. Matches
-/// upstream's `RecentTrackRow` (artwork + two lines + more button), with the
-/// now-playing accent the other shelf cards carry.
-private struct RecentTrackRow: View {
-    let card: ShelfCard
-    @Environment(PlaybackController.self) private var controller
-
-    /// Whether this row is the track loaded in the player right now.
-    private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                if let videoId = card.videoId, !videoId.isEmpty {
-                    controller.playRadio(QueueEntry.youtube(
-                        videoId: videoId, title: card.title, artist: card.subtitle ?? "",
-                        thumbnailUrl: card.thumbnailUrl, isExplicit: card.isExplicit
-                    ), context: "Recents")
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    ArtworkView(url: card.thumbnailUrl, data: nil, side: 48)
-                        .clipShape(.rect(cornerRadius: 7, style: .continuous))
-                        .modifier(NowPlayingCardAccent(
-                            isCurrent: isCurrentTrack,
-                            isPlaying: controller.isPlaying
-                        ))
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(card.title)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(isCurrentTrack ? Theme.accent : .primary)
-                                .lineLimit(1)
-                            if card.isExplicit == true {
-                                ExplicitMark(color: .secondary, size: 12)
-                            }
-                        }
-                        if let subtitle = card.subtitle, !subtitle.isEmpty {
-                            Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .shelfCardContextMenu(card)
-
-            Menu { ShelfCardActionButtons(card: card) } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Circle())
-            }
-            #if os(macOS)
-            // Without this the Mac draws a boxed pop-up button with a chevron.
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            #endif
-            .tint(.gray)
-            .accessibilityLabel("More actions for \(card.title)")
-        }
-        .padding(.vertical, 4)
-    }
-}
-
-private extension Array {
-    /// Splits into consecutive runs of `size`, like Kotlin's `chunked`.
-    func chunked(_ size: Int) -> [[Element]] {
-        guard size > 0 else { return [self] }
-        var out: [[Element]] = []
-        var index = startIndex
-        while index < endIndex {
-            let end = self.index(index, offsetBy: size, limitedBy: endIndex) ?? endIndex
-            out.append(Array(self[index..<end]))
-            index = end
-        }
-        return out
-    }
-}
