@@ -148,10 +148,15 @@ jobs:
           # The notes for this nightly are on the Nightly branch, not on main;
           # keep them before the checkout below replaces the tree.
           cp "release-notes/$VERSION.md" "$RUNNER_TEMP/nightly-notes.md"
+          # Sign while the tree is still the tagged checkout: the signing
+          # script travels with the tag, and main may not have this branch's
+          # version of it yet.
+          scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-arm64.dmg "$RUNNER_TEMP/nightly-notes.md" appcast-nightly.xml
+          cp appcast-nightly.xml "$RUNNER_TEMP/appcast-nightly.xml"
+          rm -f "$key"
           git fetch origin main
           git checkout -B main origin/main
-          scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-arm64.dmg "$RUNNER_TEMP/nightly-notes.md" appcast-nightly.xml
-          rm -f "$key"
+          cp "$RUNNER_TEMP/appcast-nightly.xml" appcast-nightly.xml
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add appcast-nightly.xml
