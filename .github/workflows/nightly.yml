@@ -1,0 +1,159 @@
+# Builds and publishes one BitChord nightly: the same unsigned IPA and ad-hoc
+# signed Mac DMG as a stable release, but stamped for the Nightly channel,
+# published as a GitHub prerelease and offered only through the nightly
+# appcast. A prerelease never answers the repository's "latest", so stable
+# listeners are not offered it; nightly listeners opted in in Version &
+# Updates.
+#
+# Start it by pushing a tag (git tag nightly-v1.2.2 && git push origin
+# nightly-v1.2.2) or from the Actions tab. Before either, AppleApp/project.yml
+# must carry the version and a new build number, and release-notes/<version>.md
+# must exist on that commit.
+name: Nightly
+
+on:
+  push:
+    tags: ['nightly-v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, e.g. 1.2.2 (must match AppleApp/project.yml)'
+        required: true
+      mode:
+        description: 'build = files only (workflow artifact); publish = prerelease + nightly appcast'
+        type: choice
+        options: [build, publish]
+        default: build
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.exists.outputs.skip }}
+    steps:
+      - id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "${{ github.event_name }}" == push ]] && gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "::notice::Release $TAG already exists; nothing to build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  nightly:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Normalise the version
+        run: |
+          v="${VERSION#nightly-}"
+          v="${v#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 1.2.2, got '$VERSION'"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAG=nightly-v$v" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the release inputs
+        env:
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+        run: |
+          [[ -f "release-notes/$VERSION.md" ]] || { echo "::error::release-notes/$VERSION.md is missing"; exit 1; }
+          if [[ "$MODE" != build ]] && gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::GitHub release $TAG already exists"; exit 1
+          fi
+          if [[ "$MODE" == publish && "$HAS_SPARKLE_KEY" != true ]]; then
+            echo "::error::The SPARKLE_ED_PRIVATE_KEY secret is not set"; exit 1
+          fi
+
+      - name: Select Xcode 27
+        run: |
+          xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
+          [[ -n "$xcode" ]] || { echo "::error::This runner image has no Xcode 27"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Rust targets and tools
+        run: |
+          rustup target add aarch64-apple-darwin aarch64-apple-ios
+          brew install xcodegen create-dmg
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.konan
+            ~/.cargo/registry
+            ~/.cargo/git
+            native-core/target
+          key: build-${{ runner.os }}-${{ hashFiles('native-core/Cargo.lock', '*.gradle.kts', 'shared/*.gradle.kts','gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: build-${{ runner.os }}-
+
+      - name: Build the nightly files
+        run: scripts/release-apple.sh "$VERSION" --nightly --output-dir build/release
+
+      - name: Keep the files as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BitChord-nightly-${{ env.VERSION }}
+          path: build/release/
+          retention-days: 14
+
+      - name: Create the prerelease
+        if: env.MODE != 'build'
+        run: |
+          cd build/release
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "BitChord $VERSION (Nightly)" \
+            --notes-file "$GITHUB_WORKSPACE/release-notes/$VERSION.md" \
+            BitChord-$VERSION-build*-ios-unsigned.ipa \
+            BitChord-$VERSION-build*-mac-arm64.dmg \
+            release.json SHA256.txt INSTALL.md
+
+      - name: Sign the nightly appcast and commit it to main
+        if: env.MODE == 'publish'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          spm="$RUNNER_TEMP/spm"
+          xcodebuild -resolvePackageDependencies -project AppleApp/BitChord.xcodeproj -clonedSourcePackagesDirPath "$spm" >/dev/null
+          export SPARKLE_GENERATE_APPCAST="$(find "$spm" -path '*/artifacts/sparkle/Sparkle/bin/generate_appcast' -type f -print -quit)"
+          key="$RUNNER_TEMP/sparkle-ed-key"
+          ( umask 077; printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$key" )
+          export SPARKLE_ED_KEY_FILE="$key"
+          # The notes for this nightly are on the Nightly branch, not on main;
+          # keep them before the checkout below replaces the tree.
+          cp "release-notes/$VERSION.md" "$RUNNER_TEMP/nightly-notes.md"
+          git fetch origin main
+          git checkout -B main origin/main
+          scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-arm64.dmg "$RUNNER_TEMP/nightly-notes.md" appcast-nightly.xml
+          rm -f "$key"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add appcast-nightly.xml
+          git commit -m "release: nightly appcast for $VERSION"
+          git push origin main

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+
+This is the Nightly feed. Entries here are early access prereleases from the
+Nightly branch, offered only to listeners who selected the Nightly channel in
+Version & Updates. Stable installs read appcast.xml and never see these.
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>BitChord Nightly</title>
+        <link>https://github.com/bagumamartin/BitChord</link>
+        <description>Early access prereleases of BitChord from the Nightly branch.</description>
+        <language>en</language>
+    </channel>
+</rss>

@@ -6,6 +6,17 @@ Sparkle's EdDSA signature before installing it. iPhone and iPad builds instead
 show an update alert and link to the same repository's release notes; the user
 updates through the channel they originally used to install BitChord.
 
+## Channels
+
+Sparkle checks one feed per update check. The feed baked into the app
+(`appcast.xml`) is the stable feed; the updater delegate substitutes
+`appcast-nightly.xml` whenever the Nightly channel is selected in Version &
+Updates, so a switch takes effect without a restart. Both feeds are signed with
+the same EdDSA key, so either channel verifies against the `SUPublicEDKey`
+already embedded in released apps. A nightly install is never offered a
+stable build it would read as a downgrade: Sparkle orders by build number, and
+stable releases keep a higher one than the nightlies they succeed.
+
 ## Preferences
 
 The About section on macOS has a manual **Check for Updates** action, an automatic
