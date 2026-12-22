@@ -70,6 +70,53 @@ class StreamDownloadBridgeTest {
         }
     }
 
+    @Test fun remintResumesOnlyForSameItagAndLength() {
+        val a = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000"
+        assertTrue(StreamDownloadBridge.canResumeAtOffset(a, "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=2000"))
+        assertTrue(!StreamDownloadBridge.canResumeAtOffset(a, "https://rr2---sn.googlevideo.com/videoplayback?itag=251&clen=2000"))
+        assertTrue(!StreamDownloadBridge.canResumeAtOffset(a, "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=2001"))
+        assertTrue(!StreamDownloadBridge.canResumeAtOffset(a, "https://rr2---sn.googlevideo.com/videoplayback?itag=140"))
+    }
+
+    @Test fun nonRangedFallbackAcceptsOnlyMediaAtTheExpectedLength() {
+        assertEquals(1000L, StreamDownloadBridge.validateFullGetResponse(
+            200, "audio/mp4", null, 1000, 1000,
+        ))
+        assertEquals(2000L, StreamDownloadBridge.validateFullGetResponse(
+            206, "audio/mp4", "bytes 0-1999/2000", 2000, null,
+        ))
+        assertNull(StreamDownloadBridge.validateFullGetResponse(
+            200, "audio/mp4", null, null, null,
+        ))
+        kotlin.test.assertFails { StreamDownloadBridge.validateFullGetResponse(
+            403, "text/html", null, null, null,
+        ) }
+        kotlin.test.assertFails { StreamDownloadBridge.validateFullGetResponse(
+            200, "text/html", null, 1000, null,
+        ) }
+        kotlin.test.assertFails { StreamDownloadBridge.validateFullGetResponse(
+            200, "audio/mp4", null, 1000, 2000,
+        ) }
+        kotlin.test.assertFails { StreamDownloadBridge.validateFullGetResponse(
+            206, "audio/mp4", "bytes 10-20/21", null, null,
+        ) }
+        kotlin.test.assertFails { StreamDownloadBridge.validateFullGetResponse(
+            200, "audio/mp4", null, 300L * 1024 * 1024, null,
+        ) }
+    }
+
+    @Test fun fullGetFallbackOnlyForContinuationOfGooglevideo() {
+        val yt = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000"
+        assertTrue(StreamDownloadBridge.fullGetFallbackEligible(yt, 100))
+        assertTrue(!StreamDownloadBridge.fullGetFallbackEligible(yt, 0))
+        assertTrue(!StreamDownloadBridge.fullGetFallbackEligible("https://example.test/song.m4a", 100))
+    }
+
+    @Test fun renditionChangeMessageIsRecognised() {
+        assertTrue(StreamDownloadBridge.isRenditionChanged("rendition changed: rerecord"))
+        assertTrue(!StreamDownloadBridge.isRenditionChanged("refused: 403 HTTP 403"))
+    }
+
     @Test fun remintRejectsOverBudgetAndUnknownBitrateStreams() = runTest {
         fixture {
             val calls = mutableListOf<Triple<String, Int, YtmCodecPreference>>()

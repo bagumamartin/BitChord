@@ -14,7 +14,7 @@ extension SettingsView {
         #if os(macOS)
         rows.row("Single-Click to Play", "single click", "double click", "mouse", "song", "select") {
             SettingsToggleLine(
-                glyph: .swipe,
+                glyph: .singleClick,
                 title: "Single-Click to Play",
                 subtitle: "Play songs with a single click",
                 isOn: $singleClickToPlay
@@ -51,7 +51,7 @@ extension SettingsView {
                 isOn: $automix
             )
         }
-        rows.row("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars",
+        rows.child("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars",
                  "transition", "timing") {
             Picker("Phrase Length", selection: Binding(
                 get: { controller.automixPhraseBars },
@@ -65,18 +65,18 @@ extension SettingsView {
             .accessibilityHint(automix ? "Choose the phrase length for AutoMix effects" : "Enable Automix to use phrase timing")
             if !automix { Text("Inactive · enable Automix to use phrase timing.").font(.footnote).foregroundStyle(.secondary) }
         }
-        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle",
+        rows.child("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle",
                  "automix") {
             SettingsToggleLine(
-                glyph: .automix,
+                glyph: .smartSequence,
                 title: "Smart Sequencing",
                 subtitle: automix ? "Orders upcoming tracks for smooth transitions" : "Enable Automix to use",
                 isOn: $automixSequence
             ).disabled(!automix)
         }
-        rows.row("Mix on Skip", "skip", "next", "transition", "echo", "beat", "automix", "crossfade") {
+        rows.child("Mix on Skip", "skip", "next", "transition", "echo", "beat", "automix", "crossfade") {
             SettingsToggleLine(
-                glyph: .automix,
+                glyph: .mixOnSkip,
                 title: "Mix on Skip",
                 subtitle: automix ? "Blends into the next track on skip" : "Enable Automix to use",
                 isOn: Binding(
@@ -85,10 +85,10 @@ extension SettingsView {
                 )
             ).disabled(!automix)
         }
-        rows.row("LoopMix", "loopmix", "loop mix", "loop", "instrumental", "beat-matched", "beatmatch",
+        rows.child("LoopMix", "loopmix", "loop mix", "loop", "instrumental", "beat-matched", "beatmatch",
                  "automix", "transition", "dj") {
             SettingsToggleLine(
-                glyph: .automix,
+                glyph: .loopMix,
                 title: "LoopMix",
                 subtitle: automix
                     ? "Beat-matched instrumental loop transitions between compatible tracks"
@@ -130,7 +130,7 @@ extension SettingsView {
                     controller.refreshPlaybackRegions()
                 }
         }
-        rows.row("Non-music Segments", "automix", "boundaries", "segments") {
+        rows.child("Non-music Segments", "automix", "boundaries", "segments") {
             Text("Non-music segments and audible boundaries are always used by Automix.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -145,7 +145,7 @@ extension SettingsView {
                 isOn: $showMusicVideos
             )
         }
-        rows.row("Play Music Videos over Cellular", "video", "cellular", "mobile data") {
+        rows.child("Play Music Videos over Cellular", "video", "cellular", "mobile data") {
             SettingsSubToggle(title: "Play Music Videos over Cellular", isOn: $videoOverCellular).disabled(!showMusicVideos)
             if !showMusicVideos { Text("Inactive · Show Music Videos is off.").font(.footnote).foregroundStyle(.secondary) }
         }
@@ -165,7 +165,7 @@ extension SettingsView {
         }
         rows.row("Best Part", "best part", "skip", "replay", "heatmap", "most replayed", "chorus") {
             SettingsToggleLine(
-                glyph: .automix,
+                glyph: .bestPart,
                 title: "Best Part button",
                 subtitle: "Skips to the most-replayed part",
                 isOn: Binding(
@@ -197,7 +197,7 @@ extension SettingsView {
         }
         rows.row("Stop Converting Video Songs to Audio", "video", "music video", "convert", "audio") {
             SettingsToggleLine(
-                glyph: .video,
+                glyph: .videoKeep,
                 title: "Stop Converting Video Songs to Audio",
                 subtitle: "Keeps video uploads as video",
                 isOn: Binding(
@@ -216,7 +216,7 @@ extension SettingsView {
         }
         rows.row("Offline Playback", "offline", "saved audio", "downloaded", "device only", "airplane mode") {
             SettingsToggleLine(
-                glyph: .storage,
+                glyph: .download,
                 title: "Offline Playback",
                 subtitle: "Plays downloaded tracks only",
                 isOn: Binding(

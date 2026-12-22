@@ -26,6 +26,12 @@ import Foundation
         precondition(policy.claimRetry(position: 2.5, duration: 200))
         policy.select("two", resetAttempts: true) // Explicit replay owns a new budget.
         precondition(policy.claimRetry(position: 2.5, duration: 200))
-        print("PASS stream stall, pause, buffered output, seek, progress, retry budget, new track and natural end")
+        let markerBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bitchord-recovery-\(UUID().uuidString)").path
+        precondition(!PlaybackRecoveryPolicy.renditionChanged(source: markerBase))
+        FileManager.default.createFile(atPath: markerBase + ".rendition-changed", contents: Data())
+        precondition(PlaybackRecoveryPolicy.renditionChanged(source: markerBase))
+        try? FileManager.default.removeItem(atPath: markerBase + ".rendition-changed")
+        print("PASS stream stall, pause, buffered output, seek, progress, retry budget, rendition change, new track and natural end")
     }
 }

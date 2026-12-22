@@ -8,11 +8,16 @@ import UIKit
 @MainActor @Observable final class UpdateChecker {
     static let shared = UpdateChecker()
     static let latestReleaseURL = URL(string: "https://github.com/bagumamartin/BitChord/releases/latest")!
+    /// The page a nightly listener opens: prereleases never answer "latest".
+    static let releasesListURL = URL(string: "https://github.com/bagumamartin/BitChord/releases")!
     private(set) var available: AppReleaseUpdate?
     private(set) var latest: AppReleaseUpdate?
     private(set) var checking = false
     private(set) var lastCheckedAt: Date?
     var problem: String?
+
+    /// Read per check, so a channel switch is honoured without a restart.
+    var channel: UpdateChannel { UpdateChannel.current }
 
     var currentIdentity: ReleaseIdentity {
         ReleaseIdentity(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
@@ -34,15 +39,15 @@ import UIKit
     }
     var comparison: ReleaseIdentity.Comparison? { latest?.identity.compared(to: currentIdentity) }
     var status: String {
-        if checking { return "Checking the latest published release…" }
+        if checking { return "Checking the \(channel.label) channel for updates…" }
         if let problem { return problem }
-        guard let latest else { return "Latest published version has not been checked yet." }
+        guard let latest else { return "The \(channel.label) channel has not been checked yet." }
         switch comparison {
         case .newer: return "Update available · \(latest.identity.label)"
-        case .same: return "You have the latest published build."
-        case .older: return "Your installed build is ahead of the latest published release (\(latest.identity.label))."
-        case .unknownBuild: return "The published version is \(latest.version). Its build number is not reported, so an exact build comparison is unavailable."
-        case nil: return "The published version could not be compared with this build."
+        case .same: return "You have the latest build on the \(channel.label) channel."
+        case .older: return "Your installed build is ahead of the \(channel.label) channel (\(latest.identity.label))."
+        case .unknownBuild: return "The \(channel.label) channel's version is \(latest.version). Its build number is not reported, so an exact build comparison is unavailable."
+        case nil: return "The \(channel.label) channel's version could not be compared with this build."
         }
     }
     func pollOnce() async {
@@ -72,41 +77,71 @@ import UIKit
         if let id = available?.id { UpdateAcknowledgementStore.record(id) }
         available = nil
     }
+    /// A channel switch re-answers the two questions the page shows, because
+    /// the release it listed a moment ago may belong to the other channel.
+    func switchChannel(_ channel: UpdateChannel) async {
+        UpdateChannel.set(channel)
+        lastCheckedAt = nil
+        latest = nil
+        available = nil
+        problem = nil
+        _ = await refresh(notify: true)
+    }
+    /// Where "Open Latest Release" goes. A prerelease never answers the
+    /// repository's "latest", so the nightly channel links to the release it
+    /// found, or to the list when it has not checked yet.
+    var openReleaseURL: URL {
+        if channel == .nightly { return latest?.releaseUrl ?? Self.releasesListURL }
+        return Self.latestReleaseURL
+    }
     private func fetchLatest() async -> AppReleaseUpdate? {
         do {
+            if channel == .nightly {
+                let data = try await fetch(URL(string: "https://api.github.com/repos/bagumamartin/BitChord/releases?per_page=30")!)
+                let payloads = try JSONDecoder().decode([GitHubReleasePayload].self, from: data)
+                guard let payload = payloads.first(where: { $0.prerelease && $0.tag_name.hasPrefix("nightly-v") }) else { return nil }
+                return try await update(from: payload)
+            }
             let data = try await fetch(URL(string: "https://api.github.com/repos/bagumamartin/BitChord/releases/latest")!)
             let payload = try JSONDecoder().decode(GitHubReleasePayload.self, from: data)
-            guard !payload.draft, !payload.prerelease,
-                  let page = URL(string: payload.html_url), page.scheme == "https", page.host == "github.com",
-                  page.path.hasPrefix("/bagumamartin/BitChord/releases/tag/") else { return nil }
-            let version = payload.tag_name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
-            guard ReleaseIdentity(version: version, build: nil).compared(to: currentIdentity) != nil else { return nil }
-            #if os(iOS)
-            let platform = "ios"
-            #else
-            let platform = "macos"
-            #endif
-            let prefix = "/bagumamartin/BitChord/releases/download/\(payload.tag_name)/"
-            let assets = payload.assets.filter { $0.url?.path.hasPrefix(prefix) == true }
-            var manifest: ReleaseManifest?
-            let manifests = assets.filter { $0.name == "release.json" }
-            if !manifests.isEmpty {
-                // A malformed/incomplete release must not silently fall back to an arbitrary file.
-                guard manifests.count == 1, let url = manifests[0].url,
-                      manifests[0].size > 0, manifests[0].size < 128_000 else { return nil }
-                let document = try await fetch(url)
-                let decoded = try JSONDecoder().decode(ReleaseManifest.self, from: document)
-                guard decoded.version == version, decoded.schema == 1, decoded.build > 0,
-                      decoded.artifact(for: platform, assets: assets) != nil else { return nil }
-                manifest = decoded
-            }
-            let artifact = manifest?.artifact(for: platform, assets: assets)
-            let download = artifact.flatMap { item in assets.first { $0.name == item.name } }
-                ?? AppReleaseUpdate.legacyAsset(platform: platform, assets: assets, version: version)
-            return AppReleaseUpdate(identity: ReleaseIdentity(version: version, build: manifest?.build),
-                releaseUrl: page, notes: payload.body, publishedAt: payload.published_at.flatMap { ISO8601DateFormatter().date(from: $0) },
-                download: download, artifact: artifact, revision: manifest?.revision)
+            guard !payload.draft, !payload.prerelease else { return nil }
+            return try await update(from: payload)
         } catch { return nil }
+    }
+    /// One GitHub release object as this app can offer it, or nil when the
+    /// payload fails the checks that make a notice trustworthy.
+    private func update(from payload: GitHubReleasePayload) async throws -> AppReleaseUpdate? {
+        guard let page = URL(string: payload.html_url), page.scheme == "https", page.host == "github.com",
+              page.path.hasPrefix("/bagumamartin/BitChord/releases/tag/") else { return nil }
+        // A nightly tag carries its channel as a prefix; the version under it
+        // is the plain number the manifest and the installed build use.
+        let version = payload.tag_name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "^(?:nightly-)?[vV]", with: "", options: .regularExpression)
+        guard ReleaseIdentity(version: version, build: nil).compared(to: currentIdentity) != nil else { return nil }
+        #if os(iOS)
+        let platform = "ios"
+        #else
+        let platform = "macos"
+        #endif
+        let prefix = "/bagumamartin/BitChord/releases/download/\(payload.tag_name)/"
+        let assets = payload.assets.filter { $0.url?.path.hasPrefix(prefix) == true }
+        var manifest: ReleaseManifest?
+        let manifests = assets.filter { $0.name == "release.json" }
+        if !manifests.isEmpty {
+            // A malformed/incomplete release must not silently fall back to an arbitrary file.
+            guard manifests.count == 1, let url = manifests[0].url,
+                  manifests[0].size > 0, manifests[0].size < 128_000 else { return nil }
+            let document = try await fetch(url)
+            let decoded = try JSONDecoder().decode(ReleaseManifest.self, from: document)
+            guard decoded.version == version, decoded.schema == 1, decoded.build > 0,
+                  decoded.artifact(for: platform, assets: assets) != nil else { return nil }
+            manifest = decoded
+        }
+        let artifact = manifest?.artifact(for: platform, assets: assets)
+        let download = artifact.flatMap { item in assets.first { $0.name == item.name } }
+            ?? AppReleaseUpdate.legacyAsset(platform: platform, assets: assets, version: version)
+        return AppReleaseUpdate(identity: ReleaseIdentity(version: version, build: manifest?.build),
+            releaseUrl: page, notes: payload.body, publishedAt: payload.published_at.flatMap { ISO8601DateFormatter().date(from: $0) },
+            download: download, artifact: artifact, revision: manifest?.revision)
     }
     private func fetch(_ url: URL) async throws -> Data {
         var target = url

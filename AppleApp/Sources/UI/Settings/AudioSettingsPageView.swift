@@ -253,13 +253,13 @@ struct AudioSettingsPageView: View {
             }
         case .sampleRate:
             VStack(alignment: .leading, spacing: 6) {
-                SettingsToggleLine(glyph: .precision, title: item.title, subtitle: "Request each track’s native rate from the output route", isOn: preferences.$matchSourceRate)
+                SettingsToggleLine(glyph: .matchSourceRate, title: item.title, subtitle: "Request each track’s native rate from the output route", isOn: preferences.$matchSourceRate)
                 note(readout.sampleRateStatus(requested: preferences.matchSourceRate))
             }
         case .bitPerfect:
             #if os(macOS)
             VStack(alignment: .leading, spacing: 6) {
-                SettingsToggleLine(glyph: .precision, title: item.title, subtitle: "Request exclusive output for supported lossless stereo", isOn: preferences.$bitPerfect)
+                SettingsToggleLine(glyph: .bitPerfect, title: item.title, subtitle: "Request exclusive output for supported lossless stereo", isOn: preferences.$bitPerfect)
                 note(readout.bitPerfectStatus(requested: preferences.bitPerfect))
             }
             #else
@@ -267,7 +267,7 @@ struct AudioSettingsPageView: View {
             #endif
         case .usb:
             VStack(alignment: .leading, spacing: 6) {
-                SettingsToggleLine(glyph: .precision, title: item.title, subtitle: "Prefer a supported USB device when opening audio output", isOn: preferences.$preferUsbDac)
+                SettingsToggleLine(glyph: .usbDac, title: item.title, subtitle: "Prefer a supported USB device when opening audio output", isOn: preferences.$preferUsbDac)
                 note(AudioRouteState.shared.kind.lowercased().contains("usb") ? "USB is the current route." : "No USB route is currently in use. This preference does not connect or unlock a DAC.")
             }
         }

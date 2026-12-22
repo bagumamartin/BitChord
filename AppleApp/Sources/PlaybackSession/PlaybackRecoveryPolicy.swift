@@ -13,6 +13,13 @@ struct PlaybackRecoveryPolicy {
         return entrySource.hasPrefix("yt:") || entrySource.hasPrefix("src:") || entrySource.hasPrefix("saavn:")
     }
 
+    /// The bridge writes this marker when a fresh URL resolves to a different
+    /// byte layout. The host then reloads a new file at the current position;
+    /// that hand-off is not a failed recovery and keeps the retry budget.
+    static func renditionChanged(source: String) -> Bool {
+        FileManager.default.fileExists(atPath: source + ".rendition-changed")
+    }
+
     mutating func select(_ id: String, resetAttempts: Bool) {
         if trackID != id || resetAttempts { attempts = 0 }
         trackID = id

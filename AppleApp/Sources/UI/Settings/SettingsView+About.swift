@@ -90,7 +90,7 @@ extension SettingsView {
         #if os(iOS)
         rows.row("Hide Status Bar in Player", "status bar", "immersive", "fullscreen", "player") {
             SettingsToggleLine(
-                glyph: .hideVolume,
+                glyph: .hideStatusBar,
                 title: "Hide Status Bar in Player",
                 subtitle: "Hides the status bar in Now Playing",
                 isOn: $hidePlayerStatusBar
@@ -99,7 +99,7 @@ extension SettingsView {
         #endif
         rows.row("Show Queue History", "queue", "history", "previously played", "player") {
             SettingsToggleLine(
-                glyph: .dontRepeat,
+                glyph: .queueHistory,
                 title: "Show Queue History",
                 subtitle: "Shows played tracks above Now Playing",
                 isOn: $showQueueHistory
@@ -108,7 +108,7 @@ extension SettingsView {
         #if os(macOS)
         rows.row("Stop When Backgrounded", "background", "stop", "pause", "close", "quit") {
             SettingsToggleLine(
-                glyph: .video,
+                glyph: .stopBackgrounded,
                 title: "Stop When Backgrounded",
                 subtitle: "Pauses playback when BitChord is hidden",
                 isOn: $stopBackground
@@ -116,7 +116,7 @@ extension SettingsView {
         }
         rows.row("Stop Music on Close", "close", "window", "quit", "pause", "stop") {
             SettingsToggleLine(
-                glyph: .video,
+                glyph: .stopOnClose,
                 title: "Stop Music on Close",
                 subtitle: "Pauses playback when the main window closes",
                 isOn: $stopMusicOnClose
@@ -164,7 +164,7 @@ extension SettingsView {
                 Text("Korean").tag("ko")
                 Text("Chinese").tag("zh-Hans")
             } label: {
-                SettingsLine(glyph: .theme, title: "App Language", subtitle: "Follows system unless you pick one") {
+                SettingsLine(glyph: .appLanguage, title: "App Language", subtitle: "Follows system unless you pick one") {
                     EmptyView()
                 }
             }
@@ -194,7 +194,7 @@ extension SettingsView {
                 LicenseAcknowledgementsView()
             } label: {
                 SettingsLine(
-                    glyph: .sources,
+                    glyph: .licenses,
                     title: "Open-source licenses",
                     subtitle: "Third-party software and asset notices"
                 ) {

@@ -34,7 +34,7 @@ extension SettingsView {
                     localFolderName = nil
                 } label: {
                     SettingsLine(
-                        glyph: .localMusic,
+                        glyph: .forgetFolder,
                         title: "Forget Folder",
                         subtitle: "Forgets the chosen folder"
                     ) {
@@ -122,7 +122,7 @@ extension SettingsView {
         // detail in the middle of somebody's music.
         rows.row("Show Cached Songs in Library", "cache", "cached songs", "library", "folder", "show") {
             SettingsToggleLine(
-                glyph: .storage,
+                glyph: .showCached,
                 title: "Show Cached Songs in Library",
                 subtitle: "Adds the stream cache to the Library's folders",
                 isOn: $showCachedSongs
@@ -130,10 +130,7 @@ extension SettingsView {
         }
         rows.row("Clear Song Cache", "clear", "clear cache", "cache", "free space", "delete", "songs") {
             Button {
-                Task {
-                    await StreamFileCache.shared.clear()
-                    await MainActor.run { songCacheNote = "Song cache cleared" }
-                }
+                confirmClearSongCache = true
             } label: {
                 SettingsLine(
                     glyph: .clearSongs,
@@ -147,8 +144,7 @@ extension SettingsView {
         }
         rows.row("Clear Image Cache", "clear", "image", "artwork", "cache", "space") {
             Button {
-                ArtworkCache.shared.clear()
-                imageCacheNote = "Image cache cleared"
+                confirmClearImageCache = true
             } label: {
                 SettingsLine(
                     glyph: .clearImages,

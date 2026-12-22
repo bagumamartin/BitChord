@@ -2,6 +2,8 @@ package com.music.bitchord.data.innertube
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
+import com.music.bitchord.data.http.Http
+import com.music.bitchord.data.http.ProbeResult
 import com.music.bitchord.data.http.RawHttpBytes
 import kotlin.test.*
 
@@ -10,14 +12,21 @@ class StreamResolverRecoveryTest {
     private suspend fun fixture(body: suspend () -> Unit) {
         val extract = StreamResolver.extraction
         val rebuild = StreamResolver.rebuild
+        val probe = StreamResolver.sustainedProbe
         try {
             StreamResolver.rebuild = {}
+            StreamResolver.sustainedProbe = { url, headers -> Http.probe(url, headers) }
+            StreamResolver.resetSustainedTrustForTest()
+            UpstreamPlaybackExtractor.resetRefusalsForTest()
             Innertube.cookie = null
             StreamResolver.onSessionChanged()
             body()
         } finally {
             StreamResolver.extraction = extract
             StreamResolver.rebuild = rebuild
+            StreamResolver.sustainedProbe = probe
+            StreamResolver.resetSustainedTrustForTest()
+            UpstreamPlaybackExtractor.resetRefusalsForTest()
             Innertube.cookie = null; StreamResolver.onSessionChanged()
         }
     }
@@ -160,6 +169,132 @@ class StreamResolverRecoveryTest {
             assertEquals(other, StreamResolver.resolve("other"))
             assertNotEquals(original.url, StreamResolver.resolve("track")!!.url)
             assertEquals(3, reads)
+        }
+    }
+
+    @Test fun sustainedRangeRefusalSetsProfileAsideAndRetriesAnother() = runTest {
+        fixture {
+            val refusedUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+            val goodUrl = "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_MUSIC"
+            var reads = 0
+            StreamResolver.extraction = { _, _, _ ->
+                val url = if (++reads == 1) refusedUrl else goodUrl
+                StreamResolver.ResolvedStream(url, 128, "audio/mp4", emptyMap(), clientName = "PROFILE_$reads")
+            }
+            UpstreamPlaybackExtractor.rememberIssued(refusedUrl, "track", "ANDROID_VR")
+            UpstreamPlaybackExtractor.rememberIssued(goodUrl, "track", "ANDROID_MUSIC")
+            var probes = 0
+            StreamResolver.sustainedProbe = { url, _ ->
+                probes++
+                if (url == refusedUrl) ProbeResult(403, "text/html", false)
+                else ProbeResult(206, "audio/mp4", true)
+            }
+            val resolved = StreamResolver.resolve("track")!!
+            assertEquals(goodUrl, resolved.url)
+            assertEquals(2, reads)
+            assertEquals(2, probes)
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("track", "ANDROID_VR"))
+        }
+    }
+
+    @Test fun sustainedRangeSuccessIsTrustedPerProfileAndNotProbedAgain() = runTest {
+        fixture {
+            val urlA = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_MUSIC"
+            val urlB = "https://rr2---sn.googlevideo.com/videoplayback?itag=251&clen=2000000&c=ANDROID_MUSIC"
+            var probes = 0
+            StreamResolver.sustainedProbe = { _, _ -> probes++; ProbeResult(206, "audio/webm", true) }
+            StreamResolver.extraction = { id, _, _ ->
+                val url = if (id == "a") urlA else urlB
+                StreamResolver.ResolvedStream(url, 128, "audio/mp4", emptyMap(), clientName = "ANDROID_MUSIC")
+            }
+            UpstreamPlaybackExtractor.rememberIssued(urlA, "a", "ANDROID_MUSIC")
+            UpstreamPlaybackExtractor.rememberIssued(urlB, "b", "ANDROID_MUSIC")
+            assertNotNull(StreamResolver.resolve("a"))
+            assertNotNull(StreamResolver.resolve("b"))
+            assertEquals(1, probes)
+        }
+    }
+
+    @Test fun sustainedRefusalDoesNotTrustA200ThatIgnoredTheRange() = runTest {
+        fixture {
+            val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_MUSIC"
+            var probes = 0
+            StreamResolver.sustainedProbe = { _, _ -> probes++; ProbeResult(200, "audio/mp4", true) }
+            StreamResolver.extraction = { _, _, _ ->
+                StreamResolver.ResolvedStream(url, 128, "audio/mp4", emptyMap(), clientName = "ANDROID_MUSIC")
+            }
+            UpstreamPlaybackExtractor.rememberIssued(url, "track", "ANDROID_MUSIC")
+            assertNotNull(StreamResolver.resolve("track"))
+            assertEquals(1, probes)
+            // Not marked trusted: a different track on the same profile probes again.
+            StreamResolver.forgetPlaybackUrl("track")
+            StreamResolver.extraction = { _, _, _ ->
+                StreamResolver.ResolvedStream(
+                    "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_MUSIC",
+                    128, "audio/mp4", emptyMap(), clientName = "ANDROID_MUSIC",
+                )
+            }
+            assertNotNull(StreamResolver.resolve("other"))
+            assertEquals(2, probes)
+        }
+    }
+
+    @Test fun threeDistinctRefusedTracksStandAProfileDownEverywhere() = runTest {
+        fixture {
+            val profile = "ANDROID_VR"
+            repeat(3) { track ->
+                val url = "https://rr$track---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+                UpstreamPlaybackExtractor.rememberIssued(url, "track$track", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            // The demotion is cross-track: a track that has never been refused
+            // must not start on a profile three others just failed on.
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("unplayed", profile))
+        }
+    }
+
+    @Test fun oneTrackRepeatedlyRefusedDoesNotStandAProfileDown() = runTest {
+        fixture {
+            val profile = "ANDROID_VR"
+            val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+            repeat(3) {
+                UpstreamPlaybackExtractor.rememberIssued(url, "solo", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            // A single track's refusals are the per-track exclusion's job.
+            assertFalse(UpstreamPlaybackExtractor.isExcludedForTest("other", profile))
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("solo", profile))
+        }
+    }
+
+    @Test fun aServedSustainedRangeRestoresAStoodDownProfile() = runTest {
+        fixture {
+            val profile = "ANDROID_VR"
+            repeat(2) { track ->
+                val url = "https://rr$track---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+                UpstreamPlaybackExtractor.rememberIssued(url, "track$track", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            UpstreamPlaybackExtractor.onSustainedVerified(profile)
+            repeat(2) { track ->
+                val url = "https://r$track---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+                UpstreamPlaybackExtractor.rememberIssued(url, "fresh$track", profile)
+                StreamResolver.onPlaybackRefused(url, 403)
+            }
+            // The verified range cleared the memory; two refusals are not three.
+            assertFalse(UpstreamPlaybackExtractor.isExcludedForTest("other", profile))
+        }
+    }
+
+    @Test fun midStreamRefusalExcludesProfileAcrossRebuild() = runTest {
+        fixture {
+            val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&c=ANDROID_VR"
+            UpstreamPlaybackExtractor.rememberIssued(url, "track", "ANDROID_VR")
+            StreamResolver.onPlaybackRefused(url, 403)
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("track", "ANDROID_VR"))
+            StreamResolver.rebuild = {}
+            StreamResolver.rebuildSession("track")
+            assertTrue(UpstreamPlaybackExtractor.isExcludedForTest("track", "ANDROID_VR"))
         }
     }
     @Test fun bitrateRequestsAreNotCoalescedAcrossDifferentCeilings() = runTest {

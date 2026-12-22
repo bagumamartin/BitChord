@@ -57,6 +57,7 @@ xcodebuild \
   -derivedDataPath "$stage/DerivedData" \
   archive \
   BITCHORD_BUILD_REVISION="$build_revision" \
+  BITCHORD_UPDATE_CHANNEL="${BITCHORD_UPDATE_CHANNEL:-stable}" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY=

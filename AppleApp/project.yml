@@ -20,9 +20,12 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5"
-    MARKETING_VERSION: "1.2.1"
-    CURRENT_PROJECT_VERSION: "21"
+    MARKETING_VERSION: "1.2.4"
+    CURRENT_PROJECT_VERSION: "24"
     BITCHORD_BUILD_REVISION: "unknown"
+    # Stable unless a release script overrides it; the app reads this stamp to
+    # decide which update channel a build belongs to by default.
+    BITCHORD_UPDATE_CHANNEL: "stable"
     # Typed asset symbols (Image(.bchHome)) — Xcode 15+ asset codegen.
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: "YES"
     # String Catalog localization (upstream ships 19 locales; translations
@@ -101,6 +104,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         BitChordRevision: "$(BITCHORD_BUILD_REVISION)"
+        BitChordUpdateChannel: "$(BITCHORD_UPDATE_CHANNEL)"
         LSApplicationCategoryType: public.app-category.music
         SUFeedURL: https://raw.githubusercontent.com/bagumamartin/BitChord/main/appcast.xml
         SUPublicEDKey: ZoHTuKtTzesqdu6L5WyVZRkdP3v9gHJExOoM9nBEvjU=

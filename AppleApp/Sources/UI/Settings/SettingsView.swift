@@ -107,6 +107,8 @@ struct SettingsView: View {
     @State private var offerModelsSheet = false
     @State var songCacheNote: String?
     @State var imageCacheNote: String?
+    @State var confirmClearSongCache = false
+    @State var confirmClearImageCache = false
     /// The settings search box. Empty means "no filter", not "nothing" — clearing
     /// it must bring the whole screen back.
     @State private var search = ""
@@ -155,6 +157,26 @@ struct SettingsView: View {
             Button("Turn On") { highPerf = true }
         } message: {
             Text("Holding a high refresh rate keeps the display working harder the whole time BitChord is open, and the battery drains faster for it. Turn it on anyway?")
+        }
+        .alert("Clear Song Cache?", isPresented: $confirmClearSongCache) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear Cache", role: .destructive) {
+                Task {
+                    await StreamFileCache.shared.clear()
+                    await MainActor.run { songCacheNote = "Song cache cleared" }
+                }
+            }
+        } message: {
+            Text("Audio kept for instant seeking is removed. Your library, playlists and saved downloads stay untouched.")
+        }
+        .alert("Clear Image Cache?", isPresented: $confirmClearImageCache) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear Cache", role: .destructive) {
+                ArtworkCache.shared.clear()
+                imageCacheNote = "Image cache cleared"
+            }
+        } message: {
+            Text("Cached album artwork is removed and downloaded again as it is needed.")
         }
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
@@ -317,10 +339,13 @@ struct SettingsView: View {
     // MARK: - Rows
 
     /// One row that survived the search filter, with whatever it draws itself as.
+    /// A child row is drawn inset under the row before it: a dependent setting
+    /// shows at a glance which row above is the one controlling it.
     struct SettingsRowEntry: Identifiable {
         let id: Int
         let title: String
         let content: AnyView
+        var isChild = false
     }
 
     /// A group's rows, filtered by the search field as they are added.
@@ -353,10 +378,36 @@ struct SettingsView: View {
             row(title, keywords: keywords, content: content)
         }
 
+        /// A dependent setting, drawn inset under the row before it.
+        mutating func child<V: View>(
+            _ title: String,
+            _ keywords: String...,
+            @ViewBuilder content: () -> V
+        ) {
+            child(title, keywords: keywords, content: content)
+        }
+
         /// The same, for a caller that already holds its keywords as a list.
         mutating func row<V: View>(
             _ title: String,
             keywords: [String],
+            @ViewBuilder content: () -> V
+        ) {
+            add(title, keywords: keywords, isChild: false, content: content)
+        }
+
+        mutating func child<V: View>(
+            _ title: String,
+            keywords: [String],
+            @ViewBuilder content: () -> V
+        ) {
+            add(title, keywords: keywords, isChild: true, content: content)
+        }
+
+        private mutating func add<V: View>(
+            _ title: String,
+            keywords: [String],
+            isChild: Bool,
             @ViewBuilder content: () -> V
         ) {
             let terms = ([sectionTitle, title] + keywords).joined(separator: Self.separator)
@@ -367,11 +418,11 @@ struct SettingsView: View {
                 title: sectionTitle,
                 termsCsv: terms
             ) else { return }
-            entries.append(SettingsRowEntry(id: entries.count, title: title, content: AnyView(content())))
+            entries.append(SettingsRowEntry(id: entries.count, title: title, content: AnyView(content()), isChild: isChild))
         }
 
         mutating func append(_ entry: SettingsRowEntry) {
-            entries.append(SettingsRowEntry(id: entries.count, title: entry.title, content: entry.content))
+            entries.append(SettingsRowEntry(id: entries.count, title: entry.title, content: entry.content, isChild: entry.isChild))
         }
 
         /// ASCII unit separator, as the bridge expects: the terms are phrases, and
@@ -503,14 +554,14 @@ struct SettingsView: View {
                         if !entries.isEmpty {
                             if section == .account {
                                 Section {
-                                    ForEach(entries) { row in row.content }
+                                    ForEach(entries) { row in rowInList(row) }
                                 } footer: {
                                     footer(for: section)
                                 }
                                 .id(section.id)
                             } else {
                                 Section {
-                                    ForEach(entries) { row in row.content }
+                                    ForEach(entries) { row in rowInList(row) }
                                 } header: {
                                     Text(section.title)
                                 } footer: {
@@ -535,7 +586,7 @@ struct SettingsView: View {
                     ForEach(sections) { built in
                         Section {
                             ForEach(built.rows) { row in
-                                row.content
+                                rowInList(row)
                             }
                         } header: {
                             Text(built.section.title)
@@ -679,22 +730,30 @@ struct SettingsView: View {
 
     // MARK: - Section detail (shared by split view and drill-down)
 
+    /// A row as a form draws it: a dependent setting is inset under the row
+    /// before it, so the parent reads as the canonical row rather than one
+    /// equal-weight entry in a flat list.
+    @ViewBuilder private func rowInList(_ entry: SettingsRowEntry) -> some View {
+        entry.content
+            .padding(.leading, entry.isChild ? 28 : 0)
+    }
+
     private func settingsSectionForm(_ section: SettingsSection) -> some View {
         let entries = rows(for: section)
         let cleanupTitles: Set<String> = ["Clear Song Cache", "Clear Image Cache"]
         return Form {
             if section == .account {
                 Section {
-                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in row.content }
+                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in rowInList(row) }
                 } footer: { if search.isEmpty { footer(for: section) } }
             } else {
                 Section {
-                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in row.content }
+                    ForEach(entries.filter { !cleanupTitles.contains($0.title) }) { row in rowInList(row) }
                 } header: { Text(section.title) } footer: { if search.isEmpty { footer(for: section) } }
             }
             if section == .downloads {
                 Section {
-                    ForEach(entries.filter { cleanupTitles.contains($0.title) }) { row in row.content }
+                    ForEach(entries.filter { cleanupTitles.contains($0.title) }) { row in rowInList(row) }
                 } header: { Text("Free Storage") } footer: {
                     Text("Cache actions remove temporary files. Data import and backup are on Your Data & Backup.")
                 }

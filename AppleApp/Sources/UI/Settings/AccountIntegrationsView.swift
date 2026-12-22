@@ -205,7 +205,7 @@ struct AccountIntegrationsView: View {
                 SecureField("User token", text: $listenToken)
                     .textContentType(.password)
                 SettingsSliderRow(
-                    glyph: .lastFm,
+                    glyph: .scrobbleMinDuration,
                     title: "Minimum duration",
                     subtitle: "Songs shorter than this won't scrobble",
                     valueText: "\(Int(scrobbleMin))s",
@@ -214,7 +214,7 @@ struct AccountIntegrationsView: View {
                     step: 5
                 )
                 SettingsSliderRow(
-                    glyph: .lastFm,
+                    glyph: .scrobbleAfter,
                     title: "Scrobble after",
                     subtitle: "Fraction of the track before a scrobble is sent",
                     valueText: "\(Int(scrobblePercent * 100))%",
@@ -223,7 +223,7 @@ struct AccountIntegrationsView: View {
                     step: 0.05
                 )
                 SettingsSliderRow(
-                    glyph: .lastFm,
+                    glyph: .scrobbleDelayCap,
                     title: "Scrobble delay cap",
                     subtitle: "Cap on scrobble delay in seconds",
                     valueText: "\(Int(scrobbleMax))s",
@@ -236,7 +236,7 @@ struct AccountIntegrationsView: View {
                     Text("Album artist").tag("album")
                 } label: {
                     SettingsLine(
-                        glyph: .lastFm,
+                        glyph: .primaryArtist,
                         title: "Primary Artist",
                         subtitle: scrobblePrimary == "album"
                             ? "Scrobbles the lead name alone (“A, B & C” as “A”)"

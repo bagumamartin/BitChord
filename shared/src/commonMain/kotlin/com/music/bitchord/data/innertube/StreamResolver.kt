@@ -18,6 +18,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.minutes
 
 /** Maintained upstream extraction, with account-scoped coalescing and short-lived media URLs. */
 @OptIn(ExperimentalAtomicApi::class)
@@ -47,24 +48,43 @@ object StreamResolver {
         failed.snapshot()[videoId]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
         val candidate = scope.async(start = CoroutineStart.LAZY) {
             Innertube.checkSession(generation)
-            val stream = try {
-                extraction(videoId, maxKbps, codecPreference)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (isBotChecked(videoId, e)) throw BotCheckException(signedIn = Innertube.cookie != null)
-                remember(videoId, e)
-                throw e
-            } ?: run {
-                if (isBotChecked(videoId, null)) throw BotCheckException(signedIn = Innertube.cookie != null)
-                throw IllegalStateException("No playable stream for $videoId").also { remember(videoId, it) }
+            var sustainedAttempts = 0
+            while (true) {
+                val picked = try {
+                    extraction(videoId, maxKbps, codecPreference)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (isBotChecked(videoId, e)) throw BotCheckException(signedIn = Innertube.cookie != null)
+                    remember(videoId, e)
+                    throw e
+                } ?: run {
+                    if (isBotChecked(videoId, null)) throw BotCheckException(signedIn = Innertube.cookie != null)
+                    throw IllegalStateException("No playable stream for $videoId").also { remember(videoId, it) }
+                }
+                Innertube.checkSession(generation)
+                // A client that serves the opening megabyte but refuses the
+                // bytes after it produces a track that starts and then dies.
+                // Check that boundary before trusting the profile, and stand
+                // the profile down so the next extraction uses another one.
+                // Non-googlevideo URLs and short files need no extra request,
+                // and a conclusive earlier success is remembered per profile.
+                val refusal = sustainedRangeRefusal(
+                    picked.url, picked.headers, PlayerClient.lengthFromUrl(picked.url)
+                )
+                if (refusal == null) return@async picked
+                onFirstRangeRejected(picked.url, refusal, excludeClient = true)
+                sustainedAttempts++
+                if (sustainedAttempts >= MAX_SUSTAINED_PROFILE_ATTEMPTS) {
+                    val exhausted = IllegalStateException(
+                        "Every client refused sustained media ranges for $videoId (HTTP $refusal)"
+                    )
+                    remember(videoId, exhausted)
+                    throw exhausted
+                }
             }
-            Innertube.checkSession(generation)
-            // Validate on the first bounded media range, which is also the
-            // first request capable of producing sound. A separate probe
-            // duplicated the CDN round trip and could validate a different
-            // URL path from the one the downloader actually consumed.
-            stream
+            @Suppress("UNREACHABLE_CODE")
+            error("unreachable")
         }
         var selected = candidate
         inFlight.update { map ->
@@ -205,7 +225,7 @@ object StreamResolver {
     fun onSessionChanged() {
         inFlight.snapshot().values.forEach { it.job.cancel() }; inFlight.clear(); recent.clear()
         failed.clear(); rebuiltAt.store(null)
-        botCheckedUntil.store(null)
+        botCheckedUntil.store(null); sustainedTrusted.clear()
         DebugLog.d("session changed; cleared upstream resolver flights and media URLs")
     }
     private fun keyVideoId(key: String): String? = key.split("|").getOrNull(1)
@@ -236,16 +256,22 @@ object StreamResolver {
 
     fun forgetPlaybackUrl(videoId: String) {
         recent.update { map -> map.entries.removeAll { keyVideoId(it.key) == videoId } }
-        // Recovery explicitly asks for a fresh answer; a previous refusal must not
-        // keep vetoing it until the failure-memory TTL expires.
+        // Recovery explicitly asks for a fresh answer; a previous failure must not
+        // keep vetoing it until the failure-memory TTL expires. Refused profiles
+        // stay set aside: forgetting them was what sent recovery back to the same
+        // client that had just failed.
         failed.update { it.remove(videoId) }
     }
 
     fun onPlaybackRefused(url: String, responseCode: Int) {
         if (responseCode !in setOf(403, 404, 410)) return
         forgetUrl(url)
-        UpstreamPlaybackExtractor.onRefused(url)
-        DebugLog.w("served media URL refused; next resolution will use fresh upstream extraction")
+        forgetSustainedTrust(url)
+        // A mid-stream refusal is evidence about the profile that minted the
+        // URL just as much as an opening-range refusal is. Leaving it out let
+        // bridge remints and host recoveries walk straight back onto it.
+        UpstreamPlaybackExtractor.onRefused(url, excludeClient = true, responseCode = responseCode)
+        DebugLog.w("served media URL refused (HTTP $responseCode); next resolution will use a fresh profile")
     }
     /** See [UpstreamPlaybackExtractor.rebuildSession]; also drops this track's remembered URLs. */
     suspend fun rebuildSession(videoId: String) {
@@ -265,9 +291,64 @@ object StreamResolver {
     }
     fun onFirstRangeRejected(url: String, responseCode: Int, excludeClient: Boolean) {
         forgetUrl(url)
-        UpstreamPlaybackExtractor.onRefused(url, excludeClient = excludeClient)
+        forgetSustainedTrust(url)
+        UpstreamPlaybackExtractor.onRefused(url, excludeClient = excludeClient, responseCode = responseCode)
         DebugLog.w("first media range rejected (HTTP $responseCode); retrying upstream extraction")
     }
+
+    private val sustainedTrusted = CowMap<String, TimeMark>()
+    private val SUSTAINED_TRUST = 10.minutes
+
+    private fun profileKey(url: String): String =
+        UpstreamPlaybackExtractor.issuedProfile(url) ?: PlayerClient.forStreamUrl(url).clientName
+
+    private fun forgetSustainedTrust(url: String) {
+        val profile = profileKey(url)
+        sustainedTrusted.update { it - profile }
+    }
+
+    /** Test seam for the sustained-range preflight; production uses [Http.probe]. */
+    internal var sustainedProbe: suspend (String, Map<String, String>) -> ProbeResult = { url, headers -> Http.probe(url, headers) }
+
+    /**
+     * Checks that [url] will still serve bytes beyond googlevideo's opening
+     * authorization boundary before playback trusts its client profile.
+     * Returns the refusing HTTP status, or null when the profile is usable (or
+     * the check was inconclusive and must not stand a working profile down).
+     */
+    internal suspend fun sustainedRangeRefusal(url: String, headers: Map<String, String>, declaredLength: Long?): Int? {
+        if (!url.contains("googlevideo.com")) return null
+        val length = declaredLength ?: return null
+        if (length <= SUSTAINED_AUTH_BOUNDARY + SUSTAINED_PROBE_READ) return null
+        val profile = profileKey(url)
+        sustainedTrusted.snapshot()[profile]?.takeIf { it.elapsedNow() < SUSTAINED_TRUST }?.let { return null }
+        val result = try {
+            withTimeoutOrNull(SUSTAINED_PROBE_TIMEOUT_MS) { sustainedProbe(url, headers) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        if (result.status in REFUSAL_CODES && result.classify() == ProbeVerdict.REFUSED) {
+            DebugLog.w("sustained range validation refused (HTTP ${result.status}) for profile $profile")
+            return result.status
+        }
+        // Only an honoured partial response proves sustained access. A 200
+        // means the range was ignored, and a probe read from byte zero proves
+        // nothing about the boundary even if some body bytes arrived.
+        if (result.status == 206 && result.classify() == ProbeVerdict.OK) {
+            sustainedTrusted.update { it[profile] = TimeSource.Monotonic.markNow() }
+            UpstreamPlaybackExtractor.onSustainedVerified(profile)
+        }
+        return null
+    }
+
+    internal fun resetSustainedTrustForTest() { sustainedTrusted.clear() }
+    private val REFUSAL_CODES = setOf(403, 404, 410)
+    private const val SUSTAINED_AUTH_BOUNDARY = 1024L * 1024
+    private const val SUSTAINED_PROBE_READ = 16L * 1024
+    private const val SUSTAINED_PROBE_TIMEOUT_MS = 4_000L
+    private const val MAX_SUSTAINED_PROFILE_ATTEMPTS = 4
     internal class AudioFormat(
         val url: String?,
         val signatureCipher: String?,

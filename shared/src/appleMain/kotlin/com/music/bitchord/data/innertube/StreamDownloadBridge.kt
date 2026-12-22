@@ -3,8 +3,16 @@ package com.music.bitchord.data.innertube
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.http.HttpStatusException
+import com.music.bitchord.data.http.ProbeResult
 import com.music.bitchord.data.http.RawHttpBytes
+import com.music.bitchord.data.proxy.ProxyHttpClients
 import com.music.bitchord.data.settings.YtmCodecPreference
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.utils.io.readAvailable
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -263,14 +271,16 @@ object StreamDownloadBridge {
             var tmpPath: String? = null
             var file: CPointer<FILE>? = null
             try {
-                DebugLog.d("stream starting: ${url.take(120)}")
-
                 var currentUrl = url
                 var currentHeaders = headers
-                val chunkSize = minOf(PlayerClient.rangeBytesFor(url), 1024L * 1024)
+                var chunkSize = minOf(PlayerClient.rangeBytesFor(url), 1024L * 1024)
+                var declaredLength = PlayerClient.lengthFromUrl(url)
                 val playback = downloadId?.startsWith("playback:") == true && videoId != null
                 val webmPlayback = playback && expectedMimeType?.startsWith("audio/webm", ignoreCase = true) == true
-                var declaredLength = PlayerClient.lengthFromUrl(url)
+                DebugLog.d(
+                    "stream starting: profile=${profileOf(url)} itag=${itagOf(url) ?: "?"} " +
+                        "length=${declaredLength ?: "unknown"}"
+                )
                 check(declaredLength == null || declaredLength in 1..MAX_BYTES) { "Invalid audio download size" }
                 val tmpDir = NSTemporaryDirectory()
                 val ext = when {
@@ -283,22 +293,7 @@ object StreamDownloadBridge {
 
                 // Upstream reads the total out of the URL's own `clen` rather than
                 // making a request to find out, so read-ahead knows when it is done.
-                declaredLength?.let { clen ->
-                    val lenPath = "$path.len"
-                    val digits = clen.toString().encodeToByteArray()
-                    val lenFile = fopen(lenPath, "wb")
-                    if (lenFile != null) {
-                        digits.usePinned { pinned ->
-                            fwrite(
-                                pinned.addressOf(0),
-                                1.convert(),
-                                digits.size.convert(),
-                                lenFile,
-                            )
-                        }
-                        fclose(lenFile)
-                    }
-                }
+                writeLengthFile(path, declaredLength)
                 NSMutableData().writeToFile("$path.grow", atomically = true)
 
                 var offset = 0L
@@ -306,6 +301,38 @@ object StreamDownloadBridge {
                 var readyFired = false
                 var failures = 0
                 var remints = 0
+                var fullGetTried = false
+
+                suspend fun appendChunk(bytes: ByteArray) {
+                    if (file == null) {
+                        file = fopen(path, "wb")
+                            ?: throw IllegalStateException("open $path failed")
+                    }
+                    bytes.usePinned { pinned ->
+                        val written = fwrite(
+                            pinned.addressOf(0),
+                            1.convert(),
+                            bytes.size.convert(),
+                            file,
+                        )
+                        if (written.toLong() != bytes.size.toLong()) {
+                            throw IllegalStateException("short write at offset $offset")
+                        }
+                    }
+                    fflush(file)
+                    offset += bytes.size
+                    check(offset <= MAX_BYTES) { "Audio exceeds the download size limit" }
+                    progress?.onProgress(offset, declaredLength ?: 0)
+                    if (!readyFired) {
+                        currentCoroutineContext().ensureActive()
+                        readyFired = true
+                        DebugLog.d(
+                            "first chunk ready: $path ($offset bytes, profile=${profileOf(currentUrl)}, " +
+                                "itag=${itagOf(currentUrl) ?: "?"})"
+                        )
+                        ready.onResult(path, null)
+                    }
+                }
 
                 while (true) {
                     networkAvailable.first { it }
@@ -330,6 +357,7 @@ object StreamDownloadBridge {
                             }
                             val (bytes, total) = if (playback && failures == 0) openingRange { opening() } else opening()
                             declaredLength = total
+                            writeLengthFile(path, declaredLength)
                             bytes
                         } else {
                             val response = fetchRange(currentUrl, rangeHeaders, want.toInt() + 1) ?: throw NetworkChanged()
@@ -353,20 +381,89 @@ object StreamDownloadBridge {
                         if (e is InvalidMediaRangeException) throw e
                         if (!networkAvailable.value || e is NetworkChanged) continue
                         if (code != null && code in REFUSAL_CODES) {
-                            DebugLog.w("stream refused with $code at offset $offset")
+                            DebugLog.w(
+                                "stream refused with $code at offset $offset " +
+                                    "(profile=${profileOf(currentUrl)}, itag=${itagOf(currentUrl) ?: "?"}, " +
+                                    "length=${declaredLength ?: "unknown"})"
+                            )
                             StreamResolver.onPlaybackRefused(currentUrl, code)
+                            // Some googlevideo profiles refuse continuation ranges
+                            // while still serving the whole file to a plain GET.
+                            // Try that once before giving up on the URL.
+                            if (!fullGetTried && fullGetFallbackEligible(currentUrl, offset)) {
+                                fullGetTried = true
+                                try {
+                                    DebugLog.w(
+                                        "trying non-ranged full GET at offset $offset " +
+                                            "(profile=${profileOf(currentUrl)}, itag=${itagOf(currentUrl) ?: "?"})"
+                                    )
+                                    val total = fetchFullBody(
+                                        url = currentUrl,
+                                        headers = currentHeaders,
+                                        skipBytes = offset,
+                                        knownLength = declaredLength,
+                                        append = { chunk -> appendChunk(chunk) },
+                                    )
+                                    if (total != null) {
+                                        declaredLength = total
+                                        writeLengthFile(path, total)
+                                    }
+                                    DebugLog.d(
+                                        "non-ranged full GET completed at offset $offset " +
+                                            "(profile=${profileOf(currentUrl)}, itag=${itagOf(currentUrl) ?: "?"})"
+                                    )
+                                    break
+                                } catch (fullError: CancellationException) {
+                                    throw fullError
+                                } catch (fullError: Throwable) {
+                                    DebugLog.w(
+                                        "non-ranged full GET failed at offset $offset: " +
+                                            "${fullError::class.simpleName} ${fullError.message ?: ""}"
+                                    )
+                                }
+                            }
                             // Before the first byte the host re-resolves on its own.
                             // Mid-track it cannot without restarting the song, so
-                            // the bridge asks for the same rendition and resumes.
+                            // the bridge asks for a fresh URL. The same rendition
+                            // resumes at this byte; a different rendition has a
+                            // different byte layout and the host must fetch a fresh
+                            // file and restart at the playback position.
                             val fresh = if (readyFired && videoId != null && remints < MAX_REMINTS) {
                                 remints++
                                 runCatching { resolveRemint(videoId, maxKbps, codecPreference) }.getOrNull()
-                                    ?.takeIf { sameRendition(currentUrl, it.url) }
                             } else null
                             if (fresh == null) throw e
-                            DebugLog.d("stream re-minted at offset $offset; resuming on a fresh URL")
+                            if (!sameRendition(currentUrl, fresh.url)) {
+                                if (!readyFired) {
+                                    currentUrl = fresh.url
+                                    currentHeaders = fresh.headers
+                                    chunkSize = minOf(PlayerClient.rangeBytesFor(fresh.url), 1024L * 1024)
+                                    declaredLength = PlayerClient.lengthFromUrl(fresh.url)
+                                    writeLengthFile(path, declaredLength)
+                                    fullGetTried = false
+                                    continue
+                                }
+                                val oldItag = itagOf(currentUrl)
+                                val newItag = itagOf(fresh.url)
+                                val oldLength = PlayerClient.lengthFromUrl(currentUrl)
+                                val newLength = PlayerClient.lengthFromUrl(fresh.url)
+                                DebugLog.w(
+                                    "stream rendition changed at offset $offset " +
+                                        "(profile=${profileOf(currentUrl)}→${profileOf(fresh.url)}, " +
+                                        "itag=${oldItag ?: "?"}→${newItag ?: "?"}, " +
+                                        "length=${oldLength ?: "?"}→${newLength ?: "?"}); host will fetch a fresh file"
+                                )
+                                throw RenditionChangedException()
+                            }
+                            DebugLog.d(
+                                "stream re-minted at offset $offset " +
+                                    "(profile=${profileOf(currentUrl)}→${profileOf(fresh.url)}, " +
+                                    "itag=${itagOf(fresh.url) ?: "?"}); resuming on a fresh URL"
+                            )
                             currentUrl = fresh.url
                             currentHeaders = fresh.headers
+                            chunkSize = minOf(PlayerClient.rangeBytesFor(fresh.url), 1024L * 1024)
+                            fullGetTried = false
                             continue
                         }
                         // Transport trouble (and 5xx/429): the URL is still good,
@@ -391,32 +488,7 @@ object StreamDownloadBridge {
                         continue
                     }
                     consecutiveEmpty = 0
-
-                    if (file == null) {
-                        file = fopen(path, "wb")
-                            ?: throw IllegalStateException("open $path failed")
-                    }
-                    data.usePinned { pinned ->
-                        val written = fwrite(
-                            pinned.addressOf(0),
-                            1.convert(),
-                            data.size.convert(),
-                            file,
-                        )
-                        if (written.toLong() != data.size.toLong()) {
-                            throw IllegalStateException("short write at offset $offset")
-                        }
-                    }
-                    fflush(file)
-                    offset += data.size
-                    progress?.onProgress(offset, declaredLength ?: 0)
-
-                    if (!readyFired) {
-                        currentCoroutineContext().ensureActive()
-                        readyFired = true
-                        DebugLog.d("first chunk ready: $path ($offset bytes)")
-                        ready.onResult(path, null)
-                    }
+                    appendChunk(data)
 
                     // With a declared length that is the end; a short range before
                     // it is a connection that gave up early, not the end of the file.
@@ -445,7 +517,10 @@ object StreamDownloadBridge {
                 // A cancelled row must not leave a partial file that could be
                 // mistaken for a completed download or resumed by the player.
                 tmpPath?.let { path ->
-                    listOf(path, "$path.len", "$path.grow", "$path.complete", "$path.failed").forEach {
+                    listOf(
+                        path, "$path.len", "$path.grow", "$path.complete", "$path.failed",
+                        "$path.rendition-changed",
+                    ).forEach {
                         NSFileManager.defaultManager.removeItemAtPath(it, null)
                     }
                 }
@@ -457,6 +532,9 @@ object StreamDownloadBridge {
                 // but a failed file ends in an error the player can recover from
                 // rather than a short track that looks like it finished.
                 tmpPath?.let {
+                    if (e is RenditionChangedException) {
+                        NSMutableData().writeToFile("$it.rendition-changed", atomically = true)
+                    }
                     NSMutableData().writeToFile("$it.failed", atomically = true)
                     NSMutableData().writeToFile("$it.complete", atomically = true)
                 }
@@ -468,12 +546,16 @@ object StreamDownloadBridge {
                 val code = httpCodeOf(e)
                 val detail = when (e) {
                     is InvalidFirstMediaRangeException -> "$INVALID_FIRST_RANGE_PREFIX${e.message ?: "media rejected"}"
+                    is RenditionChangedException -> "$RENDITION_CHANGED_PREFIX${e.message ?: "rendition changed"}"
                     else -> e.message ?: e.toString()
                 }
                 done.onResult(
                     null,
-                    if (code != null && code in REFUSAL_CODES) "$REFUSED_PREFIX$code $detail"
-                    else detail,
+                    when {
+                        e is RenditionChangedException -> detail
+                        code != null && code in REFUSAL_CODES -> "$REFUSED_PREFIX$code $detail"
+                        else -> detail
+                    },
                 )
             } finally {
                 file?.let { fclose(it) }
@@ -504,13 +586,131 @@ object StreamDownloadBridge {
     }
 
     /** Same itag and same byte length: a byte offset in one is valid in the other. */
-    private fun sameRendition(old: String, new: String): Boolean {
+    private fun sameRendition(old: String, new: String): Boolean =
+        canResumeAtOffset(old, new)
+
+    internal fun canResumeAtOffset(old: String, new: String): Boolean {
         val oldLen = PlayerClient.lengthFromUrl(old) ?: return false
         return oldLen == PlayerClient.lengthFromUrl(new) && itagOf(old) != null && itagOf(old) == itagOf(new)
     }
 
-    private fun itagOf(url: String): String? =
+    internal fun itagOf(url: String): String? =
         Regex("[?&]itag=(\\d+)").find(url)?.groupValues?.get(1)
+
+    internal fun profileOf(url: String): String =
+        UpstreamPlaybackExtractor.issuedProfile(url) ?: PlayerClient.forStreamUrl(url).clientName
+
+    internal fun fullGetFallbackEligible(url: String, offset: Long): Boolean =
+        offset > 0L && url.contains("googlevideo.com")
+
+    /**
+     * Validates the headers of the non-ranged fallback GET. A plain GET should
+     * answer 200 (or a 206 whose range starts at zero); either way it must be
+     * media the engine can decode, must not be longer than the size limit, and
+     * must not disagree with the length the URL declared.
+     */
+    internal fun validateFullGetResponse(
+        status: Int,
+        contentType: String?,
+        contentRange: String?,
+        contentLength: Long?,
+        knownLength: Long?,
+    ): Long? {
+        if (status != 200 && status != 206) throw HttpStatusException(status)
+        if (ProbeResult(status, contentType, true).classify() != ProbeVerdict.OK) {
+            error("Full audio response was not media")
+        }
+        var total = contentLength?.takeIf { it > 0 }
+        if (status == 206) {
+            val range = contentRange?.trim()?.let { Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(it) }
+                ?: error("Missing full audio range identity")
+            check(range.groupValues[1].toLong() == 0L) { "Full audio response did not start at zero" }
+            val rangeTotal = range.groupValues[3].toLong()
+            check(total == null || total == rangeTotal) { "Full audio length disagreed with its range" }
+            total = rangeTotal
+        }
+        check(total == null || total <= MAX_BYTES) { "Audio exceeds the download size limit" }
+        check(knownLength == null || total == null || total == knownLength) { "Audio length changed" }
+        return total ?: knownLength
+    }
+
+    /**
+     * Streams a plain GET from byte zero, discarding the [skipBytes] already on
+     * disk and appending the rest through [append]. googlevideo binds a URL's
+     * ranged reads to its client profile; a full GET is sometimes still served
+     * when continuation ranges are refused.
+     */
+    private suspend fun fetchFullBody(
+        url: String,
+        headers: Map<String, String>,
+        skipBytes: Long,
+        knownLength: Long?,
+        append: suspend (ByteArray) -> Unit,
+    ): Long? {
+        var total: Long? = null
+        ProxyHttpClients.clientFor(url).prepareGet(url) {
+            headers.forEach { (key, value) -> header(key, value) }
+            timeout {
+                requestTimeoutMillis = 15 * 60_000
+                connectTimeoutMillis = 20_000
+                socketTimeoutMillis = 30_000
+            }
+        }.execute { response ->
+            val status = response.status.value
+            val contentType = response.headers[HttpHeaders.ContentType]
+            val contentRange = response.headers[HttpHeaders.ContentRange]
+            val contentLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+            total = validateFullGetResponse(status, contentType, contentRange, contentLength, knownLength)
+            val channel = response.bodyAsChannel()
+            val buffer = ByteArray(64 * 1024)
+            var remainingSkip = skipBytes
+            var received = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val read = channel.readAvailable(buffer, 0, buffer.size)
+                if (read < 0) break
+                if (read == 0) continue
+                received += read
+                check(received <= MAX_BYTES) { "Audio exceeds the download size limit" }
+                if (remainingSkip > 0) {
+                    if (read.toLong() <= remainingSkip) {
+                        remainingSkip -= read
+                        continue
+                    }
+                    val start = remainingSkip.toInt()
+                    remainingSkip = 0
+                    append(buffer.copyOfRange(start, read))
+                } else {
+                    append(if (read == buffer.size) buffer.copyOf() else buffer.copyOf(read))
+                }
+            }
+            check(remainingSkip == 0L) { "Full audio response ended before the resume offset" }
+            total?.let { expected -> check(received == expected) { "Full audio response ended early" } }
+        }
+        return total
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun writeLengthFile(path: String, length: Long?) {
+        val lenPath = "$path.len"
+        if (length == null) {
+            NSFileManager.defaultManager.removeItemAtPath(lenPath, null)
+            return
+        }
+        val digits = length.toString().encodeToByteArray()
+        val lenFile = fopen(lenPath, "wb") ?: return
+        digits.usePinned { pinned ->
+            fwrite(
+                pinned.addressOf(0),
+                1.convert(),
+                digits.size.convert(),
+                lenFile,
+            )
+        }
+        fclose(lenFile)
+    }
+
+    private class RenditionChangedException : Exception("rendition changed")
 
     /** The status code out of [Http]'s refusal message, if it was a refusal. */
     private fun httpCodeOf(e: Throwable): Int? =
@@ -531,6 +731,9 @@ object StreamDownloadBridge {
 
     fun isInvalidFirstRange(message: String?): Boolean = message?.startsWith(INVALID_FIRST_RANGE_PREFIX) == true
 
+    /** The bridge needs the host to fetch a fresh file and restart at its position. */
+    fun isRenditionChanged(message: String?): Boolean = message?.startsWith(RENDITION_CHANGED_PREFIX) == true
+
     /** The status code a refusal carried, when [isRefusal]. */
     fun refusalCode(message: String?): Int? =
         if (message == null || !isRefusal(message)) null
@@ -538,6 +741,7 @@ object StreamDownloadBridge {
 
     private const val REFUSED_PREFIX = "refused: "
     private const val INVALID_FIRST_RANGE_PREFIX = "invalid first range: "
+    private const val RENDITION_CHANGED_PREFIX = "rendition changed: "
     private val REFUSAL_CODES = setOf(403, 404, 410)
 
 

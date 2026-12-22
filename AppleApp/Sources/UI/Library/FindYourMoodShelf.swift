@@ -45,23 +45,55 @@ enum FindYourMood: String, CaseIterable, Codable, Hashable, Identifiable {
         case .relax, .afterHours, .aloneTime, .chill, .eatingCooking, .evening, .home, .wellbeing:
             return "ggMPOg1uX1JOQWZFeDByc2Jm" // Chill
         case .feelingBlue, .heartbreak:
-            return "ggMPOg1uX0JLQ0gySWZKZVY1" // Sad
+            return "ggMPOg1uX3NISTh4UmtWcFgz" // Sad
         case .feelGood, .morning, .summertime, .holiday:
             return "ggMPOg1uXzZQbDB5eThLRTQ3" // Feel good
         case .focus, .work:
             return "ggMPOg1uX0NvNGNhWThMYWRh" // Focus
         case .love:
-            return "ggMPOg1uX0FzQ2FhZWtUY211" // Romance
+            return "ggMPOg1uX1JCQnB2QXVYVEIz" // Romance
         case .commuting:
             return "ggMPOg1uX044Z2o5WERLckpU" // Commute
         case .fitness, .outdoors:
-            return "ggMPOg1uX09LWkhnTjRGRUJh" // Workout
+            return "ggMPOg1uXzIxYkNac21YZ2Z0" // Workout
         case .gaming:
             return "ggMPOg1uX3NmUVV4Vzl3WGQ0" // Gaming
         case .party, .social, .weekend:
-            return "ggMPOg1uX0pmQ0s2V0JRclZs" // Party
+            return "ggMPOg1uX2w1aW1CRDFTSUNo" // Party
         case .sleep:
             return "ggMPOg1uX1MxaFQ3Z0JMZkN4" // Sleep
+        }
+    }
+
+    /// The same category by its live name, which outlives the id: YouTube
+    /// rotates the category ids (the Sad id this enum once shipped with now
+    /// answers 404, while Chill, Energize and the rest kept theirs), so the
+    /// name is what the station resolves its category by, and [params] is the
+    /// fallback for a category grid that cannot be read.
+    var categoryName: String {
+        switch self {
+        case .energy, .motivation, .sports:
+            return "Energize"
+        case .relax, .afterHours, .aloneTime, .chill, .eatingCooking, .evening, .home, .wellbeing:
+            return "Chill"
+        case .feelingBlue, .heartbreak:
+            return "Sad"
+        case .feelGood, .morning, .summertime, .holiday:
+            return "Feel good"
+        case .focus, .work:
+            return "Focus"
+        case .love:
+            return "Romance"
+        case .commuting:
+            return "Commute"
+        case .fitness, .outdoors:
+            return "Workout"
+        case .gaming:
+            return "Gaming"
+        case .party, .social, .weekend:
+            return "Party"
+        case .sleep:
+            return "Sleep"
         }
     }
 

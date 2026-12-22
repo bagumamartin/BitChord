@@ -4,10 +4,14 @@
 # The same script runs on a developer Mac and on the GitHub release workflow.
 # It never uploads anything; publishing is a separate, explicit step.
 #
-# Usage: scripts/release-apple.sh <version> [--output-dir DIR] [--skip-prereqs]
+# Usage: scripts/release-apple.sh <version> [--nightly] [--output-dir DIR] [--skip-prereqs]
 #
 # --skip-prereqs reuses the native core, shared framework and Xcode project
 # already generated in this checkout instead of rebuilding them.
+#
+# --nightly stamps the built apps as belonging to the Nightly channel: they
+# then follow the nightly appcast and the repository's nightly prereleases by
+# default. The artifacts themselves are identical either way.
 set -euo pipefail
 
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -17,13 +21,17 @@ version="$1"; shift
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 output_dir="$repo_root/build/release"
 skip_prereqs=0
+nightly=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output-dir) [[ $# -ge 2 ]] || fail '--output-dir needs a path'; output_dir="$2"; shift 2 ;;
     --skip-prereqs) skip_prereqs=1; shift ;;
+    --nightly) nightly=1; shift ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
+channel=stable
+[[ "$nightly" -eq 1 ]] && channel=nightly
 
 cd "$repo_root"
 spec_version="$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"$/\1/p' AppleApp/project.yml | head -1)"
@@ -50,7 +58,7 @@ work="$repo_root/build/release-work"
 rm -rf "$work"
 mkdir -p "$work"
 
-BITCHORD_BUILD_REVISION="$revision" scripts/package-ios-ipa.sh "$version" --output-dir "$output_dir" --overwrite
+BITCHORD_BUILD_REVISION="$revision" BITCHORD_UPDATE_CHANNEL="$channel" scripts/package-ios-ipa.sh "$version" --output-dir "$output_dir" --overwrite
 
 archive="$work/BitChord-mac.xcarchive"
 xcodebuild \
@@ -62,6 +70,7 @@ xcodebuild \
   -derivedDataPath "$work/DerivedData-mac" \
   archive \
   BITCHORD_BUILD_REVISION="$revision" \
+  BITCHORD_UPDATE_CHANNEL="$channel" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY=

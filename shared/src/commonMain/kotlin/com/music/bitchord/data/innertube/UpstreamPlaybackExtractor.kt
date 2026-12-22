@@ -89,40 +89,53 @@ internal object UpstreamPlaybackExtractor {
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val issued = AtomicReference<Map<String, Issued>>(emptyMap())
     private val excluded = AtomicReference<Map<String, TimeMark>>(emptyMap())
-    fun onRefused(url: String, excludeClient: Boolean = false) {
+    // A profile that is refused track after track is not a per-track problem:
+    // an account whose signed-in links are refused past the opening megabyte
+    // would pay a failed preflight on every new song. Three distinct refused
+    // tracks stand the profile down everywhere for half an hour; one served
+    // range puts it straight back.
+    private val refusedTracks = AtomicReference<Map<String, Set<String>>>(emptyMap())
+    private val demotedUntil = AtomicReference<Map<String, TimeMark>>(emptyMap())
+    fun onRefused(url: String, excludeClient: Boolean = true, responseCode: Int? = null) {
         val origin = issued.load()[url] ?: return
         if (origin.generation != Innertube.sessionGeneration) return
         // The URL was minted for a visitor googlevideo has now refused.
         if (origin.profile == CleanVisionClient.PROFILE) CleanVisionClient.forgetVisitor()
         if (excludeClient) while (true) {
             val old = excluded.load()
-            val next = (if (old.size >= 64) emptyMap() else old) + ("${origin.generation}:${origin.id}:${origin.profile}" to TimeSource.Monotonic.markNow())
+            val next = (if (old.size >= 64) emptyMap() else old) +
+                ("${origin.generation}:${origin.id}:${origin.profile}" to TimeSource.Monotonic.markNow())
             if (excluded.compareAndSet(old, next)) break
         }
+        if (excludeClient) noteCrossTrackRefusal(origin.generation, origin.profile, origin.id)
+        DebugLog.w("media refused for ${origin.id} via profile ${origin.profile}" +
+            "${responseCode?.let { " (HTTP $it)" } ?: ""}; profile set aside")
         refreshScope.launch {
             lock.withLock { session?.takeIf { it.generation == origin.generation }?.cipher }
                 ?.let { runCatching { it.refreshAfterStreamRejection() } }
         }
     }
+
+    /** The upstream profile that minted [url], for diagnostics and exclusion. */
+    internal fun issuedProfile(url: String): String? = issued.load()[url]?.profile
     /**
      * Starts extraction over for [videoId]: a new player config, cipher and
-     * PoToken binding, with the clients that refused this track forgiven.
+     * PoToken binding. Profiles that refused this track stay excluded for the
+     * exclusion window, so a fresh load must choose a different one.
      *
      * For when every client refused the same track within seconds. That is far
      * more often a session that has fallen out of favour (a stale player config,
-     * a token bound to an old challenge) than a track that cannot play, and the
-     * clients it refused deserve one more ask once the session is new.
+     * a token bound to an old challenge) than a track that cannot play; the
+     * rebuild refreshes the session while keeping each refusal's verdict.
      */
     suspend fun rebuildSession(videoId: String) {
         lock.withLock {
             session?.let { it.innerTube.close(); it.cipher.dispose() }
             session = null
         }
-        while (true) {
-            val old = excluded.load()
-            val next = old.filterKeys { it.split(":").getOrNull(1) != videoId }
-            if (excluded.compareAndSet(old, next)) break
-        }
+        // A rebuilt session gets a new player config and visitor, but a profile
+        // that just refused sustained ranges for this track keeps that verdict:
+        // clearing it made recovery walk straight back onto the same profile.
         while (true) {
             val old = issued.load()
             val next = old.filterValues { it.id != videoId }
@@ -256,7 +269,7 @@ internal object UpstreamPlaybackExtractor {
             DebugLog.d("$videoId: upstream ${stream.profileId} exceeded the ${maxKbps}kbps budget")
             return null
         }
-        remember(stream.audioUrl, Issued(videoId, stream.profileId, Innertube.sessionGeneration))
+        rememberIssued(stream.audioUrl, videoId, stream.profileId, Innertube.sessionGeneration)
         DebugLog.d("$videoId: upstream ${stream.profileId} selected ${(stream.bitrate ?: 0) / 1000}kbps")
         return StreamResolver.ResolvedStream(stream.audioUrl, (stream.bitrate ?: 0) / 1000,
             stream.mimeType.orEmpty() + (stream.codecs?.let { "; codecs=\"$it\"" } ?: ""),
@@ -290,15 +303,79 @@ internal object UpstreamPlaybackExtractor {
         if (excludedProfiles(generation, videoId).contains(CleanVisionClient.PROFILE)) return null
         val served = CleanVisionClient.resolve(videoId, maxKbps, codecPreference) as? CleanVisionClient.Outcome.Served ?: return null
         Innertube.checkSession(generation)
-        remember(served.stream.url, Issued(videoId, CleanVisionClient.PROFILE, generation))
+        rememberIssued(served.stream.url, videoId, CleanVisionClient.PROFILE, generation)
         DebugLog.d("$videoId: clean visionOS selected ${served.stream.kbps}kbps")
         return served.stream
     }
 
-    private fun excludedProfiles(generation: Long, videoId: String): Set<String> =
-        excluded.load().filter { (key, at) ->
-            key.startsWith("$generation:$videoId:") && at.elapsedNow() < 5.minutes
+    private fun excludedProfiles(generation: Long, videoId: String): Set<String> {
+        val perTrack = excluded.load().filter { (key, at) ->
+            key.startsWith("$generation:$videoId:") && at.elapsedNow() < EXCLUSION_WINDOW
         }.keys.map { it.substringAfterLast(":") }.toSet()
+        val stoodDown = demotedUntil.load().filterValues { it.elapsedNow() < DEMOTION_WINDOW }.keys
+        return perTrack + stoodDown
+    }
+
+    private fun noteCrossTrackRefusal(generation: Long, profile: String, videoId: String) {
+        // One track that keeps being refused is the per-track exclusion's job;
+        // this memory is about distinct tracks piling up, so a track counts once.
+        val key = "$generation:$profile"
+        while (true) {
+            val old = refusedTracks.load()
+            val videos = old[key] ?: emptySet()
+            if (videoId in videos) return
+            if (videos.size + 1 < DEMOTION_THRESHOLD) {
+                val next = if (old.size >= 16) emptyMap() else old + (key to (videos + videoId))
+                if (refusedTracks.compareAndSet(old, next)) return
+            } else {
+                if (refusedTracks.compareAndSet(old, old - key)) {
+                    demote(profile)
+                    DebugLog.w("profile $profile refused on ${videos.size + 1} tracks; standing it down for all tracks")
+                    return
+                }
+            }
+        }
+    }
+
+    /** One served sustained range clears the memory: the profile is healthy again. */
+    internal fun onSustainedVerified(profile: String) {
+        drop(refusedTracks, "${Innertube.sessionGeneration}:$profile")
+        drop(demotedUntil, profile)
+    }
+
+    private fun demote(profile: String) {
+        while (true) {
+            val old = demotedUntil.load()
+            val next = (if (old.size >= 16) emptyMap() else old) + (profile to TimeSource.Monotonic.markNow())
+            if (demotedUntil.compareAndSet(old, next)) return
+        }
+    }
+
+    private fun <V> drop(map: AtomicReference<Map<String, V>>, key: String) {
+        while (true) {
+            val old = map.load()
+            if (map.compareAndSet(old, old - key)) return
+        }
+    }
+
+    private val EXCLUSION_WINDOW = 10.minutes
+    private val DEMOTION_WINDOW = 30.minutes
+    private const val DEMOTION_THRESHOLD = 3
+
+    /** Internal seam for resolver tests and the diagnostic profile lookup. */
+    internal fun rememberIssued(url: String, videoId: String, profile: String, generation: Long = Innertube.sessionGeneration) {
+        remember(url, Issued(videoId, profile, generation))
+    }
+
+    internal fun resetRefusalsForTest() {
+        excluded.store(emptyMap())
+        issued.store(emptyMap())
+        refusedTracks.store(emptyMap())
+        demotedUntil.store(emptyMap())
+    }
+
+    internal fun isExcludedForTest(videoId: String, profile: String): Boolean =
+        excludedProfiles(Innertube.sessionGeneration, videoId).contains(profile)
 
     private fun remember(url: String, origin: Issued) {
         while (true) {

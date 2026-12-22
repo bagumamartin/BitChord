@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "Usage: $0 <release-tag> <uploaded-dmg> <release-notes.md>" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "Usage: $0 <release-tag> <uploaded-dmg> <release-notes.md> [appcast-file]" >&2
   exit 2
 fi
 
 tag="$1"
 dmg_path="$2"
 notes_path="$3"
-if [[ ! "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Release tag must look like 0.1.2 or v0.1.2." >&2
+appcast_file="${4:-appcast.xml}"
+if [[ ! "$tag" =~ ^(nightly-)?v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Release tag must look like 0.1.2, v0.1.2 or nightly-v0.1.2." >&2
   exit 2
 fi
+case "$appcast_file" in
+  appcast.xml|appcast-nightly.xml) ;;
+  *) echo "The appcast file must be appcast.xml or appcast-nightly.xml." >&2; exit 2 ;;
+esac
 if [[ ! -f "$dmg_path" || ! -f "$notes_path" ]]; then
   echo "Both the uploaded DMG and its release-notes Markdown file must exist." >&2
   exit 2
@@ -65,7 +70,7 @@ archive_name="$(basename "$dmg_path")"
 notes_name="${archive_name%.*}.md"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-cp "$repo_root/appcast.xml" "$stage/appcast.xml"
+cp "$repo_root/$appcast_file" "$stage/appcast.xml"
 cp "$dmg_path" "$stage/$archive_name"
 cp "$notes_path" "$stage/$notes_name"
 
@@ -81,5 +86,5 @@ fi
   --embed-release-notes \
   "$stage"
 
-cp "$stage/appcast.xml" "$repo_root/appcast.xml"
-echo "Updated $repo_root/appcast.xml for $tag. Commit and push it after the matching DMG is attached to that GitHub release."
+cp "$stage/appcast.xml" "$repo_root/$appcast_file"
+echo "Updated $repo_root/$appcast_file for $tag. Commit and push it after the matching DMG is attached to that GitHub release."
