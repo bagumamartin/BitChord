@@ -1,4 +1,5 @@
 import Foundation
+import BitChordShared
 
 /// Shared Find Your Mood playback: the one path a Home shelf tile, the Show
 /// All grid and the Top Picks "Mood for You" card all take to start a station,
@@ -31,9 +32,26 @@ enum MoodStation {
                 shuffleStart: true
             )
         } catch {
+            DebugLog.shared.d(message: "mood station \(mood.displayName) failed: \(error)")
             AuthController.reportIfSessionExpired(error)
             toast.show("Couldn't play this mood")
         }
+    }
+
+    /// The category grid's params for this mood's category, resolved live.
+    /// YouTube rotates the category ids — the Sad id this app once shipped
+    /// with now answers 404 — while the category names are stable, so the
+    /// station resolves its category by name and falls back to the baked-in
+    /// id only when the grid cannot be read.
+    private static func currentCategoryParams(for mood: FindYourMood) async -> String? {
+        guard let sections = try? await InnertubeFeed.shared.moodAndGenres() else { return nil }
+        let wanted = mood.categoryName.lowercased()
+        for section in sections {
+            if let match = section.items.first(where: { $0.title.lowercased() == wanted }) {
+                return match.params
+            }
+        }
+        return nil
     }
 
     /// The mood's station: up to `playlistsPerStation` of the best-scoring
@@ -41,7 +59,8 @@ enum MoodStation {
     /// shuffled into one queue of at most `stationSize` tracks.
     private static func stationQueue(for mood: FindYourMood) async throws -> [QueueEntry] {
         let shelves = try await InnertubeFeed.shared.moodGenreShelves(
-            browseId: FindYourMood.categoryBrowseId, params: mood.params
+            browseId: FindYourMood.categoryBrowseId,
+            params: await currentCategoryParams(for: mood) ?? mood.params
         )
         let playlists: (FeedShelf) -> [ShelfCard] = { shelf in
             shelf.items.filter { $0.browseId?.hasPrefix("VL") == true }
