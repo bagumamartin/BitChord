@@ -3,8 +3,17 @@
 
 static int * LSX_FFT_BR;
 static DFT_FLOAT * LSX_FFT_SC;
+/* BitChord modification, 2026-12-23: ready from the start rather than set up by
+ * whichever thread comes first, which two could do at once. The tables are also
+ * left to the end of the process: freeing them at exit pulled them from under
+ * threads still playing. */
+#if defined CCRW2_INITIALIZER
+static int FFT_LEN = 0;
+static ccrw2_t FFT_CACHE_CCRW = CCRW2_INITIALIZER;
+#else
 static int FFT_LEN = -1;
 static ccrw2_t FFT_CACHE_CCRW;
+#endif
 
 void LSX_INIT_FFT_CACHE(void)
 {
@@ -44,7 +53,7 @@ static bool UPDATE_FFT_CACHE(int len)
       LSX_FFT_SC = realloc(LSX_FFT_SC, dft_sc_len(FFT_LEN) * sizeof(*LSX_FFT_SC));
       if (!old_n) {
         LSX_FFT_BR[0] = 0;
-#if SOXR_LIB
+#if SOXR_LIB && !defined CCRW2_INITIALIZER
         atexit(LSX_CLEAR_FFT_CACHE);
 #endif
       }
