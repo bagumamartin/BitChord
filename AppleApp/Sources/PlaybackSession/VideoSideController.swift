@@ -90,6 +90,17 @@ final class VideoSideController {
     var pictureSize = PictureSize.small {
         didSet { if pictureSize != oldValue { applyLimits() } }
     }
+    /// The height the picture is drawn at, in device pixels: 720p fills a
+    /// phone's card and looks soft across a Mac's window. The last large size is
+    /// kept, so a picture loading for a player that is opening knows it.
+    var drawnPixels = 0 {
+        didSet { if drawnPixels != oldValue { applyLimits() } }
+    }
+    /// Times the current picture ran out of frames to show.
+    @ObservationIgnored private var stalls = 0
+    @ObservationIgnored private var stallObserver: NSObjectProtocol?
+    /// While a seek's frame waits for the song to reach it, nothing corrects it.
+    @ObservationIgnored private var heldUntil: CFTimeInterval = 0
     @ObservationIgnored private var clock: VideoClock
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -145,24 +156,47 @@ final class VideoSideController {
 
     enum PictureSize { case small, card, full }
 
-    /// The most the current item may fetch and hold. A thumbnail needs 360p, a
-    /// phone's card no more than 720p; a height the listener picked is theirs
-    /// on every large surface.
+    /// The height worth fetching for, in device pixels.
+    private var wantedPixels: Int {
+        if pictureSize == .small { return 360 }
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            return drawnPixels > 0 ? drawnPixels : (pictureSize == .full ? 1080 : 720)
+        }
+        #endif
+        // YouTube's small sizes are also its most compressed, and on a large
+        // screen seen from close by that shows: well over the drawn size.
+        return drawnPixels > 0 ? max(720, drawnPixels * 7 / 5) : 1080
+    }
+
+    /// What the next item is offered and where it opens. Nil leaves the side's
+    /// own order.
+    private func qualityPlan(for side: ResolvedVideoSide, opening: Bool = false) -> VideoQualityPlan? {
+        // A picture being parked is for the full player, not the thumbnails.
+        let pixels = opening ? max(720, wantedPixels) : wantedPixels
+        return VideoQualityPlan.make(side.renditions, maxHeight: heightCap, heldHeight: heldHeight,
+                                     pixels: pixels, bitsPerSecond: VideoThroughput.shared.bitsPerSecond)
+    }
+
+    /// The rendition a picture of `side` would open at now.
+    func startRendition(of side: ResolvedVideoSide) -> VideoRendition? {
+        let plan = qualityPlan(for: side, opening: true)
+        return side.firstVariant(maxHeight: heightCap, heldHeight: plan?.startHeight ?? heldHeight)
+    }
+
+    /// The most the current item may fetch and hold: what fills the place it is
+    /// drawn in. A height the listener picked is theirs on every large surface.
     private func applyLimits() {
         guard let item = player.currentItem, item !== parkedItem else { return }
         var size = CGSize.zero
-        switch pictureSize {
-        case .small: size = CGSize(width: 640, height: 360)
-        case .card:
-            #if os(iOS)
-            if heldHeight == nil, UIDevice.current.userInterfaceIdiom == .phone {
-                size = CGSize(width: 1280, height: 720)
-            }
-            #endif
-        case .full: break
+        if pictureSize == .small {
+            size = CGSize(width: 640, height: 360)
+        } else if heldHeight == nil, let side,
+                  let target = VideoQualityPlan.target(side.renditions, pixels: wantedPixels) {
+            size = CGSize(width: target.width, height: target.height)
         }
-        item.preferredMaximumResolution = size
-        item.preferredForwardBufferDuration = pictureSize == .small ? 4 : 10
+        if item.preferredMaximumResolution != size { item.preferredMaximumResolution = size }
+        item.preferredForwardBufferDuration = pictureSize == .small ? 4 : 15
     }
 
     /// A picture that goes on playing on its own while the next one mixes in.
@@ -206,6 +240,7 @@ final class VideoSideController {
         if let failedObserver {
             NotificationCenter.default.removeObserver(failedObserver)
         }
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
     }
 
     /// The clock can be supplied after construction (the surface owns the
@@ -218,6 +253,7 @@ final class VideoSideController {
     /// Called by transport events so a stopped timer can resume immediately
     /// when audio starts, changes rate, or seeks.
     func clockChanged() {
+        heldUntil = 0
         tick()
     }
 
@@ -285,7 +321,9 @@ final class VideoSideController {
         // playlist requests: by the time AVFoundation asks for the variant,
         // its segment index is already cached. The cache coalesces this with
         // any identical fetch already in flight.
-        if stage == .master, let rendition = side.firstVariant(maxHeight: heightCap, heldHeight: heldHeight),
+        let plan = qualityPlan(for: side)
+        if stage == .master,
+           let rendition = side.firstVariant(maxHeight: heightCap, heldHeight: plan?.startHeight ?? heldHeight),
            let renditionURL = URL(string: rendition.url) {
             let headers = side.headers
             Task(priority: .utility) {
@@ -295,8 +333,8 @@ final class VideoSideController {
         // Bounded ranges, with the headers the resolving client sent: the
         // player's own open-ended requests are slowed to playback speed.
         let loader = ChunkedVideoLoader(source: url, headers: side.headers,
-                                        renditions: side.renditions, maxHeight: heightCap,
-                                        heldHeight: heldHeight)
+                                        renditions: plan?.renditions ?? side.renditions, maxHeight: heightCap,
+                                        heldHeight: plan?.startHeight ?? heldHeight)
         let options: [String: Any] = side.headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": side.headers]
         let asset: AVURLAsset
         var startsOnFirstVariant = false
@@ -324,7 +362,8 @@ final class VideoSideController {
         if startsOnFirstVariant { item.startsOnFirstEligibleVariant = true }
         PlaybackDebugLog.shared.record(
             "video sync: loading \(side.width ?? 0)x\(side.height ?? 0) itag \(side.itag ?? 0) via \(side.clientName) "
-                + "\(stage), cap \(heightCap.map { String($0) } ?? "none"), "
+                + "\(stage), cap \(heightCap.map { String($0) } ?? "none"), drawn \(wantedPixels) px, "
+                + String(format: "%.0f Mbps, ", VideoThroughput.shared.bitsPerSecond / 1_000_000)
                 + "headers \(side.headers.keys.sorted().joined(separator: ",")), throttled=\(side.hasNParameter)"
         )
         install(item: item, loader: loader, side: side, stage: stage, url: url)
@@ -345,6 +384,7 @@ final class VideoSideController {
     /// The status, presentation-size and failure observers for one item. Also
     /// used by `unpark`, which promotes an item already on the player.
     private func observe(item: AVPlayerItem, side: ResolvedVideoSide, stage: LoadStage, url: URL) {
+        observeStalls(of: item)
         let attachedAt = CACurrentMediaTime()
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
@@ -367,7 +407,7 @@ final class VideoSideController {
                     // issued its seek owns the transition; the seek completion
                     // sets .ready so a parked item never shows its old frame.
                     if !self.holdReadyForSeek { self.state = .ready }
-                    if !self.isSeeking { self.seekToEngine(tolerance: 0.5) }
+                    if !self.isSeeking { self.seekToEngine(tolerance: 0.1) }
                     self.updateDisplaySleep()
                     self.tick()
                 case .failed:
@@ -395,7 +435,10 @@ final class VideoSideController {
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === item else { return }
                 let size = item.presentationSize
-                self.playingHeight = size.height > 0 ? Int(size.height.rounded()) : nil
+                let height = size.height > 0 ? Int(size.height.rounded()) : nil
+                guard height != self.playingHeight else { return }
+                self.playingHeight = height
+                if let height { PlaybackDebugLog.shared.record("video: showing \(height)p") }
             }
         }
         failedObserver = NotificationCenter.default.addObserver(
@@ -404,6 +447,26 @@ final class VideoSideController {
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === item else { return }
                 self.fail()
+            }
+        }
+    }
+
+    /// The picture ran dry. AVFoundation steps down by itself when it has a step
+    /// to take; when that is not enough the next load is offered every size.
+    private func observeStalls(of item: AVPlayerItem) {
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
+        stalls = 0
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.player.currentItem === item, self.state == .ready else { return }
+                self.stalls += 1
+                PlaybackDebugLog.shared.record("video: ran dry at \(self.playingHeight.map { "\($0)p" } ?? "?") (\(self.stalls))")
+                guard self.stalls == 2, self.heldHeight == nil else { return }
+                let playing = self.side?.renditions.first { $0.height == self.playingHeight }?.bitrate
+                VideoThroughput.shared.ranDry(at: Double(playing ?? 1_000_000))
+                self.reload()
             }
         }
     }
@@ -440,9 +503,10 @@ final class VideoSideController {
     func park(_ side: ResolvedVideoSide, timeMap: VideoVersionAlignment.Map?) {
         releasePark()
         guard state == .idle, let url = side.url.flatMap(URL.init(string:)) else { return }
+        let plan = qualityPlan(for: side, opening: true)
         let loader = ChunkedVideoLoader(source: url, headers: side.headers,
-                                        renditions: side.renditions, maxHeight: heightCap,
-                                        heldHeight: heldHeight)
+                                        renditions: plan?.renditions ?? side.renditions, maxHeight: heightCap,
+                                        heldHeight: plan?.startHeight ?? heldHeight)
         let options: [String: Any] = side.headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": side.headers]
         let asset = AVURLAsset(
             url: side.renditions.isEmpty ? ChunkedVideoLoader.playlistURL : ChunkedVideoLoader.masterPlaylistURL,
@@ -519,7 +583,7 @@ final class VideoSideController {
         // Seek first, then show: issue the generous-tolerance seek to the
         // engine's current position now; its completion sets .ready. A still
         // loading item is seeked by the ready handler when it gets there.
-        if item.status == .readyToPlay { seekToEngine(tolerance: 0.5) }
+        if item.status == .readyToPlay { seekToEngine(tolerance: 0.1) }
         updateDisplaySleep()
         releaseHoldIfStuck(item)
         PlaybackDebugLog.shared.record("video: un-parked the prepared item")
@@ -593,6 +657,7 @@ final class VideoSideController {
         let video = player.currentTime().seconds
         guard engine.isFinite, video.isFinite else { return }
         let now = CACurrentMediaTime()
+        if now < heldUntil, clock.isPlaying() { return }
         if now - lastStatusLog >= 30 {
             lastStatusLog = now
             PlaybackDebugLog.shared.record(String(
@@ -620,6 +685,7 @@ final class VideoSideController {
                 player.playImmediately(atRate: rate)
             }
         case .seek(let seconds):
+            PlaybackDebugLog.shared.record(String(format: "video sync: off by %.2fs, moving to the song", engine - video))
             isSeeking = true
             lastSeekAt = now
             let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
@@ -631,11 +697,33 @@ final class VideoSideController {
                     if finished {
                         let took = CACurrentMediaTime() - now
                         self.seekLead = min(2, max(0.05, self.seekLead * 0.5 + took * 0.5))
+                        self.startInStep()
                     }
                     self.tick()
                 }
             }
         }
+    }
+
+    /// How far past the song a seek aims, for the picture to be waiting there.
+    private static let stepMargin = 0.12
+
+    /// A picture that landed just ahead of the song holds its frame until the
+    /// song gets there and starts on that instant. Started at once it would run
+    /// early and be slowed, or jump again, in its first second on screen.
+    private func startInStep() {
+        guard state == .ready, clock.isPlaying(), let item = player.currentItem,
+              item.status == .readyToPlay else { return }
+        let songTime = clock.position()
+        let engine = timeMap.map { $0.videoTime(at: songTime) } ?? songTime
+        let landed = player.currentTime()
+        let rate = max(0.1, clock.rate())
+        let wait = (landed.seconds - engine) / rate
+        guard wait.isFinite, wait > 0.01, wait < 1 else { return }
+        let host = CMClockGetTime(CMClockGetHostTimeClock())
+        player.setRate(Float(rate), time: landed,
+                       atHostTime: CMTimeAdd(host, CMTime(seconds: wait, preferredTimescale: 1_000_000)))
+        heldUntil = CACurrentMediaTime() + wait + 0.1
     }
 
     /// One seek onto the engine's position (through the time map), measured
@@ -648,8 +736,12 @@ final class VideoSideController {
         isSeeking = true
         lastSeekAt = CACurrentMediaTime()
         lastSeekTarget = engine
+        heldUntil = 0
         let started = lastSeekAt
-        let time = CMTime(seconds: max(0, engine), preferredTimescale: 600)
+        // The song plays on while the seek lands; aim a little past where it
+        // will be and wait there, rather than arrive late and jump again.
+        let ahead = clock.isPlaying() ? (seekLead + Self.stepMargin) * max(0.1, clock.rate()) : 0
+        let time = CMTime(seconds: max(0, engine + ahead), preferredTimescale: 600)
         let tol = CMTime(seconds: tolerance, preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
             Task { @MainActor [weak self] in
@@ -668,6 +760,7 @@ final class VideoSideController {
                     self.state = .ready
                     self.updateDisplaySleep()
                 }
+                if finished { self.startInStep() }
                 self.tick()
             }
         }
@@ -735,6 +828,9 @@ final class VideoSideController {
             NotificationCenter.default.removeObserver(failedObserver)
         }
         failedObserver = nil
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
+        stallObserver = nil
+        heldUntil = 0
         // A parked item being torn down leaves no parking state behind.
         if let item = parkedItem, player.currentItem === item {
             parkedStatus = nil

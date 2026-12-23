@@ -112,10 +112,6 @@ struct VideoSurfaceRegistration: ViewModifier {
                     let seconds = controller.duration > 0 ? controller.duration : entry.durationSeconds
                     return (entry.title, entry.artist, seconds, entry.durationText)
                 },
-                playVideoVersion: { [controller] id, durationText in
-                    controller.playVideoVersion(videoId: id, durationText: durationText)
-                },
-                playSongVersion: { [controller] in controller.playSongVersion() },
                 mixing: { [controller] in controller.smartMixInProgress },
                 next: { [controller] in
                     guard let entry = controller.upNextEntry, let videoId = entry.videoId else { return nil }

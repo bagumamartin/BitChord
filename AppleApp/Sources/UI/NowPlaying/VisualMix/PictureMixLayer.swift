@@ -25,7 +25,7 @@ struct PictureMixLayer: View {
     private var video: VideoPlayback { .shared }
 
     private var armedPair: String? {
-        guard takesPart, video.switchedOn, side > 0, !controller.smartMixInProgress,
+        guard takesPart, video.pictureWanted, side > 0, !controller.smartMixInProgress,
               controller.pendingAutomixPlan != nil,
               let current = controller.current, let next = controller.upNextEntry
         else { return nil }
@@ -64,7 +64,7 @@ struct PictureMixLayer: View {
         .onChange(of: blend.progress != nil) { _, blending in
             guard blending else { end(); return }
             // One turn later: the same update hands over the outgoing picture.
-            Task { begin() }
+            Task { await begin() }
         }
         .onChange(of: controller.isPlaying) { _, playing in
             if playing { video.outgoingDeck?.player.play() } else { video.outgoingDeck?.player.pause() }
@@ -79,15 +79,29 @@ struct PictureMixLayer: View {
         }
     }
 
-    private func begin() {
-        guard takesPart, blend.progress != nil, video.switchedOn || video.outgoingDeck != nil else { return }
+    private func begin() async {
+        guard takesPart, blend.progress != nil, video.pictureWanted || video.outgoingDeck != nil else { return }
         let session = controller.mixViewSession
+        // Usually ready since the mix was planned. A cover that is not is
+        // fetched now; one that is going out has to be here to start from.
+        visuals.prepare(outgoing: session.runningOutgoingEntry, incoming: controller.current, side: side)
+        if video.outgoingDeck == nil {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !visuals.hasCover(session.runningOutgoingEntry), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        guard takesPart, blend.progress != nil else { return }
         visuals.begin(
             plan: session.runningPlan, outgoing: session.runningOutgoingEntry,
             incoming: controller.current,
             reduceMotion: reduceMotion, dimFlashingLights: dimFlashingLights,
             deck: video.outgoingDeck, live: true,
             cover: cover, video: picture
+        )
+        PlaybackDebugLog.shared.record(
+            "visual mix: \(visuals.mix.map { "\($0.style) from \($0.outgoing.isVideo ? "video" : "cover")" } ?? "not drawn")",
+            about: controller.current?.videoId
         )
     }
 

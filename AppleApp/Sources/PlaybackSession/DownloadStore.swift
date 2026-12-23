@@ -112,6 +112,8 @@ final class DownloadStore {
     private let workersEnabled: Bool
     private var verified: [String: Date] = [:]
     private var artworkBackfills: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var songsByPathCache: [String: QueueEntry]?
+    @ObservationIgnored private var sharpenedCovers: Set<String> = []
     var activeCount: Int { jobs.filter { $0.status == .queued || $0.status == .running }.count }
     var failedCount: Int { jobs.filter { $0.status == .failed }.count }
     var completedCount: Int { jobs.filter { $0.status == .done }.count }
@@ -145,6 +147,7 @@ final class DownloadStore {
                 case .success(let restoredIndex):
                     self.index = restoredIndex
                     self.historyOriginsByPath = nil
+                    self.songsByPathCache = nil
                     self.jobs = Self.recoveredJobs(restoredIndex.jobs)
                     self.writable = true
                     self.reconcileRecoveredJobs()
@@ -302,6 +305,7 @@ final class DownloadStore {
     }
     private func persist() {
         historyOriginsByPath = nil
+        songsByPathCache = nil
         guard writable else { return }
         index.jobs = jobs
         refreshActivities()
@@ -402,6 +406,7 @@ final class DownloadStore {
                 if FileManager.default.fileExists(atPath: OfflineArtworkStore.coverURL(audioPath: asset.path).path) { self?.refresh() }
             }
         }
+        sharpenCovers(assets)
         let id = UUID(); refreshID = id
         refreshTask?.cancel()
         let bindings = index.bindings
@@ -429,6 +434,26 @@ final class DownloadStore {
             storedBytesByRequest = requestSizes
             downloadedBytes = totalBytes
             onChange?()
+        }
+    }
+    /// Downloads made from a list used to keep the list's thumbnail as their
+    /// cover. Fetches a full one for each, once, one after another.
+    private func sharpenCovers(_ assets: [Asset]) {
+        guard workersEnabled, NetworkQuality.shared.connected, !NetworkQuality.shared.metered else { return }
+        let waiting = assets.filter {
+            $0.managed && !sharpenedCovers.contains($0.id) && $0.entry.thumbnailUrl?.hasPrefix("http") == true
+        }
+        guard !waiting.isEmpty else { return }
+        sharpenedCovers.formUnion(waiting.map(\.id))
+        Task(priority: .utility) {
+            var changed = false
+            for asset in waiting {
+                let before = await OfflineArtworkStore.shared.pixels(audioPath: asset.path) ?? 0
+                guard before < OfflineArtwork.coverPixels else { continue }
+                await OfflineArtwork.preserve(asset.entry, audioPath: asset.path)
+                if await OfflineArtworkStore.shared.pixels(audioPath: asset.path) ?? 0 > before { changed = true }
+            }
+            if changed { refresh() }
         }
     }
     func waitForRefresh() async { await refreshTask?.value }
@@ -468,6 +493,28 @@ final class DownloadStore {
             historyOriginsByPath = origins
         }
         return historyOriginsByPath?[path] ?? historyOriginsByPath?[canonicalPath(path)]
+    }
+    /// The song a downloaded file came from, for an entry that only names the
+    /// file. As the song it has its animated art, video, artist and album; it
+    /// still plays from the file, which is found again by the same song.
+    func identified(_ entry: QueueEntry) -> QueueEntry {
+        guard entry.isLocal, entry.source.hasPrefix("/"),
+              let song = songsByPath[canonicalPath(entry.source)] else { return entry }
+        return song
+    }
+    /// Read once per row on every redraw of a list, so it is kept, not searched.
+    private var songsByPath: [String: QueueEntry] {
+        if let kept = songsByPathCache { return kept }
+        var songs: [String: QueueEntry] = [:]
+        for asset in index.assets.values where asset.managed && !asset.entry.isLocal {
+            var song = asset.entry
+            song.contextOrder = nil
+            song.setVideoId = nil
+            song.fromAutoplay = false
+            songs[canonicalPath(asset.path)] = song
+        }
+        songsByPathCache = songs
+        return songs
     }
     func retainPlayback(paths: Set<String>) { leasePaths = Set(paths.map(canonicalPath)); prune() }
     func progress(_ owner: Owner) -> String {

@@ -11,8 +11,6 @@ menus = (root / "AppleApp/Sources/UI/ActionMenus.swift").read_text()
 detail = (root / "AppleApp/Sources/UI/DetailView.swift").read_text()
 
 checks = {
-    "player menu offers the retained audio cut":
-        'controller.songVersions[entry.id] != nil' in menus and 'Button("Convert to Audio"' in menus,
     "collection download reports waiting and downloaded states":
         'Label("Download All"' in menus and '"Waiting"' in menus and '"Downloaded"' in menus,
     "album and playlist cards share music.youtube.com release links":

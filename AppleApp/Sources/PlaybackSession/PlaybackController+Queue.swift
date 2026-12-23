@@ -355,42 +355,6 @@ extension PlaybackController {
         restartCurrent(keepingPosition: smartVersionAlignment)
     }
 
-    /// The video toggle's other half: when a song's music video is a different
-    /// cut (an intro, a skit, a longer ending), the picture cannot be laid over
-    /// the song's audio, so the music-video upload plays instead — picture and
-    /// sound from one file, always in step. YouTube Music's Song/Video switch
-    /// and upstream's version swap do the same.
-    ///
-    /// The upload is pinned for as long as it plays: the catalogue substitution
-    /// would otherwise send a music video straight back to the audio release.
-    func playVideoVersion(videoId: String, durationText: String?) {
-        guard let entry = current, entry.source.hasPrefix("yt:"), entry.videoId != videoId,
-              queue.indices.contains(playingIndex) else { return }
-        var version = QueueEntry.youtube(
-            videoId: videoId, title: entry.title, artist: entry.artist,
-            thumbnailUrl: entry.thumbnailUrl, durationText: durationText, albumName: entry.albumName,
-            artistId: entry.artistId, albumId: entry.albumId, fromAutoplay: entry.fromAutoplay,
-            isExplicit: entry.isExplicit
-        )
-        version.contextOrder = entry.contextOrder
-        songVersions[videoId] = entry
-        OriginalVersion.shared.pin(videoId: videoId)
-        queue[playingIndex] = version
-        debugLog.record("video toggle: the music video \(videoId) plays in place of the song", about: entry.id)
-        restartCurrent(keepingPosition: smartVersionAlignment)
-    }
-
-    /// Puts the song back where the video toggle had swapped in its music video.
-    /// Does nothing when the playing entry is the song itself.
-    func playSongVersion() {
-        guard let entry = current, let song = songVersions.removeValue(forKey: entry.id),
-              queue.indices.contains(playingIndex) else { return }
-        OriginalVersion.shared.unpin(videoId: entry.id)
-        queue[playingIndex] = song
-        debugLog.record("video toggle: the song plays again in place of \(entry.id)", about: song.id)
-        restartCurrent(keepingPosition: smartVersionAlignment)
-    }
-
     /// Releases the hold and asks again, by hand, for a better copy.
     ///
     /// "By hand" is the load-bearing word: the automatic path may already have
@@ -517,6 +481,31 @@ extension PlaybackController {
             // lookup with no audio behind it, and without it the pane claims
             // "No lyrics for this track." about a song nobody has asked yet.
             fetchLyrics(for: entry)
+        }
+        restoreDownloadIdentities()
+    }
+
+    /// Older sessions kept a download as a bare file, which has no animated
+    /// art, video or artist page. Once the downloads are known it gets its song
+    /// back, unless playback has already begun with the file.
+    private func restoreDownloadIdentities() {
+        let restored = queue
+        guard restored.contains(where: \.isLocal) else { return }
+        Task { [weak self] in
+            await DownloadStore.shared.waitUntilReady()
+            guard let self, self.engineLoadedId == nil, self.state == .paused, self.queue == restored,
+                  self.queue.indices.contains(self.playingIndex) else { return }
+            let identified = restored.map(DownloadStore.shared.identified)
+            guard identified != restored else { return }
+            let position = self.position
+            self.contextWindowInstalling = true
+            self.playbackContextEntries = self.playbackContextEntries.map(DownloadStore.shared.identified)
+            self.contextWindowEntries = self.contextWindowEntries.map(DownloadStore.shared.identified)
+            self.queue = identified
+            self.contextWindowInstalling = false
+            self.current = identified[self.playingIndex]
+            self.position = position
+            self.rememberRestoredStart(position, of: self.current?.id)
         }
     }
 

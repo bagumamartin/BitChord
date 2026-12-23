@@ -189,7 +189,7 @@ struct DissolvingArtwork: View {
 
     /// Below this side the plain dissolve is cheaper and reads the same.
     /// With the video switched on, [PictureMixLayer] draws the mix instead.
-    private var canMix: Bool { mixes && side >= 160 && !VideoPlayback.shared.switchedOn }
+    private var canMix: Bool { mixes && side >= 160 && !VideoPlayback.shared.pictureWanted }
 
     /// The pair the armed plan is about, while no blend is running.
     private var armedPair: String? {
@@ -254,7 +254,7 @@ struct DissolvingArtwork: View {
     /// for. Gives up waiting after a second: past that the old cover would be
     /// sitting under the new track's title.
     static func warm(_ entry: QueueEntry, side: CGFloat) async {
-        guard entry.artworkData == nil, let url = entry.thumbnailUrl else { return }
+        guard let url = entry.thumbnailUrl, entry.artworkData == nil || url.hasPrefix("http") else { return }
         let sized = sizedURL(url, side: side)
         guard ArtworkCache.shared.get(sized) == nil else { return }
         // Not a task group: a group waits for its cancelled children, and a

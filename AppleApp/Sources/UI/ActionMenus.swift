@@ -96,12 +96,6 @@ struct SongActionButtons: View {
         // answers so the menu cannot disagree with the resolution path about
         // what a revert means.
         if entry.id == controller.current?.id {
-            if controller.songVersions[entry.id] != nil {
-                Divider()
-                Button("Convert to Audio", systemImage: "music.note") {
-                    controller.playSongVersion()
-                }
-            }
             if controller.canRevertToOriginal {
                 Divider()
                 Button("Revert to Original", systemImage: "arrow.uturn.backward") { controller.revertToOriginal() }
@@ -307,17 +301,12 @@ struct NowPlayingMorePopover: View {
                             controller.upgradeQuality()
                         }
                     }
-                    if controller.songVersions[entry.id] != nil {
-                        popoverRow("Convert to Audio", systemImage: "music.note") {
-                            controller.playSongVersion()
-                        }
-                    }
                     if controller.canRevertToOriginal {
                         popoverRow("Revert to Original", systemImage: "arrow.uturn.backward") {
                             controller.revertToOriginal()
                         }
                     }
-                    if controller.canUpgradeQuality || controller.songVersions[entry.id] != nil || controller.canRevertToOriginal {
+                    if controller.canUpgradeQuality || controller.canRevertToOriginal {
                         Divider().padding(.vertical, 4)
                     }
                 }
@@ -640,17 +629,12 @@ struct NowPlayingMoreMenuContent: View {
                     controller.upgradeQuality()
                 }
             }
-            if controller.songVersions[entry.id] != nil {
-                Button("Convert to Audio", systemImage: "music.note") {
-                    controller.playSongVersion()
-                }
-            }
             if controller.canRevertToOriginal {
                 Button("Revert to Original", systemImage: "arrow.uturn.backward") {
                     controller.revertToOriginal()
                 }
             }
-            if controller.canUpgradeQuality || controller.songVersions[entry.id] != nil || controller.canRevertToOriginal {
+            if controller.canUpgradeQuality || controller.canRevertToOriginal {
                 Divider()
             }
         }

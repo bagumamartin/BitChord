@@ -32,7 +32,11 @@ final class VisualMixCoordinator {
         var video = Place()
     }
 
-    struct Place { var inset: CGFloat = 0, radius: CGFloat = 0 }
+    struct Place {
+        var inset: CGFloat = 0, radius: CGFloat = 0
+        /// Drawn over the whole stage, cropped, rather than inside it.
+        var fills = false
+    }
 
     private(set) var mix: Mix?
 
@@ -70,6 +74,8 @@ final class VisualMixCoordinator {
         }
     }
 
+    func hasCover(_ entry: QueueEntry?) -> Bool { entry.map { covers[$0.id] != nil } ?? false }
+
     /// The blend has begun: takes the frame if everything is ready.
     func begin(
         plan: TransitionPlanRec?, outgoing: QueueEntry?, incoming: QueueEntry?,
@@ -91,7 +97,7 @@ final class VisualMixCoordinator {
         }
         guard let from: VisualMixSource = playing ?? covers[outgoing.id],
               let to: VisualMixSource = live
-                ? IncomingPicture(cover: covers[incoming.id], patience: fade * 0.65)
+                ? IncomingPicture(cover: { [weak self] in self?.covers[incoming.id] }, fade: fade)
                 : covers[incoming.id]
         else { return }
         Self.director.mode = Self.mode
@@ -153,10 +159,13 @@ final class VisualMixCoordinator {
 
     private static func picture(_ entry: QueueEntry, pixels: Int) async -> CGImage? {
         let image: PlatformImage?
-        if let data = entry.artworkData {
+        let sized = entry.thumbnailUrl.map { SharedArtwork.sized($0, pixels) ?? $0 }
+        if let sized, let sharp = ArtworkCache.shared.get(sized) {
+            image = sharp
+        } else if let data = entry.artworkData {
             image = PlatformImage(data: data)
-        } else if let url = entry.thumbnailUrl {
-            image = await ArtworkCache.shared.load(SharedArtwork.sized(url, pixels) ?? url)
+        } else if let sized {
+            image = await ArtworkCache.shared.load(sized)
         } else {
             image = nil
         }

@@ -31,6 +31,7 @@ final class NetworkQuality {
                 DownloadStore.shared.networkPolicyChanged()
                 if let previous = self.pathSignature, previous != signature {
                     self.pathChanges += 1
+                    VideoThroughput.shared.forget()
                     // Active streams drop requests on the old path and resume at
                     // their offsets, rather than waiting out a socket timeout.
                     if self.connected && wasConnected { StreamDownloadBridge.shared.networkChanged() }

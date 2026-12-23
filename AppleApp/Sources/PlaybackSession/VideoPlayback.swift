@@ -201,6 +201,18 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
 
     /// The picture is switched on and allowed for this track.
     var switchedOn: Bool { gate.canRequest && networkAllowed }
+    /// The listener wants pictures, whether or not this track can have one: a
+    /// file of their own never does, and is still mixed into and out of.
+    var pictureWanted: Bool { switchedOn || (gate.enabled && networkAllowed) }
+    /// A picture for this track may still come.
+    var expectsPicture: Bool { showsVideo || isLoading || (gate.awaitingSource && switchedOn) }
+    /// The mix ended on this track's cover while its video was still being
+    /// looked for: the cover stays until the video is ready to be shown.
+    private var settledOnCover = false
+    func settleOnCover() { if !showsVideo { settledOnCover = true } }
+    /// The listener asked for this track's video by hand, so they are told when
+    /// there is none. A song that merely came up next says nothing.
+    @ObservationIgnored private var asked = false
 
     private func handOffPicture() {
         guard showsVideo, activeLivePlayer == nil, !pictureInPictureActive, gate.active else { return }
@@ -257,13 +269,42 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     private(set) var pictureShare = 1.0
     @ObservationIgnored private let barFinder = VideoBarFinder()
     @ObservationIgnored private var barsFor: String?
+    /// The YouTube video the picture comes from, and its frame's shape, from
+    /// the moment it is chosen: its place takes its size before it is shown.
+    @ObservationIgnored private var shapeVideoId: String?
+    private var expectedAspect: Double?
+
+    /// Gives the picture's place its final shape. Waits a moment for the
+    /// stills; a slow answer is not worth holding the picture for.
+    private func takeShape(of pick: Pick, for id: String) async {
+        let videoId = pick.candidateId ?? id
+        guard let aspect = pick.side.aspectRatio, shapeVideoId != videoId else { return }
+        if VideoBarFinder.share(of: videoId) == nil {
+            let looking = Task { _ = await VideoBarFinder.look(at: videoId, aspect: aspect) }
+            let deadline = ContinuousClock.now + .milliseconds(700)
+            while VideoBarFinder.share(of: videoId) == nil, ContinuousClock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            _ = looking
+        }
+        guard !Task.isCancelled, mountedId == id else { return }
+        shapeVideoId = videoId
+        expectedAspect = aspect
+        let share = VideoBarFinder.share(of: videoId) ?? 1
+        if pictureShare != share { pictureShare = share }
+        PlaybackDebugLog.shared.record(
+            "video: picture is \(Int((share * 100).rounded()))% of the frame's height, known before it shows", about: id
+        )
+    }
 
     /// Called when a picture becomes ready.
     func findBars() {
         guard let side, let item = controller.player.currentItem, barsFor != side.url else { return }
         barsFor = side.url
-        pictureShare = 1
-        barFinder.start(item: item, player: controller.player, key: "\(gate.trackId ?? "")/\(side.width ?? 0)x\(side.height ?? 0)") { [weak self] share in
+        let videoId = shapeVideoId ?? gate.trackId ?? ""
+        let known = VideoBarFinder.share(of: videoId) ?? 1
+        if pictureShare != known { pictureShare = known }
+        barFinder.start(item: item, player: controller.player, key: videoId) { [weak self] share in
             guard let self, self.barsFor == side.url else { return }
             self.pictureShare = share
             PlaybackDebugLog.shared.record("video: picture fills \(Int((share * 100).rounded()))% of the frame's height", about: self.gate.trackId)
@@ -273,6 +314,8 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     private func forgetBars() {
         barsFor = nil
         barFinder.stop()
+        shapeVideoId = nil
+        if expectedAspect != nil { expectedAspect = nil }
         if pictureShare != 1 { pictureShare = 1 }
     }
 
@@ -287,6 +330,13 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         if theater { theaters = max(0, theaters + (shown ? 1 : -1)) }
         else { cards = max(0, cards + (shown ? 1 : -1)) }
         syncPictureSize()
+    }
+
+    /// A large surface laid the picture out at this height, in points.
+    func pictureDrawn(height: CGFloat) {
+        let pixels = Int((height * PlatformScale.current).rounded())
+        guard pixels >= 100 else { return }
+        controller.drawnPixels = pixels
     }
 
     private func syncPictureSize() {
@@ -304,14 +354,14 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     var showsVideo: Bool { activeLivePlayer != nil ? gate.canRequest && networkAllowed : side != nil && controller.state == .ready }
     /// The picture owns the artwork's place: from the tap, while it loads, and
     /// while it shows. False once there is nothing to show.
-    var presents: Bool { holdsDeck || showsVideo || (isLoading && gate.canRequest && networkAllowed) }
+    var presents: Bool { holdsDeck || showsVideo || (isLoading && !settledOnCover && gate.canRequest && networkAllowed) }
     /// The frame on the layer belongs on screen. While loading it may be an
     /// old one, from where a prepared picture was waiting.
     var frameIsCurrent: Bool { showsVideo }
     /// The picture's own shape; 16:9 until it is known.
     var aspectRatio: Double {
         if holdsDeck, let outgoingDeck { return outgoingDeck.aspect }
-        return side?.aspectRatio ?? 16.0 / 9.0
+        return side?.aspectRatio ?? expectedAspect ?? 16.0 / 9.0
     }
     /// The share of the frame that is picture, for whichever picture is shown.
     var shownShare: Double {
@@ -362,13 +412,10 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     /// What the picture needs from the player beyond its clock: the playing
-    /// song's credits and length, to find its music video, and the way to put
-    /// the music-video upload itself on the audio side when the two cuts do not
-    /// line up.
+    /// song's credits and length, to find its music video. Nothing here can
+    /// touch the audio: the picture follows the song, never the reverse.
     struct PlayerHooks {
         var track: () -> (title: String, artist: String, seconds: Double, durationText: String?)?
-        var playVideoVersion: (_ videoId: String, _ durationText: String?) -> Void
-        var playSongVersion: () -> Void
         /// An Automix blend is sounding.
         var mixing: () -> Bool = { false }
         var next: () -> (videoId: String, title: String, artist: String, seconds: Double, durationText: String?)? = { nil }
@@ -388,10 +435,10 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         guard gate.enabled != on else { return }
         PlaybackDebugLog.shared.record("video: switch \(on ? "on" : "off")", about: gate.trackId)
         gate.setEnabled(on)
+        asked = on
+        settledOnCover = false
         if on { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastUsedKey) }
-        // Off puts the song back if the music-video upload had taken its place.
         if !on {
-            hooks?.playSongVersion()
             endOutgoingDeck()
             pictureInPictureController?.stopPictureInPicture()
         }
@@ -419,6 +466,8 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         if changed {
             handOffPicture()
             forgetBars()
+            settledOnCover = false
+            asked = asked && (gate.trackId == nil || videoId == gate.autoVideoId)
             // A track change releases the parked item and stops every download
             // the old track's work started. A memory warning stops warming only
             // until then; the next track may warm again.
@@ -438,6 +487,7 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     func requestAutoVideo(for videoId: String?) {
         PlaybackDebugLog.shared.record("video: one-shot shelf request for \(videoId ?? "nil")", about: videoId)
         gate.requestAutoVideo(videoId)
+        asked = videoId != nil
         reconcile()
     }
 
@@ -676,9 +726,17 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         }
     }
 
-    /// Resolves the pick (joining any warming already in flight), publishes the
-    /// picture at once on a provisional map, then applies the measured map when
-    /// it lands. Today's fallbacks run only when that map is not confident.
+    /// Fetches the index of the rendition the picture will open at, so it does
+    /// not wait for it once it is lined up.
+    private func warmStart(of side: ResolvedVideoSide) {
+        updateHeightCap()
+        guard let rendition = controller.startRendition(of: side), let url = URL(string: rendition.url) else { return }
+        Task(priority: .utility) { _ = try? await VideoIndexCache.shared.index(source: url, headers: side.headers) }
+    }
+
+    /// Resolves the pick (joining any warming already in flight), lines it up
+    /// with the song when an earlier play has not, and publishes it. The
+    /// fallbacks run when the two do not line up.
     private func resolveBody(id: String, track: TrackInfo?, mark: CFTimeInterval,
                              forceRefresh: Bool, prepared: Pick?) async {
         let result: PickResult
@@ -689,7 +747,24 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         }
         guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
         switch result {
-        case .pick(let resolved):
+        case .pick(var resolved):
+            let found = resolved
+            let shaped = Task { await takeShape(of: found, for: id) }
+            // Shown before it is known where the song falls in it, the picture
+            // was the wrong one for a few seconds and then jumped. It waits.
+            if let candidateId = resolved.candidateId, resolved.map == nil {
+                warmStart(of: resolved.side)
+                let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId)
+                guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
+                guard let map, map.confident else {
+                    await fallbacks(id: id, pick: resolved, ruledOut: map != nil)
+                    return
+                }
+                resolved = Pick(side: resolved.side, candidateId: candidateId, candidate: resolved.candidate,
+                                map: map, remaining: resolved.remaining)
+            }
+            await shaped.value
+            guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
             publish(pick: resolved, id: id, mark: mark)
             guard let candidateId = resolved.candidateId else {
                 // The upload is itself the music video: same file, same
@@ -697,19 +772,14 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                 prepareAhead()
                 return
             }
-            // The picture plays on the provisional map; the measured one lands
-            // after and is applied with one seek.
-            let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId)
-            guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
-            if let map, map.confident {
+            if let map = resolved.map, map.confident {
                 PlaybackDebugLog.shared.record(
                     "video: picture of \(candidateId) aligned: \(map.summary) min-window=\(String(format: "%.3f", map.minimumWindowSimilarity))",
                     about: id
                 )
-                controller.attach(resolved.side, timeMap: map)
                 prepareAhead()
             } else {
-                await fallbacks(id: id, pick: resolved)
+                await fallbacks(id: id, pick: resolved, ruledOut: true)
             }
         case .none:
             // A completed search with no qualifying video: remember the verdict
@@ -733,13 +803,12 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         qualities = []
         controller.detach()
         syncPictureVisible()
-        say(notice)
+        if asked { say(notice) }
         prepareAhead()
     }
 
-    /// Publishes the side and starts the picture on its provisional map (the
-    /// cached map when there is one, else offset 0). A parked item prepared
-    /// for this track is adopted instead of loading.
+    /// Publishes the side and starts the picture on its map. A parked item
+    /// prepared for this track is adopted instead of loading.
     private func publish(pick: Pick, id: String, mark: CFTimeInterval) {
         preparing = false
         resolvedId = id
@@ -760,25 +829,28 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         syncPictureVisible()
     }
 
-    /// Today's fallbacks, for when the measured map is not confident: the next
-    /// candidate aligned before it is shown, then the music video's own audio.
-    private func fallbacks(id: String, pick: Pick) async {
+    /// For when the pick does not line up with the song: the next candidates,
+    /// each aligned before it is shown, and then the cover.
+    private func fallbacks(id: String, pick: Pick, ruledOut first: Bool) async {
         controller.detach()
         side = nil
         qualities = []
         preparing = true
         syncPictureVisible()
-        var fallback = pick.candidate
+        // A video whose audio could not be fetched has not been ruled out.
+        var ruledOut = first
         for candidate in pick.remaining {
             guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
-            guard let videoSide = try? await InnertubeStreamResolver.shared.resolveVideo(videoId: candidate.videoId) else { continue }
+            guard let videoSide = try? await InnertubeStreamResolver.shared.resolveVideo(videoId: candidate.videoId) else {
+                ruledOut = false
+                continue
+            }
             guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
             let isCounterpart = candidate.source == "counterpart"
             let qualifies = isCounterpart
                 ? videoSide.qualifiesAsCounterpartVideo()
                 : videoSide.qualifiesAsSearchVideo(isOfficialMusicVideo: candidate.type == "MUSIC_VIDEO_TYPE_OMV")
             guard qualifies else { continue }
-            if fallback == nil { fallback = candidate }
             PlaybackDebugLog.shared.record(
                 "video: aligning with \(candidate.videoId) (\(candidate.type ?? "untyped"), \(candidate.durationText ?? "?"), source=\(candidate.source ?? "search"))",
                 about: id
@@ -791,6 +863,10 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                 PlaybackDebugLog.shared.record(
                     "video: picture of \(candidate.videoId) aligned: \(map.summary)", about: id
                 )
+                shapeVideoId = nil
+                await takeShape(of: Pick(side: videoSide, candidateId: candidate.videoId, candidate: candidate,
+                                         map: map, remaining: []), for: id)
+                guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
                 preparing = false
                 resolvedId = id
                 side = videoSide
@@ -800,27 +876,15 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                 prepareAhead()
                 return
             }
+            if map == nil { ruledOut = false }
             controller.detach()
         }
-        preparing = false
-        resolvedId = id
-        guard let fallback else {
-            PlaybackDebugLog.shared.record("video: no music video for this song", about: id)
-            say(String(localized: "No music video for this song"))
-            side = nil
-            controller.detach()
-            syncPictureVisible()
-            prepareAhead()
-            return
-        }
-        // A music video exists but is not this song's audio under a
-        // different cut (a remix, a live take, a re-edit): YouTube
-        // Music's Song/Video switch plays the video's own audio, and
-        // so does this — picture and sound from one file.
-        PlaybackDebugLog.shared.record(
-            "video: \(fallback.videoId) does not align with the song; playing the music video itself", about: id
-        )
-        hooks?.playVideoVersion(fallback.videoId, fallback.durationText)
+        // Every video found is another recording: a remix, a live take, a
+        // re-edit. The song plays on under its cover; putting the video's own
+        // audio in its place would cut off what is being listened to.
+        if ruledOut { negativeAnswers.remember(id, at: Date()) }
+        PlaybackDebugLog.shared.record("video: no video lines up with this song; its cover stays", about: id)
+        finishEmpty(id: id, notice: String(localized: "No music video for this song"))
     }
 
     /// The picture failed (usually an expired signed URL): ask once more,
@@ -1008,16 +1072,19 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                 return self.logUnprepared(id)
             }
             self.rememberPrepared(songId: id, pick: pick, map: pick.map)
+            if let aspect = pick.side.aspectRatio {
+                await VideoBarFinder.look(at: pick.candidateId ?? id, aspect: aspect)
+            }
             // The start variant's segment index, so the first frame does not
             // wait for it; the master playlist builds the rest lazily.
-            if let rendition = pick.side.startRendition(
-                maxHeight: self.controller.heightCap, heldHeight: self.controller.heldHeight
-            ),
+            if let rendition = self.controller.startRendition(of: pick.side),
                let url = URL(string: rendition.url) {
                 _ = try? await VideoIndexCache.shared.index(source: url, headers: pick.side.headers)
             }
-            guard align else { self.park(pick, map: pick.map, for: id); return }
-            guard let candidateId = pick.candidateId else { return }
+            if !align { self.park(pick, map: pick.map, for: id) }
+            guard let candidateId = pick.candidateId, pick.map == nil else { return }
+            // Lined up before the switch is touched, for those who use it.
+            guard align || (Self.recentSwitchUser && !NetworkQuality.shared.metered) else { return }
             // Through AnalysisTurns: one heavy analysis at a time.
             let measured = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId)
             guard !Task.isCancelled, self.warmingAllowed(for: id), let measured, measured.confident else { return }

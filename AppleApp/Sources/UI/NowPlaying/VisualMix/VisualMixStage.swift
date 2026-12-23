@@ -158,8 +158,8 @@ final class VisualMixDrawer: NSObject {
         uniforms.seed = mix.seed
         uniforms.outgoingAspect = Float(mix.outgoing.aspect)
         uniforms.incomingAspect = Float(incoming.aspect)
-        uniforms.outgoingInset = Float(fromPlace.inset / width)
-        uniforms.incomingInset = Float(toPlace.inset / width)
+        uniforms.outgoingInset = Float(fromPlace.fills ? -1 : fromPlace.inset / width)
+        uniforms.incomingInset = Float(toPlace.fills ? -1 : toPlace.inset / width)
         uniforms.outgoingRadius = Float(fromPlace.radius * scale)
         uniforms.incomingRadius = Float(toPlace.radius * scale)
         uniforms.stageWidth = Float(layer.drawableSize.width)

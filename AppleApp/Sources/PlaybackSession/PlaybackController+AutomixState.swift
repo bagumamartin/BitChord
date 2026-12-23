@@ -134,7 +134,8 @@ extension PlaybackController {
         Task {
             var saved: Data?
             if let sourcePath { saved = await OfflineArtworkStore.shared.data(audioPath: sourcePath) }
-            if saved == nil { saved = await ArtworkRequests.shared.data(url: sized, headers: headers) }
+            if saved.map(OfflineArtwork.isThumbnail) ?? true,
+               let full = await ArtworkRequests.shared.data(url: sized, headers: headers) { saved = full }
             guard let data = saved, !data.isEmpty else { return }
             var covered = entry; covered.artworkData = data
             if !entry.isLocal { await StreamFileCache.shared.remember(covered) }

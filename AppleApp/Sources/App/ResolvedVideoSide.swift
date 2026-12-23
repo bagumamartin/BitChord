@@ -164,3 +164,72 @@ struct ResolvedVideoSide: Sendable {
         return heights.count >= 2 ? heights : []
     }
 }
+
+/// How fast this network has lately delivered YouTube's files, in bits a
+/// second. Zero until something was measured. Read when a picture is loaded, so
+/// it opens at what the line carries instead of climbing there on screen.
+final class VideoThroughput: @unchecked Sendable {
+    static let shared = VideoThroughput()
+    private let lock = NSLock()
+    private var bits = 0.0
+
+    var bitsPerSecond: Double { lock.withLock { bits } }
+
+    func record(bytes: Int, seconds: Double) {
+        guard bytes >= 512 * 1024, seconds > 0.01 else { return }
+        let sample = Double(bytes) * 8 / seconds
+        lock.withLock { bits = bits == 0 ? sample : bits * 0.5 + sample * 0.5 }
+    }
+    /// The picture ran dry: whatever was measured was too hopeful.
+    func ranDry(at bitrate: Double) {
+        lock.withLock { bits = min(bits == 0 ? .infinity : bits, max(300_000, bitrate)) }
+    }
+    /// Another network: nothing measured so far applies.
+    func forget() { lock.withLock { bits = 0 } }
+}
+
+/// Which renditions a picture is offered, and which it opens at.
+struct VideoQualityPlan: Equatable {
+    let renditions: [VideoRendition]
+    let startHeight: Int
+
+    /// A segment must arrive in well under half the time it plays for.
+    static let headroom = 2.5
+    /// Assumed on an unmetered network nothing was measured on yet.
+    static let assumedBits = 6_000_000.0
+
+    /// The smallest rendition that still fills `pixels` of height without being
+    /// visibly stretched, or the largest there is.
+    static func target(_ renditions: [VideoRendition], pixels: Int) -> VideoRendition? {
+        let sorted = renditions.sorted { $0.height < $1.height }
+        return sorted.first { Double($0.height) >= Double(pixels) * 0.85 } ?? sorted.last
+    }
+
+    /// - Parameters:
+    ///   - pixels: the height the picture is drawn at, in device pixels.
+    ///   - bitsPerSecond: the measured speed, or 0.
+    /// Nil when there is nothing to choose between.
+    static func make(
+        _ renditions: [VideoRendition], maxHeight: Int?, heldHeight: Int?, pixels: Int, bitsPerSecond: Double
+    ) -> VideoQualityPlan? {
+        let pool = ResolvedVideoSide.orderedVariants(renditions, maxHeight: maxHeight, heldHeight: nil)
+            .sorted { $0.height < $1.height }
+        guard pool.count >= 2 else { return nil }
+        let wanted = heldHeight.map { held in pool.last { $0.height <= held } ?? pool[0] }
+            ?? target(pool, pixels: pixels) ?? pool[0]
+        let speed = bitsPerSecond > 0 ? bitsPerSecond : assumedBits
+        func carried(_ rendition: VideoRendition) -> Bool {
+            Double(rendition.bitrate ?? 0) * headroom <= speed
+        }
+        // A height picked by hand opens at that height, whatever the line does.
+        let start = heldHeight != nil ? wanted : pool.last { $0.height <= wanted.height && carried($0) } ?? pool[0]
+        // The player drops to the smallest one it is offered until it has
+        // measured the line itself, and climbs back slowly. On a line known to
+        // carry the picture it is offered nothing smaller; on one only assumed
+        // to, one step. A picture that runs dry is loaded again with them all.
+        guard carried(start), let index = pool.firstIndex(of: start) else {
+            return VideoQualityPlan(renditions: pool, startHeight: start.height)
+        }
+        return VideoQualityPlan(renditions: Array(pool[(bitsPerSecond > 0 ? index : max(0, index - 1))...]), startHeight: start.height)
+    }
+}

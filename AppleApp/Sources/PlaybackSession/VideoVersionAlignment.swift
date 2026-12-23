@@ -21,15 +21,21 @@ actor VideoVersionAlignment {
         let segments: [Segment]
         let confident: Bool
         let minimumWindowSimilarity: Double
+        /// Which rule judged the match. A saved refusal under an older rule is
+        /// measured again; a match it accepted still stands.
+        let rule: Int
+        static let currentRule = 2
+        var isCurrent: Bool { minimumWindowSimilarity >= 0 && (confident || rule >= Self.currentRule) }
 
         init(segments: [Segment], confident: Bool, minimumWindowSimilarity: Double) {
+            rule = Self.currentRule
             self.segments = segments
             self.confident = confident
             self.minimumWindowSimilarity = minimumWindowSimilarity
         }
 
         private enum CodingKeys: String, CodingKey {
-            case segments, confident, minimumWindowSimilarity
+            case segments, confident, minimumWindowSimilarity, rule
         }
 
         init(from decoder: Decoder) throws {
@@ -39,6 +45,7 @@ actor VideoVersionAlignment {
             // A pre-window map lacks this metric and must be remeasured before
             // being trusted by the video surface.
             minimumWindowSimilarity = try values.decodeIfPresent(Double.self, forKey: .minimumWindowSimilarity) ?? -1
+            rule = try values.decodeIfPresent(Int.self, forKey: .rule) ?? 1
         }
 
         func encode(to encoder: Encoder) throws {
@@ -46,6 +53,7 @@ actor VideoVersionAlignment {
             try values.encode(segments, forKey: .segments)
             try values.encode(confident, forKey: .confident)
             try values.encode(minimumWindowSimilarity, forKey: .minimumWindowSimilarity)
+            try values.encode(rule, forKey: .rule)
         }
 
         /// Video time for a song time. Before the first segment and after the
@@ -76,7 +84,7 @@ actor VideoVersionAlignment {
         let file = directory.appendingPathComponent("\(key).json")
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode(Map.self, from: data),
-              saved.minimumWindowSimilarity >= 0 else { return nil }
+              saved.isCurrent else { return nil }
         remember(saved, key: key)
         return saved
     }
@@ -103,7 +111,7 @@ actor VideoVersionAlignment {
         let file = directory.appendingPathComponent("\(key).json")
         if let data = try? Data(contentsOf: file),
            let saved = try? JSONDecoder().decode(Map.self, from: data),
-           saved.minimumWindowSimilarity >= 0 {
+           saved.isCurrent {
             remember(saved, key: key)
             return saved
         }
@@ -212,7 +220,10 @@ actor VideoVersionAlignment {
         let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId,
             codecPreference: PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO"))
         guard let url = URL(string: stream.url) else { throw URLError(.badURL) }
+        let started = Date()
         try await VideoAudioDownloader.download(source: url, headers: stream.headers, to: destination)
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber
+        VideoThroughput.shared.record(bytes: bytes?.intValue ?? 0, seconds: Date().timeIntervalSince(started))
     }
 }
 

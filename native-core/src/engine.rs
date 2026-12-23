@@ -408,7 +408,17 @@ impl PlayerEngine {
     /// Opts in to the macOS exclusive integer-output path. It becomes active
     /// only after `prepare_track_output` verifies the actual track and route.
     pub fn set_bit_perfect_enabled(&self, enabled: bool) -> Result<(), EngineError> {
-        self.bit_perfect_enabled.store(enabled, Ordering::Relaxed);
+        let was_enabled = self.bit_perfect_enabled.swap(enabled, Ordering::Relaxed);
+        // Every track load states the setting again. When it is already off
+        // there is no exclusive output to give back, and rebuilding the shared
+        // one would cut the sound a quarter second into each song.
+        if !enabled
+            && !was_enabled
+            && self.bit_perfect_depth.load(Ordering::Relaxed) == 0
+            && self.active_bit_perfect_depth.load(Ordering::Relaxed) == 0
+        {
+            return Ok(());
+        }
         if enabled {
             *self.bit_perfect_reason.lock().unwrap() =
                 "Waiting for a supported lossless stereo track".into();

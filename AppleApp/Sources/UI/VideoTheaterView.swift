@@ -246,7 +246,13 @@ struct VideoTheaterView: View {
             .frame(width: shown.width, height: shown.height)
             .opacity(mixCovers ? 0 : 1)
             .allowsHitTesting(false)
-            PictureMixLayer(picture: .init(), theater: true, covering: $mixCovers)
+            .onChange(of: min(shown.height, shown.width / max(video.aspectRatio, 0.1)), initial: true) { _, height in
+                video.pictureDrawn(height: height)
+            }
+            // The mix draws the picture without the bars in its frame, so it
+            // is told the frame's own margins to keep the picture's size.
+            let margin = max(0, (size.width - size.height * video.aspectRatio) / 2)
+            PictureMixLayer(picture: .init(inset: margin, fills: fill), theater: true, covering: $mixCovers)
             if spinnerVisible && !frameReady {
                 ProgressView()
                     .tint(.white)

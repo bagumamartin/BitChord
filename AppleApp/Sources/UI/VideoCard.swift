@@ -60,6 +60,9 @@ struct VideoCard: View {
             let width = max(0, min(geo.size.width - horizontalInset * 2, geo.size.height * displayedAspect))
             cardContent
                 .frame(width: width, height: width / displayedAspect)
+                .onChange(of: width / aspect / video.shownShare, initial: true) { _, height in
+                    video.pictureDrawn(height: height)
+                }
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
         .task(id: frameReady) { await showSpinnerIfSlow() }

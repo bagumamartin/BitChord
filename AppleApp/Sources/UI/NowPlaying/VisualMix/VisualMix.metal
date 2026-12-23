@@ -5,7 +5,7 @@ using namespace metal;
 struct VisualMixUniforms {
     uint style;
     float progress;
-    float outgoingInset;  // side margins, as a share of the stage width
+    float outgoingInset;  // side margins, as a share of the stage width; negative: fills it
     float incomingInset;
     uint seed;
     float bassSwap;
@@ -89,10 +89,12 @@ float roundedBoxSDF(float2 point, float4 rect, float radius) {
 }
 
 /// The aspect-fit card rect for a source of `aspect` in a stage of
-/// `stageAspect`, in UV space (0...1, origin top-left).
+/// `stageAspect`, in UV space (0...1, origin top-left). A negative inset is a
+/// picture that covers the whole stage, cropped to it.
 float4 cardRect(float aspect, float stageAspect, float inset) {
     if (aspect <= 0) aspect = 1;
     if (stageAspect <= 0) stageAspect = 1;
+    if (inset < 0) return float4(0, 0, 1, 1);
     float w = 1.0 - inset * 2.0, h = w * stageAspect / aspect;
     if (h > 1.0) { h = 1.0; w = aspect / stageAspect; }
     return float4((1.0 - w) * 0.5, (1.0 - h) * 0.5, w, h);

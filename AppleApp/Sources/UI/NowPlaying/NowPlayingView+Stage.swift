@@ -209,7 +209,7 @@ extension NowPlayingView {
     /// to a [VideoCard] in the picture's own shape; the collapsed header always
     /// keeps the still sleeve, so opening a pane puts the picture away.
     @ViewBuilder
-    func artworkStage(side: CGFloat, collapsed: Bool, hero: Bool = false, controlsEnabled: Bool = true, coverAlignment: Alignment = .center) -> some View {
+    func artworkStage(side: CGFloat, collapsed: Bool, hero: Bool = false, controlsEnabled: Bool = true) -> some View {
         if collapsed {
             Button {
                 Haptics.play(.tap)
@@ -233,7 +233,7 @@ extension NowPlayingView {
             // swap never flashes black. The cover's crown, mask and scrim
             // give way to the blurred-sleeve backdrop behind.
             let presents = VideoPlayback.shared.presents
-            ZStack(alignment: coverAlignment) {
+            ZStack {
                 HeroArtwork(
                     entry: controller.current,
                     canvasURL: controller.canvasURL,
@@ -258,7 +258,7 @@ extension NowPlayingView {
                         .opacity(pictureMixing ? 0 : 1)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
-                if coverAlignment == .center { PictureMixLayer(covering: $pictureMixing) }
+                PictureMixLayer(covering: $pictureMixing)
             }
             // Hero size is the actual viewport width, independent of the
             // remaining height above the controls.
@@ -293,7 +293,7 @@ extension NowPlayingView {
             // the picture's own shape, spanning the player's width, centred
             // where the sleeve sits.
             let presents = VideoPlayback.shared.presents
-            ZStack(alignment: coverAlignment) {
+            ZStack {
                 SleeveArt(
                     entry: controller.current,
                     canvasURL: controller.canvasURL,
@@ -320,10 +320,8 @@ extension NowPlayingView {
                         .opacity(pictureMixing ? 0 : 1)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
-                if coverAlignment == .center {
-                    PictureMixLayer(cover: .init(radius: 12), covering: $pictureMixing)
-                        .frame(height: side)
-                }
+                PictureMixLayer(cover: .init(radius: 12), covering: $pictureMixing)
+                    .frame(height: side)
             }
             .animation(
                 motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85),

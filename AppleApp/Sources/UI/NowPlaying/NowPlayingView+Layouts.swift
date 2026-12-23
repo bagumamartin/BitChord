@@ -222,13 +222,10 @@ extension NowPlayingView {
                     artworkStage(
                         side: max(80, min(geo.size.width, geo.size.height)),
                         collapsed: false,
-                        controlsEnabled: pane == .main,
-                        // The GeometryReader parks a hugging stage at its top
-                        // leading corner; the sleeve keeps that corner while
-                        // the card's full width comes and goes, so the swap
-                        // does not slide it sideways.
-                        coverAlignment: .topLeading
+                        controlsEnabled: pane == .main
                     )
+                    // Cover, video and the mix between them share one centre.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
                 playerActionRow
             }

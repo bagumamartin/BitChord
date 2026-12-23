@@ -198,6 +198,35 @@ check("the best single rendition is the highest bitrate within the cap",
 check("the best single rendition is uncapped without a cap",
       ladderSide.bestRendition(maxHeight: nil)?.height == 1080)
 
+// --- Automatic opens at what the place it is drawn in needs and the line carries ---
+do {
+    let full = [(1080, 4_000_000), (720, 2_200_000), (480, 1_100_000), (360, 600_000), (240, 250_000), (144, 100_000)]
+        .map { rendition($0.0, bitrate: $0.1) }
+    func plan(_ pixels: Int, _ mbps: Double, cap: Int? = nil, held: Int? = nil) -> VideoQualityPlan? {
+        VideoQualityPlan.make(full, maxHeight: cap, heldHeight: held, pixels: pixels, bitsPerSecond: mbps * 1_000_000)
+    }
+    func heights(_ plan: VideoQualityPlan?) -> [Int] { plan?.renditions.map(\.height) ?? [] }
+    check("a Mac window on a fast line opens at 1080p and stays there",
+          plan(1100, 40)?.startHeight == 1080 && heights(plan(1100, 40)) == [1080])
+    check("a phone's card opens at 720p and can grow for full screen",
+          plan(658, 40)?.startHeight == 720 && heights(plan(658, 40)) == [720, 1080])
+    check("nothing measured yet opens at 720p with one step down",
+          plan(1100, 0)?.startHeight == 720 && heights(plan(1100, 0)) == [480, 720, 1080])
+    check("a slow line opens lower", plan(1100, 3)?.startHeight == 480)
+    check("a line too slow for anything keeps every size",
+          plan(1100, 0.1)?.startHeight == 144 && heights(plan(1100, 0.1)).count == 6)
+    check("a metered cap holds", heights(plan(1100, 40, cap: 480)).max() == 480)
+    check("a height picked by hand opens at it on any line",
+          plan(300, 1, held: 1080)?.startHeight == 1080)
+    let measured = VideoThroughput()
+    measured.record(bytes: 1000, seconds: 0.001)
+    check("a tiny file says nothing about the line", measured.bitsPerSecond == 0)
+    measured.record(bytes: 5_000_000, seconds: 1)
+    check("a real one does", measured.bitsPerSecond == 40_000_000)
+    measured.ranDry(at: 2_000_000)
+    check("running dry lowers it", measured.bitsPerSecond == 2_000_000)
+}
+
 // --- A held quality leads the ladder; the 480p-first order is only Automatic ---
 
 check("a held height leads the ordered variants",

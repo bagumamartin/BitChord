@@ -28,6 +28,8 @@ struct ArtworkView: View {
     /// upstream's list of `rememberRemoteArtworkUrl` callers as well.
     var remoteId: String?
     @State private var embedded: Data?
+    /// The cover at the size it is drawn, when the bytes in hand are smaller.
+    @State private var sharp: (url: String, image: PlatformImage)?
 
     init(entry: QueueEntry?, side: CGFloat? = nil) {
         self.init(
@@ -72,6 +74,10 @@ struct ArtworkView: View {
         .accessibilityHidden(true)
         // Keyed on the track, so a row that scrolls round and comes back as a
         // different track re-resolves instead of showing the previous one's cover.
+        .task(id: sharpURL) {
+            guard let sharpURL, let image = await ArtworkCache.shared.load(sharpURL), !Task.isCancelled else { return }
+            sharp = (sharpURL, image)
+        }
         .task(id: remoteId) {
             // Drop the previous track's cover first: a track without a remote id
             // (or one whose cover isn't extracted yet) would otherwise keep
@@ -88,7 +94,9 @@ struct ArtworkView: View {
     private var artwork: some View {
         // Bytes already in hand win: a downloaded track's own artwork, and a remote
         // track's extracted cover once it has arrived.
-        if let bytes = data ?? embedded {
+        if let sharpURL, let cached = ArtworkCache.shared.get(sharpURL) ?? (sharp?.url == sharpURL ? sharp?.image : nil) {
+            scaled(cached)
+        } else if let bytes = data ?? embedded {
             let key = ArtworkCache.key(for: bytes, pixels: pixels)
             if let cached = ArtworkCache.shared.decoded(key) {
                 scaled(cached)
@@ -121,6 +129,14 @@ struct ArtworkView: View {
             .resizable()
             .scaledToFill()
         #endif
+    }
+
+    /// Where to get a sharper cover than the bytes in hand. A playing song
+    /// carries a 544-pixel one for the lock screen, and the player on a Retina
+    /// screen draws up to twice that.
+    private var sharpURL: String? {
+        guard data != nil, pixels > OfflineArtwork.coverPixels, let url, url.hasPrefix("http") else { return nil }
+        return url
     }
 
     /// The longest side a picture held as bytes is decoded at.

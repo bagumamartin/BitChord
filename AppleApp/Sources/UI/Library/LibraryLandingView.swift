@@ -388,17 +388,11 @@ struct LibraryLandingView: View {
                                 artworkData: track.artwork
                             ) {
                                 let entries = downloadStore.items.map { item in
-                                    QueueEntry(
-                                        id: item.path,
-                                        title: item.title.isEmpty ? URL(fileURLWithPath: item.path).deletingPathExtension().lastPathComponent : item.title,
-                                        artist: item.artist,
-                                        source: item.path,
-                                        thumbnailUrl: item.artworkURL,
-                                        durationText: nil,
-                                        albumName: item.album.isEmpty ? nil : item.album,
-                                        artworkData: item.artwork,
-                                        isLocal: true
-                                    )
+                                    QueueEntry.from(LocalTrack(
+                                        path: item.path, title: item.title, artist: item.artist,
+                                        album: item.album, durationSeconds: 0, artwork: item.artwork,
+                                        dateAdded: nil, dateModified: nil, artworkURL: item.artworkURL
+                                    ))
                                 }
                                 controller.play(
                                     entries,

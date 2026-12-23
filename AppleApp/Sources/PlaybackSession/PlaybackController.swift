@@ -63,8 +63,11 @@ extension QueueEntry {
         )
     }
 
+    /// A downloaded file plays as the song it was downloaded from; any other
+    /// file is known only by its path and tags.
+    @MainActor
     static func from(_ track: LocalTrack) -> QueueEntry {
-        QueueEntry(
+        DownloadStore.shared.identified(QueueEntry(
             id: track.path,
             title: track.title.isEmpty ? URL(fileURLWithPath: track.path).deletingPathExtension().lastPathComponent : track.title,
             artist: track.artist,
@@ -74,7 +77,7 @@ extension QueueEntry {
             albumName: track.album.isEmpty ? nil : track.album,
             artworkData: track.artwork,
             isLocal: true
-        )
+        ))
     }
 
     func asSongJSON(videoIDOverride: String? = nil) -> SongJSON {
@@ -1214,10 +1217,6 @@ final class PlaybackController {
     }
 
     // ---- Queue operations ---------------------------------------------------
-
-    /// Song entries the video toggle replaced with their music-video upload,
-    /// keyed by that upload's id, so turning the toggle off can put each back.
-    @ObservationIgnored var songVersions: [String: QueueEntry] = [:]
 
     /// Told when *the listener* uses this device's controls, so a party can stop
     /// trying to undo the press for a moment.

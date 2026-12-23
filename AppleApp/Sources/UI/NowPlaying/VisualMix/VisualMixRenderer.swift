@@ -96,14 +96,20 @@ final class VideoPlayerSource: VisualMixSource {
 /// The side coming in while the picture is switched on: the next track's video
 /// if it turns up in time, its cover if there is none.
 final class IncomingPicture: VisualMixSource {
-    private let cover: StillCoverSource?
+    /// Asked for when needed: it may still be on its way as the mix begins.
+    private let cover: () -> StillCoverSource?
     private var video: VideoPlayerSource?
     private var chosen: VisualMixSource?
-    private let deadline: CFTimeInterval
+    /// How long a video that is loading is waited for, and how long one that
+    /// has not even been found. Past that the cover comes in, with most of the
+    /// blend left to do it in.
+    private let deadline: CFTimeInterval, searchDeadline: CFTimeInterval
 
-    init(cover: StillCoverSource?, patience: Double) {
+    init(cover: @escaping () -> StillCoverSource?, fade: Double) {
         self.cover = cover
-        deadline = CACurrentMediaTime() + patience
+        let now = CACurrentMediaTime()
+        deadline = now + fade * 0.65
+        searchDeadline = now + min(2, fade * 0.25)
     }
 
     var aspect: Double { chosen?.aspect ?? 1 }
@@ -122,7 +128,11 @@ final class IncomingPicture: VisualMixSource {
                 return texture
             }
         }
-        if !(playback.showsVideo || playback.isLoading) || time > deadline { chosen = cover }
+        let late = time > (playback.side == nil ? searchDeadline : deadline)
+        if late || !playback.expectsPicture, let cover = cover() {
+            chosen = cover
+            playback.settleOnCover()
+        }
         return chosen?.texture(for: time, renderer: renderer)
     }
 
