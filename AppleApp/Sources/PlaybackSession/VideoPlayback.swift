@@ -103,6 +103,8 @@ final class VideoPlayback: NSObject {
     private struct WarmTask {
         let token: UUID
         let task: Task<Void, Never>
+        /// Past its wait: what it has found and fetched is worth keeping.
+        var underway = false
     }
     @ObservationIgnored private var warmTasks: [String: WarmTask] = [:]
     /// The track the controller's parked item was prepared for.
@@ -690,8 +692,9 @@ final class VideoPlayback: NSObject {
             return
         }
         // The switch is on: the tap path owns the current track. Warming for
-        // it stops, but a pick already in flight stays joinable.
-        if let warm = warmTasks[id] { warm.task.cancel(); warmTasks[id] = nil }
+        // it stops, unless it is under way: the tap joins its search and its
+        // alignment, and stopping it would only start the same work again.
+        if let warm = warmTasks[id], !warm.underway { warm.task.cancel(); warmTasks[id] = nil }
         syncPictureVisible()
         if mountedId == id, resolvedId == id { return }
         if mountedId == id, resolveTask != nil { return }
@@ -781,7 +784,7 @@ final class VideoPlayback: NSObject {
             // was the wrong one for a few seconds and then jumped. It waits.
             if let candidateId = resolved.candidateId, resolved.map == nil {
                 warmStart(of: resolved.side)
-                let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId)
+                let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId, urgent: true)
                 guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
                 guard let map, map.confident else {
                     await fallbacks(id: id, pick: resolved, ruledOut: map != nil)
@@ -884,7 +887,7 @@ final class VideoPlayback: NSObject {
             )
             // Hidden until the map is confident (`side` stays nil).
             controller.attach(videoSide)
-            let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidate.videoId)
+            let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidate.videoId, urgent: true)
             guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
             if let map, map.confident {
                 PlaybackDebugLog.shared.record(
@@ -1049,20 +1052,26 @@ final class VideoPlayback: NSObject {
     func prepareAhead(soon: Bool = false) {
         guard !warmingBlocked, networkAllowed, let next = hooks?.next() else { return }
         guard gate.canRequest else { return }
-        guard warmTasks[next.videoId] == nil || soon else { return }
+        if let warm = warmTasks[next.videoId] {
+            guard soon else { return }
+            if warm.underway {
+                Task { await VideoVersionAlignment.shared.hurry(songId: next.videoId) }
+                return
+            }
+        }
         if let prepared = preparedAhead[next.videoId],
            Date().timeIntervalSince(prepared.saved) < Self.preparedLifetime { return }
         if negativeAnswers.contains(next.videoId, at: Date()) { return }
         warm(id: next.videoId,
              credits: (title: next.title, artist: next.artist,
                        seconds: next.seconds, durationText: next.durationText),
-             delay: soon ? 0 : 20, align: true)
+             delay: soon ? 0 : (hooks?.mixing() == true ? 20 : 5), align: true, urgent: soon)
     }
 
     /// One warming pass for a track: the shared pick, the start variant's
     /// segment index, and then either the alignment (the next track, with the
     /// picture on) or a parked item (this track, with it off).
-    private func warm(id: String, credits: TrackInfo?, delay: Double, align: Bool) {
+    private func warm(id: String, credits: TrackInfo?, delay: Double, align: Bool, urgent: Bool = false) {
         let token = UUID()
         warmTasks[id]?.task.cancel()
         let task = Task<Void, Never>(priority: .utility) { [weak self] in
@@ -1072,6 +1081,7 @@ final class VideoPlayback: NSObject {
                 try? await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled else { return }
             }
+            if self.warmTasks[id]?.token == token { self.warmTasks[id]?.underway = true }
             // Credits are read after the delay: at the track change they can
             // still describe the previous song.
             let track: TrackInfo
@@ -1113,7 +1123,7 @@ final class VideoPlayback: NSObject {
             // Lined up before the switch is touched, for those who use it.
             guard align || (Self.recentSwitchUser && !NetworkQuality.shared.metered) else { return }
             // Through AnalysisTurns: one heavy analysis at a time.
-            let measured = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId)
+            let measured = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId, urgent: urgent)
             guard !Task.isCancelled, self.warmingAllowed(for: id), let measured, measured.confident else { return }
             self.rememberPrepared(songId: id, pick: pick, map: measured)
             PlaybackDebugLog.shared.record("video: lined up ahead with \(candidateId): \(measured.summary)", about: id)

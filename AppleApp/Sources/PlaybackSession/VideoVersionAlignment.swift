@@ -104,7 +104,10 @@ actor VideoVersionAlignment {
 
     /// The map for this pair, measuring it if no earlier play did. Nil when the
     /// song never finished downloading or the video's audio could not be had.
-    func map(songId: String, videoId: String) async -> Map? {
+    ///
+    /// `urgent`: the song is playing and its picture waits for this, so it does
+    /// not queue behind the analyses of the songs to come.
+    func map(songId: String, videoId: String, urgent: Bool = false) async -> Map? {
         guard !Task.isCancelled else { return nil }
         let key = "\(songId)_\(videoId)"
         if let known = maps[key] { return known }
@@ -116,10 +119,12 @@ actor VideoVersionAlignment {
             return saved
         }
         if var running = inFlight[key] {
+            if urgent { hurry(running) }
             let waiter = UUID()
             running.waiters.insert(waiter); inFlight[key] = running
             return await wait(for: running, key: key, waiter: waiter)
         }
+        let turn = UUID()
         let task = Task<Map?, Never> { [directory] in
             // Both recordings are fetched here, side by side and at full
             // speed: waiting for playback to finish downloading the song kept
@@ -147,8 +152,8 @@ actor VideoVersionAlignment {
                 format: "video align: both recordings fetched in %.1fs", Date().timeIntervalSince(fetchStarted)
             ), about: songId)
             let started = Date()
-            let analysisWork = Task.detached(priority: .utility) {
-                await VideoAlignmentWorker.shared.align(song: songPath, video: videoAudio.path)
+            let analysisWork = Task.detached(priority: urgent ? .userInitiated : .utility) {
+                await VideoAlignmentWorker.shared.align(song: songPath, video: videoAudio.path, turn: turn)
             }
             let rec = await withTaskCancellationHandler {
                 await analysisWork.value
@@ -174,9 +179,19 @@ actor VideoVersionAlignment {
             return map
         }
         let waiter = UUID()
-        let flight = Flight(id: UUID(), task: task, waiters: [waiter])
+        let flight = Flight(id: turn, task: task, waiters: [waiter])
         inFlight[key] = flight
+        if urgent { hurry(flight) }
         return await wait(for: flight, key: key, waiter: waiter)
+    }
+
+    /// The song is about to play, or has just been turned to.
+    func hurry(songId: String) {
+        for (key, flight) in inFlight where key.hasPrefix("\(songId)_") { hurry(flight) }
+    }
+
+    private func hurry(_ flight: Flight) {
+        Task(priority: .userInitiated) { await AnalysisTurns.shared.hurry(flight.id) }
     }
 
     private func wait(for flight: Flight, key: String, waiter: UUID) async -> Map? {
@@ -231,9 +246,9 @@ actor VideoVersionAlignment {
 /// one such call running at a time; cancelled queued jobs never start one.
 private actor VideoAlignmentWorker {
     static let shared = VideoAlignmentWorker()
-    func align(song: String, video: String) async -> VersionAlignmentRec? {
+    func align(song: String, video: String, turn: UUID) async -> VersionAlignmentRec? {
         guard !Task.isCancelled else { return nil }
-        return await AnalysisTurns.take {
+        return await AnalysisTurns.take(id: turn) {
             Task.isCancelled ? nil : alignVersions(songPath: song, otherPath: video)
         }
     }
