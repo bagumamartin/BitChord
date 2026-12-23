@@ -202,47 +202,61 @@ fun shelfLayoutFor(title: String, items: List<ShelfItem>, fromList: Boolean): St
 data class HomeChip(val title: String, val params: String)
 
 /**
- * One panel of YouTube Music's real "Your Recap" header (`HighlightsCarousel`
- * inside `FEmusic_listening_review`).
+ * One of the listener's own Recaps from the `FErecap_landing` page: a year
+ * Recap, a season, or a past year. Everything comes from the response — the
+ * title, the playlist behind it, the artwork YouTube serves for it — never
+ * from local listening stats.
  *
- * Everything comes from the response, never from local listening stats: the
- * artwork, the editorial copy and the endpoint the panel opens. [browseId] and
- * [videoId] are the two kinds of destination a panel's `textOnTap` carries —
- * a recap playlist and a playable story video respectively.
+ * [yearly] is read off the artwork's file name (`YEARLY_REVIEW_…`), not off
+ * the title, because every text on the page is in the listener's language.
+ * [year] comes from the artwork name's `_20dd` segment first, then from a
+ * four-digit year or a `'dd` in the title, and is null when neither names one.
+ * [color] is the thumbnail's own `backgroundColor`, as an ARGB long.
  */
 @Serializable
-data class RecapPanel(
+data class RecapEntry(
     val title: String,
-    val strapline: String = "",
-    val description: String = "",
-    val thumbnailUrl: String? = null,
-    val backgroundUrl: String? = null,
-    val browseId: String? = null,
-    val params: String? = null,
-    val videoId: String? = null,
-    val ctaTitle: String? = null,
+    val browseId: String,
+    val coverUrl: String? = null,
+    val songCount: Int? = null,
+    val year: Int? = null,
+    val yearly: Boolean = false,
+    val color: Long? = null,
 )
 
 /**
- * A parsed `FEmusic_listening_review` page.
+ * A monthly "Top Listener" badge from the `FErecap_landing` page's trophy
+ * shelf: the artist picture, YouTube's badge picture, and the words YouTube
+ * wrote. [artistBrowseId] is the channel the badge opens, when the response
+ * carries the link.
+ */
+@Serializable
+data class RecapBadge(
+    val title: String,
+    val detail: String,
+    val date: String,
+    val imageUrl: String? = null,
+    val badgeUrl: String? = null,
+    val artistBrowseId: String? = null,
+)
+
+/**
+ * A parsed `FErecap_landing` page — the listener's real Recaps, their monthly
+ * badges, and the public playlists YouTube puts beside them.
  *
- * The page carries a header (a `HighlightsCarousel` with one or more story
- * panels, or a `MusicHeader`) and a section list of recap shelves — the recap
- * playlist, past years' recaps and highlight collections. Multiple recaps are
- * kept in the order the service returns them; none is synthesized locally.
+ * The three groups are told apart by structure and artwork address, never by
+ * words: every text on the page is in the listener's language. A listener with
+ * nothing gets a page without the Recaps shelf, and [isEmpty] is simply "no
+ * recaps".
  */
 @Serializable
 data class RecapPage(
-    val title: String = "",
-    val subtitle: String = "",
-    val description: String = "",
-    val coverUrl: String? = null,
-    val panels: List<RecapPanel> = emptyList(),
-    val shelves: List<HomeShelf> = emptyList(),
+    val recaps: List<RecapEntry> = emptyList(),
+    val badges: List<RecapBadge> = emptyList(),
+    val popular: List<ShelfItem> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = title.isBlank() && subtitle.isBlank() && description.isBlank() &&
-            coverUrl.isNullOrBlank() && panels.isEmpty() && shelves.isEmpty()
+        get() = recaps.isEmpty()
 }
 
 /** A page of the Home feed, plus the token for the next one — null once exhausted. */
@@ -251,7 +265,7 @@ data class HomeFeed(
     val shelves: List<HomeShelf>,
     val continuation: String? = null,
     val chips: List<HomeChip> = emptyList(),
-    /** YouTube's real "Your Recap", when this page fetched `FEmusic_listening_review`. */
+    /** YouTube's real Recaps page, when this page fetched `FErecap_landing`. */
     val recap: RecapPage? = null,
 )
 

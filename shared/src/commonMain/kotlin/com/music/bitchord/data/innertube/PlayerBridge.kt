@@ -3,6 +3,7 @@ package com.music.bitchord.data.innertube
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.settings.YtmCodecPreference
 import com.metrolist.innertubex.extraction.StreamResolveException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -158,26 +159,38 @@ object PlayerBridge {
      * The track's AVC/MP4 video side (O9), or a payload with a null `url` when
      * the track has none — an art track or a video-only-in-WebM upload. That is
      * a normal answer, not an error: the host keeps the artwork.
-     *
-     * Deliberately not cancellable: the host asks once per track and can ignore
-     * a late answer.
      */
     fun resolveVideo(videoId: String, forceRefresh: Boolean = false, callback: VideoCallback) {
+        resolveVideoRequest(videoId, forceRefresh, callback)
+    }
+
+    /**
+     * Cancellable replacement: the caller's own job is registered like an
+     * audio resolve, so a track change stops waiting (and the shared flight
+     * keeps running only for callers that still want it).
+     */
+    fun resolveVideoRequest(videoId: String, forceRefresh: Boolean = false, callback: VideoCallback): Long {
+        val id = ids.addAndFetch(1)
         val generation = Innertube.sessionGeneration
-        bridgeScope.launch {
+        val job = bridgeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 Innertube.checkSession(generation)
                 val side = coalescedVideoSide(videoId, generation, forceRefresh)
                 Innertube.checkSession(generation)
                 callback.onResult(json.encodeToString(VideoSidePayload.serializer(), side.toPayload()), null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 DebugLog.e("video side failed for $videoId", e)
                 callback.onResult(null, e.message ?: e.toString())
-            }
+            } finally { updateJobs { it - id } }
         }
+        updateJobs { it + (id to job) }
+        job.start()
+        return id
     }
 
-    // One video request per track at a time, and a short-lived answer cache:
+    // One video request per track at a time, and a longer-lived answer cache:
     // several surfaces can ask for the same picture, and re-attaching a track
     // must not mint a new signed URL every time. Nothing here runs on its own —
     // a request exists only because a caller asked for a surface.
@@ -188,11 +201,14 @@ object PlayerBridge {
     /** Test seam: the network call the coalescer shares. */
     internal var videoSideLoader: suspend (String) -> VideoSide? = { UpstreamPlaybackExtractor.videoSide(it) }
 
+    /** How long a cached side is reused; a signed URL lives for hours. */
+    internal var videoCacheWindow = 60.minutes
+
     private suspend fun coalescedVideoSide(videoId: String, generation: Long, forceRefresh: Boolean): VideoSide? {
         val key = "$generation|$videoId"
         val flight = videoLock.withLock {
             if (forceRefresh) videoCache.remove(key)
-            else videoCache[key]?.takeIf { it.first.elapsedNow() < 5.minutes }?.let { return it.second }
+            else videoCache[key]?.takeIf { it.first.elapsedNow() < videoCacheWindow }?.let { return it.second }
             videoFlights[key] ?: bridgeScope.async(start = CoroutineStart.LAZY) {
                 val side = try {
                     videoSideLoader(videoId)
@@ -204,7 +220,10 @@ object PlayerBridge {
                     // A null answer (no AVC side, or a refusal) is not cached:
                     // it may be transient, and it is the rare answer anyway.
                     if (side != null) {
-                        if (videoCache.size >= 16) videoCache.clear()
+                        // Bounded: the oldest entry evicts, the rest stay warm.
+                        if (videoCache.size >= 32) {
+                            videoCache.entries.maxByOrNull { it.value.first.elapsedNow() }?.key?.let { videoCache.remove(it) }
+                        }
                         videoCache[key] = TimeSource.Monotonic.markNow() to side
                     }
                     videoFlights.remove(key)
@@ -221,6 +240,16 @@ object PlayerBridge {
     }
 
     @Serializable
+    data class VideoRenditionPayload(
+        val url: String,
+        val width: Int,
+        val height: Int,
+        val itag: Int? = null,
+        val codecs: String? = null,
+        val bitrate: Int? = null,
+    )
+
+    @Serializable
     data class VideoSidePayload(
         val url: String? = null,
         val width: Int? = null,
@@ -235,6 +264,7 @@ object PlayerBridge {
         val clientName: String,
         val profileId: String,
         val musicVideoType: String? = null,
+        val renditions: List<VideoRenditionPayload> = emptyList(),
     )
 
     private fun VideoSide?.toPayload() = VideoSidePayload(
@@ -251,6 +281,9 @@ object PlayerBridge {
         clientName = this?.clientName ?: "VISIONOS",
         profileId = this?.profileId ?: "VISIONOS_0_1",
         musicVideoType = this?.musicVideoType,
+        renditions = this?.renditions?.map {
+            VideoRenditionPayload(it.url, it.width, it.height, it.itag, it.codecs, it.bitrate)
+        } ?: emptyList(),
     )
 
     @Serializable

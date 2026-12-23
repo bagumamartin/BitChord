@@ -72,6 +72,7 @@ internal actual fun newProxiedHttpClient(config: ProxyConfig): HttpClient = Http
             // cookie jar; the app group's jar stays off this session entirely.
             HTTPShouldSetCookies = false
             HTTPCookieStorage = null
+            URLCache = null
         }
     }
     followRedirects = false

@@ -41,7 +41,6 @@ object HomeBridge {
     private val json = Json { ignoreUnknownKeys = true }
 
     private const val HISTORY = "FEmusic_history"
-    private const val LISTENING_REVIEW = "FEmusic_listening_review"
     private const val RECAP_REQUEST = "\u0000recap"
     private const val RECENT_TITLE = "Recents"
     private const val RECENT_LIMIT = 20
@@ -111,6 +110,7 @@ object HomeBridge {
         home: Boolean, generation: Long,
         publish: (HomeFeed, Boolean) -> Unit,
         browse: suspend (String) -> kotlinx.serialization.json.JsonObject = { Innertube.browse(it) },
+        recapLanding: suspend () -> kotlinx.serialization.json.JsonObject = { Innertube.recapLanding() },
     ) = coroutineScope {
         // Supplements are independent and never hold the primary feed off screen.
         val parts = mutableListOf<List<HomeShelf>>()
@@ -130,7 +130,7 @@ object HomeBridge {
                             if (Innertube.cookie == null) FeedBatch(index, isRecap = true)
                             else {
                                 val recap = try {
-                                    InnertubeParser.parseRecap(browse(LISTENING_REVIEW)).takeUnless { it.isEmpty }
+                                    InnertubeParser.parseRecap(recapLanding()).takeUnless { it.isEmpty }
                                 } catch (e: CancellationException) { throw e }
                                   catch (_: Exception) { null }
                                 FeedBatch(index, recap = recap, isRecap = true)
@@ -365,9 +365,9 @@ object HomeBridge {
     }
 
     /**
-     * YouTube Music's real "Your Recap" page. Empty pages (a signed-out
-     * session, or an account with no recap yet) come back as an empty
-     * [RecapPage] rather than an error, so Home can simply show nothing.
+     * The listener's own Recaps page (`FErecap_landing`). Empty pages (a
+     * signed-out session, or an account with no recaps yet) come back as an
+     * empty [RecapPage] rather than an error, so Home can simply show nothing.
      */
     fun recap(callback: FeedCallback) {
         val generation = Innertube.sessionGeneration
@@ -379,7 +379,7 @@ object HomeBridge {
                     callback.onResult(json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves = emptyList())), null)
                     return@launch
                 }
-                val page = InnertubeParser.parseRecap(Innertube.browse(LISTENING_REVIEW))
+                val page = InnertubeParser.parseRecap(Innertube.recapLanding())
                 Innertube.checkSession(generation)
                 callback.onResult(
                     json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves = emptyList(), recap = page.takeUnless { it.isEmpty })),

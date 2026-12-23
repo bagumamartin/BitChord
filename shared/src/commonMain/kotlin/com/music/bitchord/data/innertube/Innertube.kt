@@ -591,6 +591,33 @@ object Innertube {
     )
 
     /**
+     * The listener's own Recaps page (`FErecap_landing`) on www.youtube.com.
+     *
+     * Like [accountsList] this is the WEB client against YT_BASE with the
+     * YouTube origin, but unlike it the request **is** bound to the active
+     * identity: brand channels have their own Recaps, and an unscoped request
+     * would answer with the personal channel's. The `params` value is the
+     * exact string the web client sends; [InnertubeParser.parseRecap] reads
+     * the answer.
+     */
+    suspend fun recapLanding(): JsonObject = postMusic(
+        endpoint = "browse",
+        requireIdentity = true,
+        clientOverride = WEB_RECAP_CLIENT,
+        apiBase = YT_BASE,
+        origin = YOUTUBE_ORIGIN,
+    ) {
+        put("browseId", "FErecap_landing")
+        put("params", "kgsCEAE%3D")
+    }
+
+    private val WEB_RECAP_CLIENT = ClientOverride(
+        name = "WEB",
+        version = "2.20260708.00.00",
+        headerId = "1",
+    )
+
+    /**
      * The watch queue and tab endpoints for [videoId]. The persistent-panel and
      * music-config fields mirror ytmusicapi's `get_watch_playlist`; the Lyrics
      * tab's `MUSIC_PAGE_TYPE_TRACK_LYRICS` browse id comes from this response.
@@ -1168,8 +1195,7 @@ object Innertube {
     }
 
     private val PERSONAL_BROWSE = setOf("FEmusic_history", "FEmusic_liked_videos", "FEmusic_liked_playlists",
-        "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_mixed_for_you",
-        "FEmusic_listening_review")
+        "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_mixed_for_you")
 
     private val SAFE_MUSIC_READS = setOf("browse", "search", "music/get_search_suggestions", "account/account_menu", "account/accounts_list", "next", "player", "get_transcript")
 
