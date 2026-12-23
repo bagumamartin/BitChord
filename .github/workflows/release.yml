@@ -2,18 +2,19 @@
 # signed Mac DMGs (Apple silicon and Intel) and the release manifest, then signs the Sparkle appcasts and
 # commits them to main.
 #
-# Start it by pushing a tag (git tag v1.0.6 && git push origin v1.0.6) or from
-# the Actions tab. Before either, AppleApp/project.yml must carry the version
-# and a new build number, and release-notes/<version>.md must exist on that
-# commit.
+# It runs only when someone starts it, never on a push. Start it from main, in
+# the Actions tab or with
+#   gh workflow run release.yml --ref main -f version=1.0.6 -f mode=publish
+# and it makes the v1.0.6 tag itself. Do not push that tag: what a run started
+# from main caches, later releases can use. Before starting, AppleApp/project.yml
+# must carry the version and a new build number, and release-notes/<version>.md
+# must exist on main.
 #
 # Only one secret is needed: SPARKLE_ED_PRIVATE_KEY, the EdDSA key that signs
 # Mac updates. Public releases carry no Apple signing identity.
 name: Release
 
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
       version:
@@ -33,28 +34,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A tag pushed for a release that already exists (for example one published
-  # by hand, or created with gh release create) has nothing left to do.
   check:
     runs-on: ubuntu-latest
     outputs:
-      skip: ${{ steps.exists.outputs.skip }}
       version: ${{ steps.version.outputs.version }}
     env:
-      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
-      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      VERSION: ${{ inputs.version }}
+      MODE: ${{ inputs.mode }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - id: exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          if [[ "${{ github.event_name }}" == push ]] && gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "::notice::Release $TAG already exists; nothing to build."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Normalise the version
         id: version
         run: |
@@ -67,19 +55,15 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check the release inputs
-        if: steps.exists.outputs.skip != 'true'
         env:
           HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
         run: |
+          if [[ "$MODE" != build && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Release from main, not $GITHUB_REF"; exit 1
+          fi
           [[ -f "release-notes/$VERSION.md" ]] || { echo "::error::release-notes/$VERSION.md is missing"; exit 1; }
           if [[ "$MODE" != build ]] && gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::GitHub release $TAG already exists"; exit 1
-          fi
-          # GitHub never lets a workflow release a commit whose workflow files
-          # differ from main's, and says so only once everything is built.
-          if [[ "$MODE" != build ]]; then
-            git fetch -q --depth=1 origin main
-            git diff --quiet FETCH_HEAD HEAD -- .github/workflows || { echo "::error::Bring .github/workflows on main in line with this commit first; GitHub refuses the release otherwise"; exit 1; }
           fi
           if [[ "$MODE" == publish && "$HAS_SPARKLE_KEY" != true ]]; then
             echo "::error::The SPARKLE_ED_PRIVATE_KEY secret is not set"; exit 1
@@ -87,7 +71,6 @@ jobs:
 
   build:
     needs: check
-    if: needs.check.outputs.skip != 'true'
     uses: ./.github/workflows/apple-build.yml
     with:
       version: ${{ needs.check.outputs.version }}
@@ -99,7 +82,7 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
       TAG: v${{ needs.check.outputs.version }}
-      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      MODE: ${{ inputs.mode }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
