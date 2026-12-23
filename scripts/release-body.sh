@@ -20,12 +20,14 @@ link() {
   printf '[%s](%s/%s)' "$name" "$base" "$name"
 }
 arm="$(link mac-arm64.dmg)"; intel="$(link mac-intel.dmg)"; ios="$(link ios-unsigned.ipa)"
+page=https://bagumamartin.github.io/BitChord/
+[[ "$tag" != nightly-* ]] || page+=nightly/
 
 guide="## Which file do I need?
 
 - **Mac with an Apple chip (M1 or later):** $arm
 - **Mac with an Intel processor:** $intel
-- **iPhone or iPad:** $ios, which needs a signing app; the steps are below.
+- **iPhone or iPad:** [open the install page]($page) on it, or download $ios. It needs a signing app; the steps are below.
 
 Not sure which Mac you have? Choose **About This Mac** in the Apple menu. It names either an Apple chip or an Intel processor.
 "

@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install BitChord for iPhone and iPad</title>
-<link rel="icon" href="icon.png">
+<link rel="icon" href="@base@icon.png">
 <style>
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#302450,transparent 65%),#0e0d14;color:#faf9ff;font:17px/1.5 system-ui;min-height:100vh}
 main{width:min(100% - 36px,490px);margin:auto;padding:7vh 0;text-align:center}
@@ -13,11 +13,14 @@ section{text-align:left;padding:22px;border-radius:24px;background:#ffffff09;bor
 h2{font-size:20px;margin:0 0 8px}button,.action,select{display:block;width:100%;padding:14px;border:0;border-radius:14px;font:inherit;font-weight:600;cursor:pointer;background:#363147;color:white;text-align:center;text-decoration:none;margin:10px 0}
 .action{background:#d4c2ff;color:#201536}select{color-scheme:dark}input{width:100%;background:none;color:#cdc6e0;border:none;font:14px monospace;padding:8px 0}
 details{margin-top:20px}summary{cursor:pointer;font-weight:600}footer,details p,section p{font-size:15px}details p{margin:10px 0}footer a{display:inline-block;padding:8px}
+nav{display:flex;gap:4px;padding:4px;margin:0 0 10px;border-radius:14px;background:#ffffff09;border:1px solid #ffffff20}nav a{flex:1;padding:10px;border-radius:10px;color:#c6c1d5;text-decoration:none;font-weight:600}nav a[aria-current=page]{background:#363147;color:white}
 </style>
 <main>
-<img src="icon.png" width="92" height="92" alt="">
+<img src="@base@icon.png" width="92" height="92" alt="">
 <h1>BitChord</h1>
 <p>For iPhone and iPad · iOS @os@+<br><a href="@release@">Version @version@ · Build @build@</a></p>
+<nav aria-label="Release channel"><a href="@base@" aria-current="@onstable@">Stable</a><a href="@base@nightly/" aria-current="@onnightly@">Nightly</a></nav>
+<p>@about@</p>
 <section>
 <h2>Install or update</h2>
 <p>First time? An IPA is an iPhone app file. You need a signing app to authorize it on your device. <a href="#setup">Start without a signer</a>.</p>
