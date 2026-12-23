@@ -1,6 +1,6 @@
 # Builds and publishes one Apple release: the unsigned iOS IPA, the ad-hoc
-# signed Mac DMG and the release manifest, then signs the Sparkle appcast and
-# commits it to main.
+# signed Mac DMGs (Apple silicon and Intel) and the release manifest, then signs the Sparkle appcasts and
+# commits them to main.
 #
 # Start it by pushing a tag (git tag v1.0.6 && git push origin v1.0.6) or from
 # the Actions tab. Before either, AppleApp/project.yml must carry the version
@@ -39,6 +39,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.exists.outputs.skip }}
+      version: ${{ steps.version.outputs.version }}
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - id: exists
         env:
@@ -50,29 +55,19 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
-  release:
-    needs: check
-    if: needs.check.outputs.skip != 'true'
-    # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
-    runs-on: xcode-27
-    timeout-minutes: 120
-    env:
-      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
-      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
       - name: Normalise the version
+        id: version
         run: |
           v="${VERSION#v}"
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 1.0.6, got '$VERSION'"; exit 1; }
           echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "TAG=v$v" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Check the release inputs
+        if: steps.exists.outputs.skip != 'true'
         env:
           HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
         run: |
@@ -80,9 +75,36 @@ jobs:
           if [[ "$MODE" != build ]] && gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::GitHub release $TAG already exists"; exit 1
           fi
+          # GitHub never lets a workflow release a commit whose workflow files
+          # differ from main's, and says so only once everything is built.
+          if [[ "$MODE" != build ]]; then
+            git fetch -q --depth=1 origin main
+            git diff --quiet FETCH_HEAD HEAD -- .github/workflows || { echo "::error::Bring .github/workflows on main in line with this commit first; GitHub refuses the release otherwise"; exit 1; }
+          fi
           if [[ "$MODE" == publish && "$HAS_SPARKLE_KEY" != true ]]; then
             echo "::error::The SPARKLE_ED_PRIVATE_KEY secret is not set"; exit 1
           fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    uses: ./.github/workflows/apple-build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  release:
+    needs: [check, build]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: v${{ needs.check.outputs.version }}
+      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Select Xcode 27
         run: |
@@ -90,30 +112,16 @@ jobs:
           [[ -n "$xcode" ]] || { echo "::error::This runner image has no Xcode 27"; ls -d /Applications/Xcode*.app; exit 1; }
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
+          brew install xcodegen
 
-      - uses: actions/setup-java@v4
+      - uses: actions/download-artifact@v4
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
+          pattern: part-*
+          path: build/release
+          merge-multiple: true
 
-      - name: Install Rust targets and tools
-        run: |
-          rustup target add aarch64-apple-darwin aarch64-apple-ios
-          brew install xcodegen create-dmg
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.konan
-            ~/.cargo/registry
-            ~/.cargo/git
-            native-core/target
-          key: build-${{ runner.os }}-${{ hashFiles('native-core/Cargo.lock', '*.gradle.kts', 'shared/*.gradle.kts','gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: build-${{ runner.os }}-
-
-      - name: Build the release files
-        run: scripts/release-apple.sh "$VERSION" --output-dir build/release
+      - name: Write the manifest and checksums
+        run: scripts/release-apple.sh "$VERSION" --part finish --output-dir build/release
 
       - name: Keep the files as a workflow artifact
         uses: actions/upload-artifact@v4
@@ -125,16 +133,18 @@ jobs:
       - name: Create the GitHub release
         if: env.MODE != 'build'
         run: |
+          scripts/release-body.sh "$TAG" "release-notes/$VERSION.md" build/release > "$RUNNER_TEMP/release-body.md"
           cd build/release
           flags=()
           [[ "$MODE" == draft ]] && flags+=(--draft)
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
             --title "BitChord $VERSION" \
-            --notes-file "$GITHUB_WORKSPACE/release-notes/$VERSION.md" \
+            --notes-file "$RUNNER_TEMP/release-body.md" \
             "${flags[@]}" \
             BitChord-$VERSION-build*-ios-unsigned.ipa \
             BitChord-$VERSION-build*-mac-arm64.dmg \
+            BitChord-$VERSION-build*-mac-intel.dmg \
             release.json SHA256.txt INSTALL.md
 
       - name: Sign the appcast and commit it to main
@@ -143,6 +153,7 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           spm="$RUNNER_TEMP/spm"
+          (cd AppleApp && xcodegen generate --spec project.yml)
           xcodebuild -resolvePackageDependencies -project AppleApp/BitChord.xcodeproj -clonedSourcePackagesDirPath "$spm" >/dev/null
           export SPARKLE_GENERATE_APPCAST="$(find "$spm" -path '*/artifacts/sparkle/Sparkle/bin/generate_appcast' -type f -print -quit)"
           key="$RUNNER_TEMP/sparkle-ed-key"
@@ -151,9 +162,10 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
           scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-arm64.dmg "release-notes/$VERSION.md"
+          scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-intel.dmg "release-notes/$VERSION.md" appcast-intel.xml
           rm -f "$key"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add appcast.xml
+          git add appcast.xml appcast-intel.xml
           git commit -m "release: appcast for $VERSION"
           git push origin main

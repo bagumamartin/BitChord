@@ -1,0 +1,94 @@
+# Builds the files of one release for the Nightly and Release workflows, which
+# publish them. The Intel Mac app is built on its own machine at the same time
+# as the rest, then opened on an Intel Mac before anything is published.
+name: Apple build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      nightly:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        part: [apple, intel]
+    name: ${{ matrix.part }}
+    # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
+    runs-on: xcode-27
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
+          [[ -n "$xcode" ]] || { echo "::error::This runner image has no Xcode 27"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+          # The Mix view is drawn with a Metal shader, and Xcode ships without the
+          # compiler for those.
+          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Rust targets and tools
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
+          brew install xcodegen create-dmg
+
+      # One cache for each part: they use different Kotlin compilers and Rust
+      # targets. GitHub hands a cache only to later runs of the same branch or
+      # tag, or to any run if main saved it, so a run started by a new tag
+      # finds nothing here unless main has one.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.konan
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cargo/registry
+            ~/.cargo/git
+            native-core/target
+          key: ${{ matrix.part }}-${{ runner.os }}-${{ hashFiles('native-core/Cargo.lock', '*.gradle.kts', 'shared/*.gradle.kts', 'vendor/innertubex/*.gradle.kts', 'vendor/quackjs/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ${{ matrix.part }}-${{ runner.os }}-
+
+      - name: Build
+        run: scripts/release-apple.sh "${{ inputs.version }}" ${{ inputs.nightly && '--nightly' || '' }} --part ${{ matrix.part }} --output-dir build/release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: build/release/
+          retention-days: 3
+
+  # The machines above are Apple silicon and cannot open the Intel app.
+  intel-launch:
+    needs: build
+    # Not macos-15-intel: any SwiftUI Canvas aborts in Metal on its virtual GPU
+    # (actions/runner-images#15251), before the app itself is tested.
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-intel
+          path: build/release
+      - run: scripts/check-intel-launch.sh build/release/BitChord-*-mac-intel.dmg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-launch
+          path: build/intel-launch/
