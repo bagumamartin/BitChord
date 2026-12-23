@@ -13,14 +13,33 @@ import AppKit
 // The periodic ticks: sleep, history, scrobbling, listening and widgets.
 extension PlaybackController {
     func tickSleep() {
-        if let mixFadeUntil, Date() >= mixFadeUntil {
-            self.mixFadeUntil = nil
-            smartMixInProgress = false
-            // An upgrade that arrived during the ramp was shelved so it would
-            // not cut the blend. The new song is on its own now.
-            if let entry = current, QualityUpgrade.shelvedFor(entry.id) != nil {
-                lookForBetterCopy(entry, codec: "", kbps: nerd?.kbps ?? 0)
+        if smartMixInProgress {
+            // The engine is the authority on whether the blend is still
+            // running. A pause mid-blend freezes it, and the wall-clock timer
+            // must not end the animation under a paused blend — so once the
+            // engine reports the blend, the timer is disarmed and only the
+            // engine ends it. The timer stays as a fallback for when the
+            // engine never reports one (not started, or a route without it).
+            if engine.mixState() != nil {
+                mixFadeUntil = nil
+            } else if mixFadeUntil == nil {
+                finishSmartMix()
+                return
             }
+        }
+        if let mixFadeUntil, Date() >= mixFadeUntil {
+            finishSmartMix()
+        }
+    }
+
+    /// The blend is over.
+    private func finishSmartMix() {
+        smartMixInProgress = false
+        mixFadeUntil = nil
+        // An upgrade that arrived during the ramp was shelved so it would
+        // not cut the blend. The new song is on its own now.
+        if let entry = current, QualityUpgrade.shelvedFor(entry.id) != nil {
+            lookForBetterCopy(entry, codec: "", kbps: nerd?.kbps ?? 0)
         }
     }
 
@@ -75,18 +94,6 @@ extension PlaybackController {
             album: current.albumName, albumId: current.albumId, artistId: current.artistId,
             art: current.thumbnailUrl, duration: duration
         )
-    }
-
-    func pollWidgetCommands() {
-        guard let defaults = UserDefaults(suiteName: "group.app.bitchord.BitChord"),
-              let cmd = defaults.string(forKey: "widget.command") else { return }
-        defaults.removeObject(forKey: "widget.command")
-        switch cmd {
-        case "toggle": togglePlayPause()
-        case "next": next()
-        case "previous": previous()
-        default: break
-        }
     }
 
     func pauseForBackground() {

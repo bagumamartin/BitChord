@@ -12,17 +12,32 @@ import UIKit
 /// rather than a grant the app holds. What the page answers:
 ///
 /// - **This Device** — the name snapshots are stamped with.
+/// - **Automatic Backup** — a folder picked once, written to at most daily
+///   when the app becomes active or backgrounds, with the last run's result.
+///   The folder can be changed; turning the toggle on without a folder asks
+///   for one, and cancelling that picker turns the toggle back off.
 /// - **Snapshot** — write one through the save panel (iCloud Drive, Google
 ///   Drive's file provider, any folder).
+/// - **Replay Merge** — add other devices' listening from the backup folder
+///   into Replay's totals, or keep Replay local-only. The peer list comes
+///   from the merge cache, not from a fresh folder read.
 /// - **Device Snapshots** — every snapshot in a picked folder, each previewed
 ///   before anything is replaced.
 /// - **Last Restore** — what the last restore did, and the rollback snapshot
 ///   kept before it, which puts the previous data back on demand.
 struct BackupSettingsView: View {
     @State private var deviceName = BackupSettingsStore.shared.deviceName
+    @State private var automaticBackup = BackupSettingsStore.shared.automaticBackupEnabled
+    @State private var replayMerge = BackupSettingsStore.shared.replayMergeEnabled
     @State private var exportPresented = false
-    @State private var pickingFolder = false
-    @State private var pickingFile = false
+    @State private var picking = false
+    /// What the one importer is asking for. SwiftUI presents only one
+    /// `fileImporter` per view, so the folder and the file picker share it.
+    @State private var pickTarget = PickTarget.folder
+    /// Whether the folder picker was opened by turning the toggle on (as
+    /// opposed to the explicit Choose/Change Folder button). Cancelling in
+    /// this state turns the toggle back off.
+    @State private var folderPickedForToggle = false
     @State private var snapshots: [BackupSnapshotInfo] = []
     @State private var folderName: String?
     @State private var preview: ParsedBackup?
@@ -31,31 +46,130 @@ struct BackupSettingsView: View {
     @State private var note: String?
     @State private var errorNote: String?
     @State private var lastExport: String?
+    @State private var lastAutoBackup: String?
+    @State private var lastAutoBackupResult: String?
+    @State private var lastAutoBackupWasError = false
     @State private var lastRestore: String?
     @State private var rollbackSummary: String?
+    @State private var peerDevices: [(deviceId: String, deviceName: String)] = []
+    @State private var backupRunning = false
+
+    private enum PickTarget { case folder, file }
+
+    private func pick(_ target: PickTarget, forToggle: Bool = false) {
+        folderPickedForToggle = forToggle
+        pickTarget = target
+        picking = true
+    }
 
     var body: some View {
         Form {
             Section {
-                TextField("Device name", text: $deviceName)
+                SettingsField("Name", text: $deviceName)
                     .onSubmit { saveDeviceName() }
                     .accessibilityLabel("Device name")
                     .accessibilityHint("The name stamped on snapshots this device creates.")
-                LabeledContent("Device ID") {
-                    Text(String(BackupSettingsStore.shared.deviceId.prefix(8)))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Device ID")
             } header: {
                 Text("This Device")
             } footer: {
-                Text("Snapshots record this name so a backup folder shows which device each file came from. The ID is this install's own; a restore never adopts one from a file.")
+                Text("Backups are labeled with this name.")
             }
 
             Section {
-                Button("Create Snapshot…") { exportPresented = true }
+                Toggle("Automatic Backup", isOn: $automaticBackup)
+                    .onChange(of: automaticBackup) { _, newValue in
+                        BackupSettingsStore.shared.automaticBackupEnabled = newValue
+                        if newValue && BackupSettingsStore.shared.folderBookmark == nil {
+                            // Turning on with no folder: ask for one. If the
+                            // listener cancels, the toggle goes back off (see
+                            // the fileImporter handler).
+                            pick(.folder, forToggle: true)
+                        } else if newValue {
+                            // Folder already set — refresh the cache so the
+                            // next backup has fresh peer data.
+                            refreshMergeCache()
+                        }
+                    }
+                    .accessibilityHint("Writes a backup to the chosen folder at most once a day.")
+
+                if let folderName {
+                    LabeledContent("Folder") {
+                        Text(folderName)
+                            .lineLimit(1)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Change Folder…") {
+                        pick(.folder)
+                    }
+                    .accessibilityLabel("Change Backup Folder")
+                    .accessibilityHint("Picks a different folder for automatic backups.")
+                } else {
+                    Button("Choose Folder…") {
+                        pick(.folder)
+                    }
+                    .accessibilityLabel("Choose Backup Folder")
+                    .accessibilityHint("Picks the folder automatic backups are written to.")
+                }
+
+                HStack {
+                    Button("Back Up Now") {
+                        AutoBackupEngine.runNow()
+                        backupRunning = AutoBackupEngine.isRunning
+                    }
+                    .disabled(BackupSettingsStore.shared.folderBookmark == nil || backupRunning)
+                    .accessibilityLabel("Back Up Now")
+                    .accessibilityHint("Writes a backup to the chosen folder immediately.")
+                    if backupRunning {
+                        Spacer()
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Backup in progress")
+                    }
+                }
+
+                if let lastAutoBackup {
+                    Text(lastAutoBackup)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let lastAutoBackupResult {
+                    Text(lastAutoBackupResult)
+                        .font(.caption)
+                        .foregroundStyle(lastAutoBackupWasError ? .red : .secondary)
+                }
+            } header: {
+                Text("Automatic Backup")
+            } footer: {
+                Text("At most once a day, when BitChord becomes active or goes to the background. The folder can be in iCloud Drive, Google Drive, or anywhere Files can reach. Passwords are never included.")
+            }
+
+            Section {
+                Toggle("Merge Other Devices", isOn: $replayMerge)
+                    .onChange(of: replayMerge) { _, newValue in
+                        BackupSettingsStore.shared.replayMergeEnabled = newValue
+                        refreshMergeCache()
+                        refresh()
+                    }
+                    .accessibilityHint("Adds other devices' listening from the backup folder into Replay's totals.")
+                if replayMerge && !peerDevices.isEmpty {
+                    ForEach(peerDevices, id: \.deviceId) { peer in
+                        Label(peer.deviceName, systemImage: "rectangle.on.rectangle.angled")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if replayMerge {
+                    Text("No other devices found in the backup folder yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Replay Merge")
+            } footer: {
+                Text("Each device writes its own listening stats to the backup folder. When this is on, Replay shows the combined totals across every device that has backed up there. Turn it off to see only this device's listening.")
+            }
+
+            Section {
+                Button("Save a Copy…") { exportPresented = true }
                     .accessibilityLabel("Create Snapshot")
                     .accessibilityHint("Opens the save panel to write a backup file.")
                 if let lastExport {
@@ -64,16 +178,18 @@ struct BackupSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Snapshot")
+                Text("Manual Snapshot")
             } footer: {
-                Text("The save panel lists every document provider on this device — iCloud Drive, Google Drive when its app is installed, USB drives, local folders. Settings and listening history go in one JSON file; credentials never do.")
+                Text("Saves your settings and listening history as one file, wherever you choose. Passwords are never included.")
             }
 
             Section {
-                Button("Choose Backup Folder…") { pickingFolder = true }
-                    .accessibilityLabel("Choose Backup Folder")
-                    .accessibilityHint("Picks a folder to list device snapshots from.")
-                Button("Choose Snapshot File…") { pickingFile = true }
+                if folderName == nil {
+                    Button("Choose Folder…") { pick(.folder) }
+                        .accessibilityLabel("Choose Backup Folder")
+                        .accessibilityHint("Picks a folder to list device snapshots from.")
+                }
+                Button("Choose File…") { pick(.file) }
                     .accessibilityLabel("Choose Snapshot File")
                     .accessibilityHint("Picks a single snapshot file to preview and restore.")
                 if let folderName {
@@ -96,7 +212,7 @@ struct BackupSettingsView: View {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(.orange)
                             }
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -106,102 +222,142 @@ struct BackupSettingsView: View {
                     .accessibilityHint(snapshot.refusal != nil ? "This snapshot cannot be restored. Tap for details." : "Tap to preview this snapshot.")
                 }
                 if snapshots.isEmpty && folderName != nil {
-                    Text("No BitChord snapshots in this folder.")
+                    Text("No backups in this folder")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Device Snapshots")
+                Text("Restore")
             } footer: {
-                Text("A folder of snapshots — BitChord in iCloud Drive or Google Drive, say — lists every device's backups. Pick one to preview it; nothing on this device changes until a restore is confirmed.")
+                Text("You’ll see what a backup holds before anything changes.")
             }
 
-            Section {
-                if let rollbackSummary {
-                    Button("Roll Back Last Restore…", role: .destructive) { confirmRollback = true }
-                        .accessibilityLabel("Roll Back Last Restore")
-                        .accessibilityHint("Restores the data from before the last restore.")
-                    Text(rollbackSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            if rollbackSummary != nil || lastRestore != nil || errorNote != nil || note != nil {
+                Section {
+                    if let rollbackSummary {
+                        Button("Undo Last Restore…", role: .destructive) { confirmRollback = true }
+                            .accessibilityLabel("Roll Back Last Restore")
+                            .accessibilityHint("Restores the data from before the last restore.")
+                        Text(rollbackSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let lastRestore {
+                        Text(lastRestore)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let errorNote {
+                        Text(errorNote)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if let note {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Last Activity")
                 }
-                if let lastRestore {
-                    Text(lastRestore)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let errorNote {
-                    Text(errorNote)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-                if let note {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Last Restore")
-            } footer: {
-                Text("Before a restore replaces this device's data, a rollback snapshot of the current data is kept in BitChord's own storage. Rolling back puts it back and discards the rollback snapshot.")
             }
         }
         .formStyle(.grouped)
+        .tint(Color.accentColor)
         .navigationTitle("Backup & Restore")
         .fileExporter(
             isPresented: $exportPresented,
-            document: BackupDocument(text: BackupStore.makeSnapshotText()),
+            // Built when the panel opens, not on every redraw of the page.
+            document: exportPresented ? BackupDocument(text: BackupStore.makeSnapshotText()) : nil,
             contentType: .json,
             defaultFilename: BackupStore.suggestedFilename()
         ) { result in
             if case .success = result {
                 BackupSettingsStore.shared.recordExport()
-                note = "Snapshot saved"
+                note = String(localized: "Backup saved")
                 errorNote = nil
                 refresh()
             }
         }
-        .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
-            guard case .success(let url) = result else { return }
-            BackupStore.rememberFolder(url)
-            note = nil
-            errorNote = nil
-            refresh()
-        }
-        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.json]) { result in
-            guard case .success(let url) = result else { return }
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                errorNote = "That file could not be read."
-                return
+        .fileImporter(
+            isPresented: $picking,
+            allowedContentTypes: pickTarget == .folder ? [.folder] : [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return pickEnded() }
+            switch pickTarget {
+            case .folder: useFolder(url)
+            case .file: previewFile(url)
             }
-            do {
-                preview = try BackupSnapshotCodec.parse(
-                    data: data,
-                    fileSize: (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-                )
-                previewPresented = true
-                errorNote = nil
-            } catch {
-                errorNote = error.localizedDescription
-            }
+        } onCancellation: {
+            pickEnded()
         }
         .sheet(isPresented: $previewPresented) {
             if let parsed = preview {
                 BackupPreviewSheet(parsed: parsed) { restorePreview() }
             }
         }
-        .alert("Roll back the last restore?", isPresented: $confirmRollback) {
+        .alert("Undo the last restore?", isPresented: $confirmRollback) {
             Button("Cancel", role: .cancel) {}
-            Button("Roll Back", role: .destructive) { rollBack() }
+            Button("Undo Restore", role: .destructive) { rollBack() }
         } message: {
-            Text("This device's settings and listening history return to what they were before the last restore. The rollback snapshot is then discarded.")
+            Text("Your settings and listening history go back to what they were before it.")
         }
         .onAppear { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: AutoBackupEngine.didFinishNotification)) { _ in
+            // A backup run finished — refresh the status lines and the
+            // running indicator.
+            refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReplayMerge.didChangeNotification)) { _ in
+            // The merge cache updated — refresh the peer list.
+            peerDevices = ReplayMerge.cache.peerDevices()
+        }
     }
 
     // MARK: - Actions
+
+    /// The picker closed without a folder. The switch that asked for one goes
+    /// back off, so it never reads as on while nothing can be written.
+    private func pickEnded() {
+        guard folderPickedForToggle else { return }
+        folderPickedForToggle = false
+        automaticBackup = false
+        BackupSettingsStore.shared.automaticBackupEnabled = false
+    }
+
+    private func useFolder(_ url: URL) {
+        guard BackupStore.rememberFolder(url) else {
+            errorNote = String(localized: "BitChord could not keep access to that folder. Choose another one.")
+            return pickEnded()
+        }
+        folderPickedForToggle = false
+        note = nil
+        errorNote = nil
+        refreshMergeCache()
+        refresh()
+        AutoBackupEngine.scheduleIfDue()
+        backupRunning = AutoBackupEngine.isRunning
+    }
+
+    private func previewFile(_ url: URL) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            errorNote = String(localized: "That file could not be read.")
+            return
+        }
+        do {
+            preview = try BackupSnapshotCodec.parse(
+                data: data,
+                fileSize: (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            )
+            previewPresented = true
+            errorNote = nil
+        } catch {
+            errorNote = error.localizedDescription
+        }
+    }
 
     private func saveDeviceName() {
         BackupSettingsStore.shared.deviceName = deviceName
@@ -210,7 +366,7 @@ struct BackupSettingsView: View {
 
     private func openPreview(_ snapshot: BackupSnapshotInfo) {
         guard let parsed = BackupStore.loadPreview(for: snapshot) else {
-            errorNote = "That snapshot could not be read."
+            errorNote = String(localized: "That snapshot could not be read.")
             return
         }
         preview = parsed
@@ -229,10 +385,13 @@ struct BackupSettingsView: View {
         } else {
             let secrets = report.ignoredSecretKeys.isEmpty
                 ? ""
-                : " \(report.ignoredSecretKeys.count) credential entries were ignored."
-            note = "Restored \(report.months) months and \(report.settings) settings from \(report.deviceName).\(secrets) Reopen Settings to see them."
+                : " " + String(localized: "\(report.ignoredSecretKeys.count) credential entries were ignored.")
+            note = String(localized: "Restored \(report.months) months and \(report.settings) settings from \(report.deviceName). Reopen Settings to see them.") + secrets
             errorNote = nil
         }
+        // A restore changes this device's imported baselines — refresh the
+        // merge cache so Replay reflects the new state.
+        refreshMergeCache()
         refresh()
     }
 
@@ -242,10 +401,18 @@ struct BackupSettingsView: View {
             errorNote = error
             note = nil
         } else {
-            note = "Rolled back \(report.months) months and \(report.settings) settings. Reopen Settings to see them."
+            note = String(localized: "Rolled back \(report.months) months and \(report.settings) settings. Reopen Settings to see them.")
             errorNote = nil
         }
+        refreshMergeCache()
         refresh()
+    }
+
+    /// Asks the merge cache to re-read the backup folder, off the main thread.
+    private func refreshMergeCache() {
+        Task.detached(priority: .utility) {
+            ReplayMerge.cache.refresh()
+        }
     }
 
     /// Re-reads everything the page shows from the stores, so returning to the
@@ -253,13 +420,26 @@ struct BackupSettingsView: View {
     private func refresh() {
         let store = BackupSettingsStore.shared
         deviceName = store.deviceName
-        lastExport = store.lastExportAt.map { "Last snapshot: \(BackupSnapshotCodec.dateText($0))" }
+        automaticBackup = store.automaticBackupEnabled
+        replayMerge = store.replayMergeEnabled
+        backupRunning = AutoBackupEngine.isRunning
+        lastExport = store.lastExportAt.map { String(localized: "Last snapshot: \(BackupSnapshotCodec.dateText($0))") }
+        lastAutoBackup = store.lastAutoBackupAt.map { String(localized: "Last automatic backup: \(BackupSnapshotCodec.dateText($0))") }
+        lastAutoBackupResult = store.lastAutoBackupResult
+        lastAutoBackupWasError = store.lastAutoBackupWasError
         lastRestore = store.lastImportSummary
         if errorNote == nil { errorNote = store.lastError }
         rollbackSummary = BackupStore.rollbackSummary()
+        peerDevices = ReplayMerge.cache.peerDevices()
         if let folder = BackupStore.rememberedFolder() {
             folderName = folder.lastPathComponent
-            snapshots = BackupStore.listSnapshots(in: folder)
+            Task {
+                let found = await Task.detached(priority: .userInitiated) {
+                    BackupStore.listSnapshots(in: folder)
+                }.value
+                // The folder may have been changed while this one was read.
+                if folderName == folder.lastPathComponent { snapshots = found }
+            }
         } else {
             folderName = nil
             snapshots = []
@@ -302,7 +482,7 @@ struct BackupPreviewSheet: View {
                         LabeledContent("Exported") { Text(exportedAtText) }
                     }
                     LabeledContent("Written by") {
-                        Text(preview.sourceVersion.isEmpty ? "Unknown version" : preview.sourceVersion)
+                        Text(preview.sourceVersion.isEmpty ? String(localized: "Unknown version") : preview.sourceVersion)
                     }
                     LabeledContent("Format") {
                         Text(preview.isLegacy
@@ -365,7 +545,7 @@ struct BackupPreviewSheet: View {
                     onRestore()
                 }
             } message: {
-                Text("Settings and listening history on this device are replaced by this snapshot. A rollback snapshot of the current data is kept first, so this can be undone from the Backup & Restore page.")
+                Text("The backup replaces your settings and listening history. You can undo this afterward.")
             }
         }
         #if os(macOS)

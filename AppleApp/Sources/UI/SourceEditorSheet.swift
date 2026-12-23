@@ -63,104 +63,23 @@ struct SourceEditorSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://…", text: $url)
-                        .textContentType(.URL)
-                        #if os(iOS)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        #endif
-                    TextField("Name (optional)", text: $name)
-                } header: {
-                    Text("Address")
+                    SettingsField("Address", text: $url, prompt: "https://", kind: .url)
+                    SettingsField("Name", text: $name, prompt: String(localized: "Optional"))
                 } footer: {
                     Text(urlHelp)
                 }
 
-                if config.kind == "ADDON" {
-                    Section {
-                        Toggle("Automatically renew temporary URLs", isOn: $autoRefresh)
-                        if autoRefresh {
-                            TextField("Renewal link from the addon provider", text: $refreshUrl)
-                                .textContentType(.URL)
-                                #if os(iOS)
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                #endif
-                        }
-                    } header: {
-                        Text("Automatic renewal")
-                    } footer: {
-                        if config.refreshUrlUnavailable == true {
-                            Text("The renewal link is temporarily unavailable. Unlock your device or Keychain, then reopen this editor to edit it.")
-                        }
-                        Text("Use a renewal link supplied by the addon provider. Supported services can return a fresh addon URL automatically. Pages requiring sign-in or a CAPTCHA need manual renewal.")
-                    }
-                }
-
                 if isCleartext {
                     Section {
-                        Toggle("Allow local network sources", isOn: $localNetworkOptIn)
+                        Toggle("Allow Local Network Sources", isOn: $localNetworkOptIn)
                             .onChange(of: localNetworkOptIn) { _, value in
                                 SourceResolverBridge.shared.setLocalNetworkOptIn(
                                     enabled: value,
                                     callback: NoReply { _, _ in }
                                 )
                             }
-                    } header: {
-                        Text("Local network")
                     } footer: {
-                        Text("Plain http is only used for addresses on this device or the local network — never a public host, where the token in an addon's URL path would travel in the clear. Link-local addresses (169.254.x.x, fe80::) are never contacted.")
-                    }
-                }
-
-                if isUserAdded {
-                    Section {
-                        Picker("Route", selection: $proxyMode) {
-                            Text("Use app proxy").tag("INHERIT")
-                            Text("Direct connection").tag("DIRECT")
-                            Text("Custom proxy").tag("CUSTOM")
-                        }
-                        if proxyMode == "CUSTOM" {
-                            Picker("Protocol", selection: $proxyProtocol) {
-                                Text("HTTP").tag("HTTP")
-                                Text("SOCKS5 (not supported on Apple)").tag("SOCKS5")
-                            }
-                            TextField("Proxy host", text: $proxyHost)
-                                #if os(iOS)
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                #endif
-                            TextField("Port", text: $proxyPort)
-                                #if os(iOS)
-                                .keyboardType(.numberPad)
-                                #endif
-                            TextField("Username (optional)", text: $proxyUsername)
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                #endif
-                            SecureField(
-                                config.proxyPasswordSet == true ? "Password (saved — leave blank to keep)" : "Password (optional)",
-                                text: $proxyPassword
-                            )
-                            if config.proxyPasswordUnavailable == true {
-                                Text("The saved password is temporarily unavailable. Unlock your device or Keychain, then reopen this editor to change it.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    } header: {
-                        Text("Proxy")
-                    } footer: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Direct connection bypasses any app-wide proxy for this source. A custom route that is enabled but unusable fails the request rather than silently connecting direct.")
-                            Text("HTTP proxies are routed for module script fetches, addon calls, stream downloads, artwork, lyrics, WebDAV, party sync, and the native decoder. SOCKS5 is not supported by URLSession on Apple platforms — a SOCKS5 route fails closed rather than connecting direct. WebSocket connections (party socket, Discord gateway) and background file downloads use the platform's own networking and cannot honor per-request proxy routes.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("Addresses starting with http:// work only on your own network.")
                     }
                 }
 
@@ -169,7 +88,7 @@ struct SourceEditorSheet: View {
                         test()
                     } label: {
                         HStack {
-                            Text("Test")
+                            Text("Test Connection")
                             Spacer()
                             if testing { ProgressView().controlSize(.small) }
                         }
@@ -183,21 +102,72 @@ struct SourceEditorSheet: View {
                             Image(systemName: icon(for: result.name))
                                 .foregroundStyle(colour(for: result.name))
                         }
-                        .font(.subheadline)
                     }
+                }
 
-                    Button(isNew ? "Add" : "Save") { save() }
-                        .disabled(!validConfiguration || saving)
+                if config.kind == "ADDON" {
+                    Section {
+                        Toggle("Renew Address Automatically", isOn: $autoRefresh.animation())
+                        if autoRefresh {
+                            SettingsField("Renewal Link", text: $refreshUrl, prompt: "https://", kind: .url)
+                        }
+                    } footer: {
+                        if config.refreshUrlUnavailable == true {
+                            Text("Unlock your device to see the saved renewal link.")
+                        } else {
+                            Text("For addons whose address expires. The provider gives you the link.")
+                        }
+                    }
+                }
+
+                if isUserAdded {
+                    Section {
+                        SettingsPicker("Connection", selection: $proxyMode.animation()) {
+                            Text("Same as BitChord").tag("INHERIT")
+                            Text("Direct").tag("DIRECT")
+                            Text("Own Proxy").tag("CUSTOM")
+                        }
+                        if proxyMode == "CUSTOM" {
+                            SettingsPicker("Proxy Type", selection: $proxyProtocol.animation()) {
+                                Text("HTTP").tag("HTTP")
+                                Text("HTTPS").tag("HTTPS")
+                                Text("SOCKS5").tag("SOCKS5")
+                            }
+                            SettingsField("Server", text: $proxyHost, prompt: "proxy.example.com", kind: .url)
+                            SettingsField("Port", text: $proxyPort, prompt: "8080")
+                                #if os(iOS)
+                                .keyboardType(.numberPad)
+                                #endif
+                            SettingsField("Username", text: $proxyUsername, prompt: String(localized: "Optional"))
+                            SettingsField("Password", text: $proxyPassword,
+                                          prompt: config.proxyPasswordSet == true ? String(localized: "Saved") : String(localized: "Optional"),
+                                          kind: .secret)
+                        }
+                    } footer: {
+                        if proxyMode == "CUSTOM" {
+                            Text(config.proxyPasswordUnavailable == true
+                                 ? "Unlock your device to change the saved password."
+                                 : "If the proxy can’t be reached, this source won’t play.")
+                            if proxyProtocol == "HTTPS" {
+                                Text("BitChord connects to an HTTPS proxy without encryption.")
+                            }
+                        }
+                    }
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(isNew ? "Add an addon" : "Edit source")
+            .tint(Color.accentColor)
+            .navigationTitle(isNew ? "Add Source" : "Edit Source")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isNew ? "Add" : "Save") { save() }
+                        .disabled(!validConfiguration || saving)
                 }
             }
         }
@@ -254,11 +224,11 @@ struct SourceEditorSheet: View {
     private var urlHelp: String {
         switch config.kind {
         case "MODULE":
-            return "The module index — the JSON document listing plugins. Each plugin ships a JavaScript file that BitChord runs to search and stream."
+            return String(localized: "The address of a module index.")
         case "CUSTOM_MODULE":
-            return "A module index configured by an earlier build. Still works, but new sources should be addons."
+            return String(localized: "The address of a module index.")
         default:
-            return "Paste the addon's URL — its root, its manifest.json, or a share blob. BitChord reads what it can search and stream, then asks it for tracks."
+            return String(localized: "Paste an addon’s address or a share link.")
         }
     }
 
@@ -307,8 +277,8 @@ struct SourceEditorSheet: View {
                         // or a blank line reads as a result.
                         detail: detail.isEmpty
                             ? (ok
-                                ? "Reachable"
-                                : "The server answered, but not with something BitChord can use")
+                                ? String(localized: "Reachable")
+                                : String(localized: "This address isn’t a BitChord source"))
                             : detail,
                     )
                 }
@@ -325,7 +295,7 @@ struct SourceEditorSheet: View {
         if SourceResolverBridge.shared.isDuplicate(
             url: normalised, exceptId: config.id.nilIfEmpty
         ) {
-            toast.show("That address is already configured", kind: .failure)
+            toast.show(String(localized: "That address is already configured"), kind: .failure)
             return
         }
         saving = true
@@ -348,7 +318,7 @@ struct SourceEditorSheet: View {
                 Task { @MainActor in
                     saving = false
                     guard ok else {
-                        toast.show(message ?? "Could not save this source", kind: .failure)
+                        toast.show(message ?? String(localized: "Could not save this source"), kind: .failure)
                         return
                     }
                     // The source's proxy route may have changed. Drop every

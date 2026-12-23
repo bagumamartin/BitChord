@@ -549,6 +549,7 @@ final class CanvasVideoView: PlatformCanvasView {
         guard !ready else { return }
         ready = true
         configuration?.onRendered(true)
+        PlaybackDebugLog.shared.record("cover: animated artwork showing")
         // The wrapper view owns the visual fade (crossfade/handover), so the
         // layer itself appears without its own animation.
         playerLayer.opacity = 1

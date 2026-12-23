@@ -204,7 +204,7 @@ struct MacHistoryButtons<Navigator: HistoryNavigating>: View {
             Button {
                 navigator.goBack()
             } label: {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.backward")
             }
             .disabled(!navigator.canGoBack)
             .help("Back")
@@ -214,7 +214,7 @@ struct MacHistoryButtons<Navigator: HistoryNavigating>: View {
             Button {
                 navigator.goForward()
             } label: {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
             }
             .disabled(!navigator.canGoForward)
             .help("Forward")

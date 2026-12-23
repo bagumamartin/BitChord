@@ -17,7 +17,7 @@ struct LocalMusicView: View {
     var initialTab: Tab = .songs
     /// Navigation title. The sidebar row's name when opened from it
     /// ("Songs"/"Albums"/"Artists"); "Local Music" on the iPhone drill-down.
-    var title: String = "Local Music"
+    var title: String = String(localized: "Local Music")
     var onPickFolder: (() -> Void)? = nil
     @State private var local = LocalLibrary.shared
     @State private var selectedTab: Tab = .songs
@@ -30,7 +30,7 @@ struct LocalMusicView: View {
         var id: String { rawValue }
     }
 
-    init(initialTab: Tab = .songs, title: String = "Local Music", onPickFolder: (() -> Void)? = nil) {
+    init(initialTab: Tab = .songs, title: String = String(localized: "Local Music"), onPickFolder: (() -> Void)? = nil) {
         self.initialTab = initialTab
         self.title = title
         self.onPickFolder = onPickFolder
@@ -92,7 +92,7 @@ struct LocalMusicView: View {
     private var tabPicker: some View {
         Picker("Category", selection: $selectedTab) {
             ForEach(Tab.allCases) { tab in
-                Text(tab.rawValue).tag(tab)
+                Text(tab.rawValue.localizedLabel).tag(tab)
             }
         }
         .pickerStyle(.segmented)
@@ -196,7 +196,7 @@ struct LocalSongsBrowser: View {
                             entry: QueueEntry.from(track),
                             play: {
                                 let shown = local.visibleTracks
-                                controller.play(shown.map(QueueEntry.from), at: index, context: "On Device", contextID: "local:songs")
+                                controller.play(shown.map(QueueEntry.from), at: index, context: String(localized: "On Device"), contextID: "local:songs")
                             },
                             playNext: { controller.playNext(QueueEntry.from(track)) },
                             addToQueue: { controller.addToQueue(QueueEntry.from(track)) }
@@ -214,7 +214,7 @@ struct LocalSongsBrowser: View {
                         ForEach(Array(local.visibleTracks.enumerated()), id: \.element.id) { index, track in
                             LocalTrackCard(track: track) {
                                 let shown = local.visibleTracks
-                                controller.play(shown.map(QueueEntry.from), at: index, context: "On Device", contextID: "local:songs")
+                                controller.play(shown.map(QueueEntry.from), at: index, context: String(localized: "On Device"), contextID: "local:songs")
                             }
                         }
                     }
@@ -240,7 +240,7 @@ struct LocalSongsBrowser: View {
             .clipShape(Capsule())
 
             Button {
-                controller.play(local.visibleTracks.map(QueueEntry.from), context: "On Device", contextID: "local:songs", shuffleRequested: true, shuffleStart: true)
+                controller.play(local.visibleTracks.map(QueueEntry.from), context: String(localized: "On Device"), contextID: "local:songs", shuffleRequested: true, shuffleStart: true)
             } label: {
                 Label("Shuffle", systemImage: "shuffle")
                     .font(.subheadline.weight(.semibold))

@@ -29,14 +29,14 @@ extension NowPlayingView {
                     isPlaying: controller.isPlaying,
                     side: PlayerLayout.sleeveCollapsedSide
                 )
-                .id(controller.current?.id)
+                .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: PlayerLayout.sleeveCollapsedSide))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to player")
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(controller.current?.title ?? "Nothing playing")
+                    Text(controller.current?.title ?? String(localized: "Nothing playing"))
                         .font(.headline.weight(.semibold))
                         .lineLimit(1)
                     if controller.current?.isExplicit == true {
@@ -55,17 +55,21 @@ extension NowPlayingView {
                 GlassCircleButton(
                     system: controller.isLiked ? "star.fill" : "star",
                     selected: controller.isLiked,
-                    label: controller.isLiked ? "Remove Like" : "Like"
+                    label: controller.isLiked ? String(localized: "Remove Like") : String(localized: "Like")
                 ) { controller.toggleLike() }
             }
+            // The mic opens Karaoke. Its icon shows what Karaoke is doing:
+            // off, preparing (the model or this part of the song's shares are
+            // still on their way), or on. Sing's own level tints it too, since
+            // Sing remains the fallback inside the same sheet.
             GlassCircleButton(
-                system: controller.singLevel > 0.001 ? "mic.slash.fill" : "mic",
-                selected: controller.singLevel > 0.001,
-                label: "Sing"
+                system: karaokeMicIcon,
+                selected: controller.karaokeEnabled || controller.singLevel > 0.001,
+                label: String(localized: "Karaoke")
             ) { showSing = true }
-            .help("Adjust vocal reduction")
+            .help(String(localized: "Karaoke and vocal reduction"))
             .sheet(isPresented: $showSing) {
-                SingControlSheet().environment(controller)
+                KaraokeSheet().environment(controller)
             }
             if controller.displayedLyrics.isEmpty {
                 moreMenu
@@ -75,7 +79,7 @@ extension NowPlayingView {
                 // lyric — and becomes the way out while lines are picked.
                 GlassCircleButton(
                     system: sharePicking ? "xmark" : "square.and.arrow.up",
-                    label: sharePicking ? "Stop picking lyrics" : "Share lyrics"
+                    label: sharePicking ? String(localized: "Stop picking lyrics") : String(localized: "Share lyrics")
                 ) {
                     Haptics.play(.tap)
                     sharePicking.toggle()
@@ -89,6 +93,15 @@ extension NowPlayingView {
         .foregroundStyle(.white)
     }
 
+    /// The lyrics header's mic icon: off, preparing, or on, with Sing's own
+    /// level reflected when Karaoke is off.
+    private var karaokeMicIcon: String {
+        if controller.karaokeEnabled {
+            return controller.karaokeStatus == .preparing ? "mic.fill" : "mic.slash.fill"
+        }
+        return controller.singLevel > 0.001 ? "mic.slash.fill" : "mic"
+    }
+
     /// One line of the lyric being sung now — or why there is not one.
     ///
     /// A button, because tapping it opens the lyrics. That is the whole
@@ -99,7 +112,9 @@ extension NowPlayingView {
     var currentLyricStrip: some View {
         // Settings › Lyrics on Player. Hidden, nothing holds its place, so the
         // controls close up under the credits.
-        if showsLyricLine { lyricStripButton }
+        // It follows the playhead, so it reads on its own: read in the player's
+        // body, every step would rebuild the player and its queue.
+        if showsLyricLine { ReadsAlone { lyricStripButton } }
     }
 
     private var lyricStripButton: some View {
@@ -140,7 +155,7 @@ extension NowPlayingView {
     private var currentLyric: String? {
         CurrentLyricLine.line(
             in: controller.displayedLyrics,
-            at: controller.position,
+            at: controller.positionSecond,
             offsetMs: lyricsOffsetMs
         )
     }
@@ -169,4 +184,11 @@ extension NowPlayingView {
     func hideLyricsControls() {
         lyricsControlsOpen = false
     }
+}
+
+/// Evaluates its content in a body of its own, so what the content observes
+/// redraws the content and not the view around it.
+struct ReadsAlone<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
 }

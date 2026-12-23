@@ -199,6 +199,7 @@ fn the_queue_path_matches_a_measured_deck_to_a_relative_one() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 nerd,
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });

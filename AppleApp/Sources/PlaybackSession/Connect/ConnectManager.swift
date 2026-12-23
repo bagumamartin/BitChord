@@ -205,7 +205,7 @@ final class ConnectManager {
     func connectManual(host: String, port: UInt16) {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            lastError = "Enter the device's address"
+            lastError = String(localized: "Enter the device's address")
             return
         }
         connect(to: Device(
@@ -228,8 +228,8 @@ final class ConnectManager {
         }
         guard let host else {
             lastError = device.serviceName != nil
-                ? "Could not find \(device.name) on this network"
-                : "\(device.name) is not nearby; enter its address manually"
+                ? String(localized: "Could not find \(device.name) on this network")
+                : String(localized: "\(device.name) is not nearby; enter its address manually")
             return
         }
 
@@ -371,7 +371,7 @@ final class ConnectManager {
         if expectingDisconnect {
             expectingDisconnect = false
         } else if !reason.isEmpty {
-            lastError = "Disconnected: \(reason)"
+            lastError = String(localized: "Disconnected: \(reason)")
         }
         refreshConnectedFlags()
         refreshPairedDevices()
@@ -439,7 +439,7 @@ final class ConnectManager {
             }
         case .volume:
             if let volume = control.volume {
-                controller.volume = min(max(volume, 0), 1)
+                controller.setRemoteVolume(volume)
             }
         case .repeatMode:
             if let repeatMode = control.repeatMode {
@@ -562,7 +562,7 @@ final class ConnectManager {
             track: connectTrack(current),
             positionMs: positionMs,
             durationMs: Int(controller.duration * 1000),
-            volume: controller.volume,
+            volume: controller.sliderVolume,
             repeatMode: connectRepeat(controller.repeatMode),
             shuffle: controller.shuffleEnabled
         )
@@ -630,6 +630,7 @@ final class ConnectManager {
         stateTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pushStateIfNeeded() }
         }
+        stateTimer?.tolerance = 0.2
     }
 
     /// The speaker pushes State every second and Queue when it changes, so the
@@ -645,7 +646,7 @@ final class ConnectManager {
             track: connectTrack(current),
             positionMs: Int(controller.playbackPosition * 1000),
             durationMs: Int(controller.duration * 1000),
-            volume: controller.volume,
+            volume: controller.sliderVolume,
             repeatMode: connectRepeat(controller.repeatMode),
             shuffle: controller.shuffleEnabled,
             rate: controller.playbackRate == 1 ? nil : controller.playbackRate

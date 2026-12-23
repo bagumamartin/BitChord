@@ -199,9 +199,67 @@ extension PlaybackController {
         return true
     }
 
+    /// Appends externally-resolved entries to the active bounded context — the
+    /// same bookkeeping `fetchContextContinuation` does when a page arrives:
+    /// dedupe by id, assign `contextOrder`, extend the canonical and window
+    /// lists, then let `maintainContextWindow` materialize them.
+    ///
+    /// Used by Spotify playlist playback, where tracks are matched to YouTube
+    /// Music one at a time and released strictly in list order as they resolve.
+    ///
+    /// `moreComing` keeps `playbackContextContinuation` non-nil while matches
+    /// are still pending, so `shouldFetchContinuation` keeps signalling "this
+    /// list is not finished" and autoplay does not take over as the end of the
+    /// list. Pass false on the final batch to clear it.
+    ///
+    /// Returns false when `contextID` is no longer the active context — another
+    /// queue has started — so the caller stops filling.
+    @discardableResult
+    func appendToContext(_ entries: [QueueEntry], contextID: String, moreComing: Bool) -> Bool {
+        guard playbackContextID == contextID, !playbackContextEntries.isEmpty else { return false }
+        guard !entries.isEmpty else {
+            if !moreComing { playbackContextContinuation = nil }
+            return true
+        }
+        var known = Set(playbackContextEntries.map(\.id))
+        let firstOrder = playbackContextEntries.count
+        var additions: [QueueEntry] = []
+        for entry in entries {
+            guard known.insert(entry.id).inserted else { continue }
+            var entry = entry
+            entry.contextOrder = firstOrder + additions.count
+            entry.fromAutoplay = false
+            additions.append(entry)
+        }
+        guard !additions.isEmpty else {
+            if !moreComing { playbackContextContinuation = nil }
+            return true
+        }
+        playbackContextEntries.append(contentsOf: additions)
+        contextWindowEntries.append(contentsOf: additions)
+        playbackContextContinuation = moreComing
+            ? (playbackContextContinuation ?? SpotifyPlaybackPolicy.pendingContinuationSentinel)
+            : nil
+        playbackContextRevision &+= 1
+        maintainContextWindow()
+        // If the queue ran dry at a natural track end while matches were
+        // still pending, the newly appended entries must resume playback.
+        // A user pause sets state to .paused (not .stopped), so this never
+        // overrides a deliberate pause.
+        if stoppedAtNaturalEnd, queue.count > playingIndex + 1 {
+            advanceToNext(userInitiated: false)
+        }
+        persistSession()
+        return true
+    }
+
     private func fetchContextContinuation() {
         guard contextContinuationTask == nil,
               let token = playbackContextContinuation, !token.isEmpty,
+              // The Spotify pending sentinel is not a real Innertube token;
+              // sending it to the network would return an empty page and clear
+              // the continuation, counting the list as finished.
+              token != SpotifyPlaybackPolicy.pendingContinuationSentinel,
               let contextID = playbackContextID else { return }
         let generation = contextWindowGeneration
         contextContinuationTask = Task { @MainActor [weak self] in
@@ -297,42 +355,6 @@ extension PlaybackController {
         restartCurrent(keepingPosition: smartVersionAlignment)
     }
 
-    /// The video toggle's other half: when a song's music video is a different
-    /// cut (an intro, a skit, a longer ending), the picture cannot be laid over
-    /// the song's audio, so the music-video upload plays instead — picture and
-    /// sound from one file, always in step. YouTube Music's Song/Video switch
-    /// and upstream's version swap do the same.
-    ///
-    /// The upload is pinned for as long as it plays: the catalogue substitution
-    /// would otherwise send a music video straight back to the audio release.
-    func playVideoVersion(videoId: String, durationText: String?) {
-        guard let entry = current, entry.source.hasPrefix("yt:"), entry.videoId != videoId,
-              queue.indices.contains(playingIndex) else { return }
-        var version = QueueEntry.youtube(
-            videoId: videoId, title: entry.title, artist: entry.artist,
-            thumbnailUrl: entry.thumbnailUrl, durationText: durationText, albumName: entry.albumName,
-            artistId: entry.artistId, albumId: entry.albumId, fromAutoplay: entry.fromAutoplay,
-            isExplicit: entry.isExplicit
-        )
-        version.contextOrder = entry.contextOrder
-        songVersions[videoId] = entry
-        OriginalVersion.shared.pin(videoId: videoId)
-        queue[playingIndex] = version
-        debugLog.record("video toggle: the music video \(videoId) plays in place of the song", about: entry.id)
-        restartCurrent(keepingPosition: smartVersionAlignment)
-    }
-
-    /// Puts the song back where the video toggle had swapped in its music video.
-    /// Does nothing when the playing entry is the song itself.
-    func playSongVersion() {
-        guard let entry = current, let song = songVersions.removeValue(forKey: entry.id),
-              queue.indices.contains(playingIndex) else { return }
-        OriginalVersion.shared.unpin(videoId: entry.id)
-        queue[playingIndex] = song
-        debugLog.record("video toggle: the song plays again in place of \(entry.id)", about: song.id)
-        restartCurrent(keepingPosition: smartVersionAlignment)
-    }
-
     /// Releases the hold and asks again, by hand, for a better copy.
     ///
     /// "By hand" is the load-bearing word: the automatic path may already have
@@ -370,6 +392,11 @@ extension PlaybackController {
     var outputDevice: OutputDeviceRec { engine.outputDevice() }
 
     var outputHealth: OutputHealthRec { engine.outputHealth() }
+
+    func persistPosition() {
+        guard queue.indices.contains(playingIndex) else { return }
+        LastPlayed.savePosition(position, of: queue[playingIndex].id)
+    }
 
     func persistSession() {
         guard !queue.isEmpty, queue.indices.contains(playingIndex) else { return }
@@ -413,7 +440,11 @@ extension PlaybackController {
         contextWindowInstalling = true
         playbackContextEntries = snap.contextEntries
         contextWindowEntries = snap.orderedContextEntries
-        playbackContextContinuation = snap.contextContinuation
+        // A restored Spotify pending sentinel is not a real continuation
+        // token; treat it as nil so the list does not count as finished and
+        // fetchContextContinuation never sends it to the network.
+        playbackContextContinuation = snap.contextContinuation == SpotifyPlaybackPolicy.pendingContinuationSentinel
+            ? nil : snap.contextContinuation
         contextWindowCursor = min(max(0, snap.contextCursor), contextWindowEntries.count)
         contextWindowBaseIndex = min(max(0, snap.contextBaseIndex), contextWindowEntries.count)
         queue = snap.tracks
@@ -450,6 +481,31 @@ extension PlaybackController {
             // lookup with no audio behind it, and without it the pane claims
             // "No lyrics for this track." about a song nobody has asked yet.
             fetchLyrics(for: entry)
+        }
+        restoreDownloadIdentities()
+    }
+
+    /// Older sessions kept a download as a bare file, which has no animated
+    /// art, video or artist page. Once the downloads are known it gets its song
+    /// back, unless playback has already begun with the file.
+    private func restoreDownloadIdentities() {
+        let restored = queue
+        guard restored.contains(where: \.isLocal) else { return }
+        Task { [weak self] in
+            await DownloadStore.shared.waitUntilReady()
+            guard let self, self.engineLoadedId == nil, self.state == .paused, self.queue == restored,
+                  self.queue.indices.contains(self.playingIndex) else { return }
+            let identified = restored.map(DownloadStore.shared.identified)
+            guard identified != restored else { return }
+            let position = self.position
+            self.contextWindowInstalling = true
+            self.playbackContextEntries = self.playbackContextEntries.map(DownloadStore.shared.identified)
+            self.contextWindowEntries = self.contextWindowEntries.map(DownloadStore.shared.identified)
+            self.queue = identified
+            self.contextWindowInstalling = false
+            self.current = identified[self.playingIndex]
+            self.position = position
+            self.rememberRestoredStart(position, of: self.current?.id)
         }
     }
 
@@ -653,8 +709,8 @@ extension PlaybackController {
             afterPlayingIndex: playingIndex,
             expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
             message: removedCount == 1
-                ? "Removed \(beforeQueue[adjusted.first!].title)"
-                : "Removed \(removedCount) songs"
+                ? String(localized: "Removed \(beforeQueue[adjusted.first!].title)")
+                : String(localized: "Removed \(removedCount) songs")
         )
         queueUndoManager.record(edit)
         return token
@@ -696,7 +752,7 @@ extension PlaybackController {
             afterQueue: queue,
             afterPlayingIndex: playingIndex,
             expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
-            message: "Queue cleared"
+            message: String(localized: "Queue cleared")
         )
         queueUndoManager.record(edit)
         return token

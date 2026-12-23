@@ -16,6 +16,7 @@ struct SettingsPlaybackPersist: ViewModifier {
     @Binding var automixPerf: String
     @Binding var skipSilence: Bool
     @Binding var playbackSpeed: Double
+    @Binding var hapticFeedback: Bool
     /// Raised when Automix goes on. The models are what make Automix's timing real,
     /// so switching it on with none installed is the one moment the question is
     /// worth asking again.
@@ -51,6 +52,9 @@ struct SettingsPlaybackPersist: ViewModifier {
                 AppSettings.shared.setPlaybackSpeed(value: Float(value))
                 controller.updateSpeed(Float(value))
             }
+            .onChange(of: hapticFeedback) { _, value in
+                PlatformSettings.shared.putBoolean(key: "haptic_feedback_enabled", value: value)
+            }
     }
 }
 
@@ -61,7 +65,6 @@ struct SettingsQualityPersist: ViewModifier {
     @Binding var ytmCodecPreference: String
     @Binding var downloadQuality: String
     @Binding var wifiOnlyDownloads: Bool
-    @Binding var cacheLimitMB: Int
     @Binding var outputPcm: String
     @Binding var matchSourceRate: Bool
     @Binding var bitPerfect: Bool
@@ -88,10 +91,6 @@ struct SettingsQualityPersist: ViewModifier {
             }
             .onChange(of: loudnessModeSelection) { _, value in
                 if loudness { controller.updateLoudnessMode(value) }
-            }
-            .onChange(of: cacheLimitMB) { _, value in
-                AppSettings.shared.setAudioCacheLimitBytes(value: Swift.Int64(value) * 1024 * 1024)
-                Task { await StreamFileCache.shared.trim() }
             }
     }
 }
@@ -163,6 +162,9 @@ struct SettingsExtrasPersist: ViewModifier {
             .onChange(of: syllableSync) { _, value in AppSettings.shared.setPrioritizeSyllableSync(value: value) }
             .onChange(of: language) { _, value in
                 PlatformSettings.shared.putString(key: "app_language", value: value)
+                InnertubeLocaleSync.sync(appLanguage: value)
+                HomePrefs.shared.languageDidChange()
+                HomeLocalRowsStore.shared.clear()
                 appModel.appLanguage = value
             }
             .onChange(of: spotifyCookie) { _, value in AppSettings.shared.setSpotifySpdc(value: value) }
@@ -194,7 +196,10 @@ struct SettingsAdvancedPersist: ViewModifier {
             .onChange(of: exportDownloads) { _, value in PlatformSettings.shared.putBoolean(key: "export_downloads", value: value) }
             // The read side is the local-library scan, which drops rows that
             // fail `LocalMusicEligibility` while this is on.
-            .onChange(of: filterNonMusic) { _, value in PlatformSettings.shared.putBoolean(key: "filter_non_music_audio", value: value) }
+            .onChange(of: filterNonMusic) { _, value in
+                PlatformSettings.shared.putBoolean(key: "filter_non_music_audio", value: value)
+                LocalLibrary.shared.rescan()
+            }
             .onChange(of: highPerf) { _, value in
                 PlatformSettings.shared.putBoolean(key: "high_performance_mode", value: value)
                 if value {

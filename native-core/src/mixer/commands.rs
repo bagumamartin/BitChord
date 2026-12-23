@@ -308,9 +308,11 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             state.publish_audible_position();
             state.playing = false;
             state.set_state(crate::PlaybackState::Paused);
+            crate::karaoke::hub().set_playback(false, false);
         }
         Command::Stop => {
             state.stop_all();
+            crate::karaoke::hub().set_playback(false, false);
         }
         Command::Seek { seconds } => {
             if state.transition.is_some() {
@@ -442,6 +444,11 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             }
             if let Some(current) = &mut state.current {
                 current.bit_perfect = enabled;
+                // Bit-perfect bypasses every DSP stage, the karaoke cut
+                // included: revalidate so the cut is dropped (or restored)
+                // with the path.
+                let shares = crate::karaoke::hub().handle_for(&current.info.source);
+                current.set_karaoke(state.karaoke_enabled, state.karaoke_levels, shares);
             }
         }
         Command::SetCrossfadeWindow(s) => state.crossfade_window_s = s.max(0.0),
@@ -562,6 +569,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
         Command::SetSoundMode(mode) => {
             state.sound_mode = mode;
             state.clarity.set(mode, state.clarity_tuning.clone());
+            state.loudness_match.reset();
             state.protector.reset();
             state.eq.flush();
             state.sing.reset();
@@ -588,6 +596,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 ret.voice.dynamic = dynamic;
             }
         }
+        Command::SetLoudnessMatch(enabled) => state.loudness_match.set_enabled(enabled),
         Command::SetClarityTuning(tuning) => {
             state.clarity_tuning = tuning.clone();
             state.clarity.set(state.sound_mode, tuning);
@@ -599,6 +608,26 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
         }
         Command::SetSingLevel(level) => {
             state.sing.set_level(level);
+        }
+        Command::SetKaraoke { enabled, levels } => {
+            state.karaoke_enabled = enabled;
+            state.karaoke_levels = levels;
+            let hub = crate::karaoke::hub();
+            hub.set_enabled(enabled);
+            if enabled {
+                state.sync_karaoke(true);
+            } else {
+                // Off: the stage does not exist, so every voice's output is
+                // bit-identical again, and the hub drops the shares and model.
+                for voice in state
+                    .current
+                    .iter_mut()
+                    .chain(state.incoming.iter_mut())
+                    .chain(state.retiring.iter_mut().map(|r| &mut r.voice))
+                {
+                    voice.set_karaoke(false, levels, None);
+                }
+            }
         }
         Command::SetSingVocalCurve(curve) => {
             if curve.is_empty() {
@@ -664,6 +693,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                 state.device_rate = rate;
                 state.eq.retarget(rate, 2);
                 state.clarity.retarget(rate);
+                state.loudness_match.retarget(rate);
                 state.protector = Protector::new(rate);
                 state.sing.retarget(rate);
                 let spatial = state.spatial_enabled;
@@ -712,6 +742,9 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
             state.stop_all();
         }
     }
+    // Track changes (loads, queue advances, promotions) re-point the karaoke
+    // hub and the voices' cuts; a no-op while karaoke is off.
+    state.sync_karaoke(true);
     if crate::diagnostics::enabled() {
         crate::diagnostics::record_settings(state.diagnostic_settings());
     }

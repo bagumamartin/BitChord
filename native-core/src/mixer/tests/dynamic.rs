@@ -207,3 +207,30 @@ fn compressor_constants_are_within_brief_spec() {
         DynamicCompressor::RELEASE_SECS
     );
 }
+
+#[test]
+fn dynamic_is_louder_than_transparent_on_a_normal_master() {
+    // Peaks at −6 dBFS sit inside the knee, so the compressor is working and
+    // the makeup gain has to more than repay it.
+    let path = std::env::temp_dir().join(format!(
+        "bitchord-dynamic-makeup-{}.wav",
+        std::process::id()
+    ));
+    level_wav(&path, 2.0, 440.0, 0.5);
+    let render = |dynamic: bool| {
+        let mut voice = open_voice(&path);
+        voice.dynamic = dynamic;
+        let frames = voice.pull(48000, 48000);
+        let mut out = vec![0.0f32; frames.len()];
+        voice.mix_into(&frames, &mut out, 1.0, false);
+        let tail = &out[out.len() / 2..];
+        let rms = (tail.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
+        (20.0 * rms.log10(), voice.compressor.reduction_db)
+    };
+    let (plain, _) = render(false);
+    let (dynamic, reduction) = render(true);
+    assert!(reduction > 0.5, "the compressor was idle");
+    let lift = dynamic - plain;
+    assert!((0.5..DynamicCompressor::MAKEUP_DB).contains(&lift), "lift {lift:.2} dB");
+    let _ = std::fs::remove_file(path);
+}

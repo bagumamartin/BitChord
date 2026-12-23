@@ -33,91 +33,6 @@ enum LyricStripStyle {
     static let lineSpacing: CGFloat = 2
 }
 
-/// A word's timing, carried on its glyph run to the strip renderer.
-/// Mirrors `LyricWordTiming` but kept local so the strip owns its constants.
-struct LyricStripWordTiming: TextAttribute {
-    let startMs: Int64
-    let endMs: Int64
-}
-
-/// Draws one line of the compact strip: words ahead of the singer held back
-/// at reduced opacity, the sung part lit by a feathered wavefront, each word
-/// lifting slightly as it is reached, and a soft bloom on notes held long
-/// enough to see. Drawing only — layout is the `Text`'s own.
-///
-/// Under Reduce Motion the decorative parts — the per-word rise and the held-
-/// note bloom — are suppressed; the wavefront sweep itself stays because it
-/// is the functional indication of which word is being sung, not decoration.
-struct LyricStripSweepRenderer: TextRenderer {
-    var ms: Int64
-    var glow: Bool
-    var reduceMotion: Bool = false
-
-    var displayPadding: EdgeInsets {
-        let room = LyricStripStyle.glowRadius * 2
-        return EdgeInsets(top: room, leading: room, bottom: room, trailing: room)
-    }
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                guard let timing = run[LyricStripWordTiming.self] else {
-                    var dim = context
-                    dim.opacity = LyricStripStyle.unsungAlpha
-                    dim.draw(run)
-                    continue
-                }
-                draw(run, timing: timing, in: context)
-            }
-        }
-    }
-
-    private func draw(_ run: Text.Layout.Run, timing: LyricStripWordTiming, in base: GraphicsContext) {
-        let span = max(1, timing.endMs - timing.startMs)
-        let progress = min(1, max(0, Double(ms - timing.startMs) / Double(span)))
-        var context = base
-        if progress > 0, !reduceMotion {
-            let rise = 1 - pow(1 - min(1, progress * 3), 3)
-            context.translateBy(x: 0, y: -LyricStripStyle.wordRise * rise)
-        }
-        if progress >= 1 {
-            context.draw(run)
-            return
-        }
-        var dim = context
-        dim.opacity = LyricStripStyle.unsungAlpha
-        dim.draw(run)
-        guard progress > 0 else { return }
-
-        let rect = run.typographicBounds.rect
-        if glow, !reduceMotion, span >= LyricStripStyle.heldNoteMs {
-            let envelope = sin(Double.pi * progress)
-            var halo = context
-            halo.addFilter(.blur(radius: LyricStripStyle.glowRadius))
-            halo.opacity = LyricStripStyle.glowAlpha * envelope
-            halo.draw(run)
-        }
-
-        let feather = LyricStripStyle.wipeFeather
-        let travel = rect.width + feather
-        let rtl = run.layoutDirection == .rightToLeft
-        let edge = rtl ? rect.maxX + feather - progress * travel : rect.minX - feather + progress * travel
-        let band = rect.insetBy(dx: -feather, dy: -LyricStripStyle.glowRadius)
-        var lit = context
-        lit.clipToLayer { mask in
-            mask.fill(
-                Path(band),
-                with: .linearGradient(
-                    Gradient(colors: [.white, .white.opacity(0)]),
-                    startPoint: CGPoint(x: edge, y: band.midY),
-                    endPoint: CGPoint(x: rtl ? edge - feather : edge + feather, y: band.midY)
-                )
-            )
-        }
-        lit.draw(run)
-    }
-}
-
 struct LyricStripView: View {
     let lines: [LyricLineDto]
     let clock: LyricsClock
@@ -227,9 +142,7 @@ struct LyricStripView: View {
         }
     }
 
-    /// The row's words as one `Text`, each carrying its timing for the strip
-    /// renderer. Built here rather than reusing `LyricRow.leadSwept` because
-    /// the strip carries its own attribute type with its own constants.
+    /// The row's words as one `Text`, each carrying its timing.
     ///
     /// Mirrors the lead/backing split in `PreparedLyrics.row()`: a line with
     /// an explicit `background` keeps all its words on the lead; otherwise
@@ -253,7 +166,7 @@ struct LyricStripView: View {
                 .replacingOccurrences(of: "(", with: "")
                 .replacingOccurrences(of: ")", with: "")
             let piece = Text(verbatim: cleaned)
-                .customAttribute(LyricStripWordTiming(startMs: word.startMs, endMs: word.endMs))
+                .customAttribute(LyricWordTiming(startMs: word.startMs, endMs: word.endMs))
             text = index == 0 ? piece : Text("\(text) \(piece)")
         }
         return text
@@ -261,22 +174,20 @@ struct LyricStripView: View {
 
     @ViewBuilder
     private func wordSweptLine(row: LyricRow, swept: Text) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !clock.playing)) { timeline in
-            swept
-                .textRenderer(LyricStripSweepRenderer(
-                    ms: clock.lyricMs(at: timeline.date, offsetMs: offsetMs),
-                    glow: true,
-                    reduceMotion: reduceMotion
-                ))
-                .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .lineSpacing(LyricStripStyle.lineSpacing)
-                .fixedSize(horizontal: false, vertical: true)
-                .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
-                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-        }
+        // Under Reduce Motion the rise and the bloom are gone; the sweep stays,
+        // for it is what says which word is being sung.
+        SweptLine(text: swept, clock: clock, offsetMs: offsetMs, look: LyricSweepLook(
+            unsungAlpha: LyricStripStyle.unsungAlpha, rise: reduceMotion ? 0 : LyricStripStyle.wordRise,
+            glowAlpha: reduceMotion ? 0 : LyricStripStyle.glowAlpha, glowRadius: LyricStripStyle.glowRadius,
+            feather: LyricStripStyle.wipeFeather, heldNoteMs: LyricStripStyle.heldNoteMs, shadow: 0.45
+        ))
+        .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
+        .foregroundStyle(.white)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+        .lineSpacing(LyricStripStyle.lineSpacing)
+        .fixedSize(horizontal: false, vertical: true)
+        .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -312,21 +223,9 @@ struct LyricStripView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Instrumental break")
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.playing)) { timeline in
-                let now = clock.lyricMs(at: timeline.date, offsetMs: offsetMs)
-                let span = max(1, row.untilMs - row.timeMs)
-                let through = min(1, max(0, Double(now - row.timeMs) / Double(span)))
-                HStack(spacing: LyricStripStyle.dotSpacing) {
-                    ForEach(0..<3, id: \.self) { index in
-                        let lit = min(1, max(0, through * 3 - Double(index)))
-                        Circle()
-                            .fill(.white.opacity(0.25 + 0.75 * lit))
-                            .frame(width: LyricStripStyle.dotSize, height: LyricStripStyle.dotSize)
-                            .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
-                    }
-                }
+            SweptDots(fromMs: row.timeMs, untilMs: row.untilMs, size: LyricStripStyle.dotSize,
+                      spacing: LyricStripStyle.dotSpacing, shadow: 0.4, clock: clock, offsetMs: offsetMs)
                 .frame(maxWidth: .infinity, minHeight: LyricStripStyle.fontSize + 4, alignment: .leading)
-            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Instrumental break")
         }

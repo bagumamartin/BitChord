@@ -1,4 +1,5 @@
 import AppIntents
+import BitChordShared
 import Foundation
 
 // MARK: - The app's objects, for code that has no scene
@@ -39,20 +40,64 @@ final class AppServices {
         setenv("JSC_numberOfGCMarkers", "1", 0)
     }
 
+    /// Whether `wire()` has run.
+    private var wired = false
+
     let controller = PlaybackController()
     let appModel = AppModel()
     let auth = AuthController()
 
     private init() {}
 
+    /// Install what turning a song into a stream depends on. Once, and from here
+    /// rather than from the window alone: a launch for Control Center, a widget
+    /// or Siri happens in the background and may never make a window.
+    func wire() {
+        guard !wired else { return }
+        wired = true
+        SharedMemory.shared.start()
+        MemoryRelief.tidyShared = {
+            SharedMemory.shared.trim()
+            let live = SharedMemory.shared.liveBytes() / 1_048_576
+            PlaybackDebugLog.shared.record("memory: shared heap \(live) MB after tidying")
+        }
+        CipherUnlockWiring.install()
+        ApplePoTokenWiring.install()
+        PlaybackCodecCapabilities.shared.setAppleDolbyAvailable(value: AppleDolbyRenderer.available)
+        SecretStoreWiring.install()
+        // Wire the stored global proxy into the routing table before any
+        // network call is planned.
+        AppSettings.shared.wireProxyRouter()
+        // Push the global proxy to the native decoder's ureq agent, so the Rust
+        // streaming reader honours the same proxy as every other network path.
+        setHttpProxy(proxyUrl: SourceResolverBridge.shared.globalProxyUrl())
+        ModuleEngineWiring.install()
+    }
+
+    /// A button outside the app: the widget's or Control Center's.
+    ///
+    /// Each command is held against what the player is doing now, so pressing
+    /// Pause on something already paused leaves it alone.
+    func perform(_ command: TransportCommand) async {
+        wire()
+        let running = controller.isPlaying || controller.isBuffering
+        switch command {
+        case .toggle: controller.togglePlayPause()
+        case .play: if !running { controller.togglePlayPause() }
+        case .pause: if running { controller.togglePlayPause() }
+        case .next: controller.next()
+        case .previous: controller.previous()
+        }
+    }
+
     /// Wait for the app to finish coming up before an intent touches the network
     /// or the engine.
     ///
-    /// The launch task installs the cipher and PoToken wiring that a stream
-    /// resolution depends on, and the app reports itself ready when the first
+    /// The wiring a stream resolution depends on goes in first, and the app reports itself ready when the first
     /// content lands (or after its own two-second fallback). An app that is
     /// already running — the usual case for "play" and "like" — returns at once.
     func waitUntilReady() async {
+        wire()
         await LaunchReadiness.shared.waitForContent()
     }
 }
@@ -76,17 +121,17 @@ enum BitChordIntentError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptyQuery:
-            "What should BitChord look for?"
+            String(localized: "What should BitChord look for?")
         case .nothingPlaying:
-            "Nothing is playing in BitChord."
+            String(localized: "Nothing is playing in BitChord.")
         case .signedOut:
-            "Sign in to BitChord to like songs."
+            String(localized: "Sign in to BitChord to like songs.")
         case .noResults(let query):
-            "BitChord couldn't find a song for “\(query)”."
+            String(localized: "BitChord couldn't find a song for “\(query)”.")
         case .refused(let message):
             message
         case .noBestPart:
-            "No best part is available for this track."
+            String(localized: "No best part is available for this track.")
         }
     }
 }
@@ -205,6 +250,7 @@ private enum CachedSongs {
 enum AppIntentActions {
     /// Play or pause, and say which happened.
     static func togglePlayback() async throws -> String {
+        AppServices.shared.wire()
         let controller = AppServices.shared.controller
         guard let current = controller.current else { throw BitChordIntentError.nothingPlaying }
         // The state is read *before* the toggle: `togglePlayPause` starts (or
@@ -212,7 +258,7 @@ enum AppIntentActions {
         // outcome this call asked for, and reading it after named the wrong one.
         let wasPlaying = controller.isPlaying || controller.isBuffering
         controller.togglePlayPause()
-        return wasPlaying ? "Paused \(current.title)" : "Playing \(current.title)"
+        return wasPlaying ? String(localized: "Paused \(current.title)") : String(localized: "Playing \(current.title)")
     }
 
     /// Play the song Siri resolved, with the search page it came from as the
@@ -262,8 +308,8 @@ enum AppIntentActions {
             throw BitChordIntentError.refused(failure)
         }
         return services.controller.isLiked
-            ? "Liked \(current.title)"
-            : "Removed \(current.title) from Liked Music"
+            ? String(localized: "Liked \(current.title)")
+            : String(localized: "Removed \(current.title) from Liked Music")
     }
 
     /// Add the resolved song to the end of the queue without disturbing what is
@@ -286,7 +332,7 @@ enum AppIntentActions {
         guard let current = controller.current else { throw BitChordIntentError.nothingPlaying }
         guard controller.showsBestPartPill else { throw BitChordIntentError.noBestPart }
         controller.skipToBestPart()
-        return "Skipped to the best part of \(current.title)"
+        return String(localized: "Skipped to the best part of \(current.title)")
     }
 
     /// The playable rows for a term, deduped and capped at a queue's worth.
@@ -314,7 +360,7 @@ enum AppIntentActions {
 
 /// Play or pause what is already loaded. Background-capable: a listener who says
 /// "pause" is not asking for a window.
-struct PlayPauseIntent: AppIntent {
+struct PlayPauseIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Play or Pause"
     static var description = IntentDescription("Play or pause what BitChord is playing.")
     static var openAppWhenRun = false

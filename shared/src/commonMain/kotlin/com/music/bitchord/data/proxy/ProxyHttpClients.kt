@@ -32,8 +32,8 @@ import kotlin.concurrent.Volatile
  *
  *  - A route that is enabled but broken throws [ProxyConfigurationException]
  *    out of [ProxyRouter.decisionFor] before any connection is planned.
- *  - A SOCKS5 route throws here: URLSession cannot speak SOCKS5, and the call
- *    dies rather than connecting direct.
+ *  - A SOCKS5 endpoint is applied through Network.framework with failover off,
+ *    so a proxy that is down fails the call rather than connecting direct.
  *  - Proxy authentication travels in the session's proxy dictionary
  *    (`kCFProxyUsernameKey`/`kCFProxyPasswordKey`), which CFNetwork answers
  *    from under default challenge handling; a challenge that cannot be
@@ -65,11 +65,6 @@ internal class ProxyHttpClientCache(
         }
 
     private suspend fun proxiedClient(config: ProxyConfig): HttpClient {
-        if (config.protocol == ProxyProtocol.SOCKS5) {
-            throw ProxyConfigurationException(
-                "SOCKS5 proxies are not supported on Apple platforms; the request was not sent"
-            )
-        }
         val key = cacheKey(config)
         proxied[key]?.let { return it }
         // Created under the lock so two coroutines arriving together on a new
@@ -130,7 +125,7 @@ internal object ProxyHttpClients {
  * Builds the Ktor Darwin client that routes every request through [config].
  *
  * Apple-only: the proxy is applied to the session's `connectionProxyDictionary`
- * in `configureSession`, which no non-Darwin engine has.
+ * (or, for SOCKS5, its `proxyConfigurations`) in `configureSession`, which no non-Darwin engine has.
  */
 internal expect fun newProxiedHttpClient(config: ProxyConfig): HttpClient
 

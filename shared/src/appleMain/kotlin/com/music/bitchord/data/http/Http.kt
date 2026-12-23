@@ -110,6 +110,9 @@ actual object Http {
             configureSession {
                 HTTPShouldSetCookies = true
                 HTTPCookieStorage = cookieJar
+                // The app keeps what it needs itself. The system's own cache was a
+                // second copy of every answer, written to disk as it arrived.
+                URLCache = null
             }
         }
         install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }) }

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::cell::Cell;
 
@@ -7,8 +8,97 @@ use sha2::{Digest, Sha256};
 
 use super::BeatAccelerator;
 
-static BEAT: Mutex<Option<Model>> = Mutex::new(None);
-static VOCAL: Mutex<Option<Model>> = Mutex::new(None);
+static BEAT: Mutex<Slot> = Mutex::new(Slot::new("beat"));
+static VOCAL: Mutex<Slot> = Mutex::new(Slot::new("vocal"));
+
+/// How long a graph stays loaded after its last pass. A track is analysed in
+/// one burst and the next burst is a song away, so tens of megabytes of
+/// weights are not kept for the minutes between.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// One graph, loaded by the first pass that needs it and let go when idle.
+struct Slot {
+    name: &'static str,
+    path: String,
+    model: Option<Model>,
+    /// The file did not load; not tried again until it is configured anew.
+    broken: bool,
+    last_used: Option<std::time::Instant>,
+    reaping: bool,
+}
+
+impl Slot {
+    const fn new(name: &'static str) -> Self {
+        Self { name, path: String::new(), model: None, broken: false, last_used: None, reaping: false }
+    }
+
+    fn configure(&mut self, path: &str) {
+        self.path = path.to_string();
+        self.model = None;
+        self.broken = !path.is_empty() && !std::path::Path::new(path).is_file();
+    }
+
+    fn ready(&self) -> bool {
+        !self.path.is_empty() && !self.broken
+    }
+
+    fn load(&mut self) -> Option<&Model> {
+        if self.model.is_none() && self.ready() {
+            let started = std::time::Instant::now();
+            match Model::load_file(&self.path) {
+                Ok(model) => {
+                    log::info!("automix: loaded {} model in {} ms", self.name, started.elapsed().as_millis());
+                    self.model = Some(model);
+                }
+                Err(err) => {
+                    log::warn!("automix: {} model failed to load ({err})", self.name);
+                    self.broken = true;
+                }
+            }
+        }
+        self.model.as_ref()
+    }
+}
+
+/// Runs `f` on the loaded graph, then leaves it to be dropped once idle.
+fn with_slot<T>(slot: &'static Mutex<Slot>, f: impl FnOnce(&Model) -> T) -> Option<T> {
+    let mut held = slot.lock().unwrap();
+    let output = held.load().map(f);
+    held.last_used = Some(std::time::Instant::now());
+    if held.model.is_some() && !held.reaping {
+        held.reaping = true;
+        let started = std::thread::Builder::new()
+            .name("automix-models".into())
+            .stack_size(64 * 1024)
+            .spawn(move || reap(slot));
+        if started.is_err() {
+            held.reaping = false;
+        }
+    }
+    output
+}
+
+fn reap(slot: &'static Mutex<Slot>) {
+    let mut rest = IDLE;
+    while let Some(left) = {
+        std::thread::sleep(rest);
+        reap_now(slot)
+    } {
+        rest = left;
+    }
+}
+
+/// Drops an idle graph, or says how long it has left.
+fn reap_now(slot: &Mutex<Slot>) -> Option<std::time::Duration> {
+    let mut held = slot.lock().unwrap();
+    let idle = held.last_used.map_or(IDLE, |used| used.elapsed());
+    if held.model.is_some() && idle < IDLE {
+        return Some(IDLE - idle);
+    }
+    held.model = None;
+    held.reaping = false;
+    None
+}
 /// A digest of the two graphs this process actually loaded. The analysis cache
 /// keys on it, so a model change cannot reuse an Analysis made by the old one.
 static IDENTITY: Mutex<String> = Mutex::new(String::new());
@@ -48,11 +138,45 @@ impl Drop for InferenceBudget {
     fn drop(&mut self) { INFERENCE_THREADS.with(|value| value.set(self.previous)); }
 }
 
-pub(super) fn run_options() -> rten::RunOptions {
+/// Set while the host app is in the background.
+static PACED: AtomicBool = AtomicBool::new(false);
+
+/// Background pacing: one thread, resting as long as it works.
+///
+/// iOS kills an app that averages over 80% of a core for a minute in the
+/// background, and one inference thread flat out is 100%. It has done so.
+pub fn set_paced(paced: bool) {
+    PACED.store(paced, Ordering::Relaxed);
+}
+
+/// Whether work here is currently slowed down on purpose.
+pub(crate) fn is_paced() -> bool {
+    PACED.load(Ordering::Relaxed)
+}
+
+/// Runs one graph evaluation, then rests for as long as it took if paced.
+///
+/// `pub(crate)` so the karaoke inference thread honours the same background
+/// pacing as Automix analysis.
+pub(crate) fn paced<T>(run: impl FnOnce() -> T) -> T {
+    rest_after(PACED.load(Ordering::Relaxed), run)
+}
+
+fn rest_after<T>(rest: bool, run: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let output = run();
+    if rest {
+        std::thread::sleep(started.elapsed().min(std::time::Duration::from_secs(5)));
+    }
+    output
+}
+
+pub(crate) fn run_options() -> rten::RunOptions {
     static ONE: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static TWO: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static FOUR: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
-    let requested = INFERENCE_THREADS.with(|value| value.get());
+    // Read per evaluation, so work begun in the foreground slows down too.
+    let requested = if PACED.load(Ordering::Relaxed) || crate::pace::unhurried() { 1 } else { INFERENCE_THREADS.with(|value| value.get()) };
     let (slot, threads) = match requested { 1 => (&ONE, 1), 4 => (&FOUR, 4), _ => (&TWO, 2) };
     let pool = slot.get_or_init(|| {
         let available = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -61,9 +185,9 @@ pub(super) fn run_options() -> rten::RunOptions {
     rten::RunOptions::default().with_thread_pool(Some(pool.clone()))
 }
 
-/// Load ONNX graphs from paths the Swift model store resolved (downloaded from
+/// Set the ONNX graphs to use, from paths the Swift model store resolved (downloaded from
 /// the project's GitHub releases). Empty paths unload that model. Returns
-/// whether the beat tracker is ready (vocals are optional — Automix still
+/// whether the beat tracker can run (vocals are optional — Automix still
 /// beat-matches without a mask).
 pub fn configure(beat_path: &str, vocal_path: &str) -> bool {
     // Configuration is serialized, including identity publication. Unchanged
@@ -71,42 +195,17 @@ pub fn configure(beat_path: &str, vocal_path: &str) -> bool {
     let mut configured = CONFIGURED.lock().unwrap();
     let beat_identity = digest(beat_path);
     let vocal_identity = digest(vocal_path);
+    // Only remembered here; the first pass that needs a graph loads it.
     {
         let mut slot = BEAT.lock().unwrap();
-        if configured.0 != beat_identity || (slot.is_none() && !beat_path.is_empty()) {
-            *slot = if beat_path.is_empty() {
-                None
-            } else {
-                match Model::load_file(beat_path) {
-                    Ok(model) => {
-                        log::info!("automix: loaded beat model from {beat_path}");
-                        Some(model)
-                    }
-                    Err(err) => {
-                        log::warn!("automix: beat model failed to load ({err}); energy fallback");
-                        None
-                    }
-                }
-            };
+        if configured.0 != beat_identity || slot.broken {
+            slot.configure(beat_path);
         }
     }
     {
         let mut slot = VOCAL.lock().unwrap();
-        if configured.1 != vocal_identity || (slot.is_none() && !vocal_path.is_empty()) {
-            *slot = if vocal_path.is_empty() {
-                None
-            } else {
-                match Model::load_file(vocal_path) {
-                    Ok(model) => {
-                        log::info!("automix: loaded vocal model from {vocal_path}");
-                        Some(model)
-                    }
-                    Err(err) => {
-                        log::warn!("automix: vocal model failed to load ({err}); no mask");
-                        None
-                    }
-                }
-            };
+        if configured.1 != vocal_identity || slot.broken {
+            slot.configure(vocal_path);
         }
     }
     let identity = format!(
@@ -158,6 +257,27 @@ fn digest(path: &str) -> String {
     if path.is_empty() {
         return "none".into();
     }
+    // Asked again on every playback start and preference change; the bytes are
+    // only read again when the file has changed.
+    type Seen = std::collections::HashMap<String, (u64, Option<std::time::SystemTime>, String)>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let stamp = std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()));
+    let Some((size, modified)) = stamp else { return "missing".into() };
+    let mut seen = SEEN.lock().unwrap();
+    let seen = seen.get_or_insert_with(Seen::new);
+    if let Some((old_size, old_modified, hex)) = seen.get(path) {
+        if *old_size == size && *old_modified == modified {
+            return hex.clone();
+        }
+    }
+    let hex = read_digest(path);
+    if hex != "missing" {
+        seen.insert(path.into(), (size, modified, hex.clone()));
+    }
+    hex
+}
+
+fn read_digest(path: &str) -> String {
     match std::fs::File::open(path) {
         Ok(mut file) => {
             use std::io::Read;
@@ -205,21 +325,19 @@ pub(super) fn compose_identity(base: &str, accelerator: Option<&str>) -> String 
 }
 
 pub fn analyzer_ready() -> bool {
-    BEAT.lock().unwrap().is_some()
+    BEAT.lock().unwrap().ready()
 }
 
 pub fn vocal_ready() -> bool {
-    VOCAL.lock().unwrap().is_some()
+    VOCAL.lock().unwrap().ready()
 }
 
 pub fn with_beat<T>(f: impl FnOnce(&Model) -> T) -> Option<T> {
-    let slot = BEAT.lock().unwrap();
-    slot.as_ref().map(f)
+    with_slot(&BEAT, f)
 }
 
 pub fn with_vocal<T>(f: impl FnOnce(&Model) -> T) -> Option<T> {
-    let slot = VOCAL.lock().unwrap();
-    slot.as_ref().map(f)
+    with_slot(&VOCAL, f)
 }
 
 /// Flatten an rten output tensor of unknown rank into a contiguous f32 buffer.
@@ -250,6 +368,27 @@ mod tests {
             panic!("exercise scoped restoration");
         });
         assert_eq!(INFERENCE_THREADS.with(Cell::get), 2);
+    }
+
+    #[test]
+    fn a_graph_loads_on_first_use_and_leaves_when_idle() {
+        static SLOT: Mutex<Slot> = Mutex::new(Slot::new("test"));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/models/vocals_umxhq_int8.onnx");
+        SLOT.lock().unwrap().configure("/nowhere/none.onnx");
+        assert!(!SLOT.lock().unwrap().ready());
+        assert!(with_slot(&SLOT, |_| ()).is_none());
+        if !std::path::Path::new(path).is_file() {
+            eprintln!("skip: {path} not present (run scripts/fetch-automix-models.sh)");
+            return;
+        }
+        SLOT.lock().unwrap().configure(path);
+        assert!(SLOT.lock().unwrap().ready() && SLOT.lock().unwrap().model.is_none());
+        assert!(with_slot(&SLOT, |_| ()).is_some());
+        assert!(SLOT.lock().unwrap().model.is_some());
+        SLOT.lock().unwrap().last_used = std::time::Instant::now().checked_sub(IDLE);
+        reap_now(&SLOT);
+        assert!(SLOT.lock().unwrap().model.is_none());
+        assert!(with_slot(&SLOT, |_| ()).is_some());
     }
 
     #[test]
@@ -324,5 +463,20 @@ mod tests {
                 eprintln!("vocal model did not load ({err}); Automix continues without a mask");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn paced_work_rests_as_long_as_it_ran() {
+        let busy = || std::thread::sleep(Duration::from_millis(40));
+        let started = Instant::now();
+        rest_after(true, busy);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(80), "ran for {elapsed:?}");
     }
 }

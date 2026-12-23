@@ -1,24 +1,17 @@
 import SwiftUI
 import BitChordShared
 
-/// Pick a language to translate or romanise into.
-///
-/// One sheet for both, because the two are the same gesture on the same words and
-/// the difference is a mode — so the sheet's title, its search field and its list
-/// all stay put while the list behind them changes.
+/// Pick the language lyrics are translated into. Kept for every track.
 struct LyricsLanguageSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let translator: LyricsTranslator
-    let mode: LyricsTranslator.Mode
-    let trackId: String
-    let lines: [LyricLineDto]
-    let onResult: ([LyricLineDto]?) -> Void
+    let onChoose: () -> Void
 
     @State private var search = ""
 
     private var languages: [LyricsTranslator.Language] {
-        let all = translator.languages(for: mode)
+        let all = translator.languages
         let needle = search.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return all }
         return all.filter {
@@ -32,21 +25,11 @@ struct LyricsLanguageSheet: View {
         Locale(identifier: "en").localizedString(forIdentifier: language.code) ?? language.name
     }
 
-    private var appDefaultTarget: LyricsTranslator.Language? {
-        let appLanguage = UserDefaults.standard.string(forKey: "app_language") ?? ""
-        let code = appLanguage.isEmpty ? Locale.current.identifier : appLanguage
-        let available = translator.languages(for: .translate)
-        return available.first { $0.code.caseInsensitiveCompare(code) == .orderedSame }
-            ?? available.first {
-                $0.code.split(separator: "-").first
-                    == code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first
-            }
-    }
+    private var appDefaultTarget: LyricsTranslator.Language? { translator.target(preferred: "") }
 
     private var showsAppDefault: Bool {
         let needle = search.trimmingCharacters(in: .whitespaces)
-        return mode == .translate
-            && (needle.isEmpty || "Follow App Default".localizedCaseInsensitiveContains(needle))
+        return needle.isEmpty || "Follow App Default".localizedCaseInsensitiveContains(needle)
     }
 
     /// Grouped by the first letter of the *displayed* name, so a localised list
@@ -65,22 +48,18 @@ struct LyricsLanguageSheet: View {
         return order.map { ($0, buckets[$0] ?? []) }
     }
 
+    private func choose(_ code: String) {
+        UserDefaults.standard.set(code, forKey: "translation_language")
+        dismiss()
+        onChoose()
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 if showsAppDefault {
                     Button {
-                        UserDefaults.standard.set("", forKey: "translation_language")
-                        if let target = appDefaultTarget {
-                            translator.run(
-                                mode: .translate,
-                                target: target,
-                                trackId: trackId,
-                                lines: lines,
-                                then: onResult
-                            )
-                        }
-                        dismiss()
+                        choose("")
                     } label: {
                         HStack {
                             Text("Follow App Default")
@@ -103,15 +82,7 @@ struct LyricsLanguageSheet: View {
                         Section(section.key) {
                             ForEach(section.values) { language in
                                 Button {
-                                    if mode == .translate { UserDefaults.standard.set(language.code, forKey: "translation_language") }
-                                    translator.run(
-                                        mode: mode,
-                                        target: language,
-                                        trackId: trackId,
-                                        lines: lines,
-                                        then: onResult
-                                    )
-                                    dismiss()
+                                    choose(language.code)
                                 } label: {
                                     HStack {
                                         Text(language.name)
@@ -136,7 +107,7 @@ struct LyricsLanguageSheet: View {
             // other searchable sheet in this app has it and where a Mac user looks
             // for it.
             .searchable(text: $search)
-            .navigationTitle(mode.title)
+            .navigationTitle("Translate To")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -149,120 +120,6 @@ struct LyricsLanguageSheet: View {
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 480)
         #endif
-        .task { translator.loadLanguages() }
-    }
-}
-
-/// The button that opens it, and the line that reports what came back.
-///
-/// Placed on the lyrics pane rather than in settings because it is a per-track
-/// action: the languages are the same every time, but whether a given lyric is
-/// worth romanising is not.
-struct LyricsTranslateControl: View {
-    @Bindable var translator: LyricsTranslator
-    let trackId: String
-    let lines: [LyricLineDto]
-    var onShowOriginal: () -> Void
-    var onShowTranslated: ([LyricLineDto]) -> Void
-
-    @State private var mode: LyricsTranslator.Mode?
-    @AppStorage("translation_language") private var preferredLanguage = ""
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if translator.translatedLines != nil {
-                Button("Show Original", action: onShowOriginal)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-
-            if translator.canRomanize(lines: lines) {
-                menu(for: .romanize, symbol: LyricsTranslator.Mode.romanize.symbol)
-            }
-            menu(for: .translate, symbol: LyricsTranslator.Mode.translate.symbol)
-
-            if case .working = translator.outcome {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .onAppear { translator.loadLanguages() }
-        .sheet(item: $mode) { chosen in
-            LyricsLanguageSheet(
-                translator: translator,
-                mode: chosen,
-                trackId: trackId,
-                lines: lines
-            ) { result in
-                if let result { onShowTranslated(result) }
-            }
-        }
-    }
-
-    private var preferredTarget: LyricsTranslator.Language? {
-        let appLanguage = UserDefaults.standard.string(forKey: "app_language") ?? ""
-        let code = preferredLanguage.isEmpty ? (appLanguage.isEmpty ? Locale.current.identifier : appLanguage) : preferredLanguage
-        let languages = translator.languages(for: .translate)
-        return languages.first { $0.code.caseInsensitiveCompare(code) == .orderedSame }
-            ?? languages.first { $0.code.split(separator: "-").first == code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first }
-    }
-
-    private func menu(for mode: LyricsTranslator.Mode, symbol: String) -> some View {
-        Menu {
-            if mode == .translate, let target = preferredTarget {
-                Button("Translate to \(target.name)") {
-                    translator.run(mode: .translate, target: target, trackId: trackId, lines: lines) { result in
-                        if let result { onShowTranslated(result) }
-                    }
-                }
-                Button("Choose Language…") { self.mode = mode }
-            } else {
-                Button { self.mode = mode } label: { Label(mode.title, systemImage: symbol) }
-            }
-        } label: {
-            Image(systemName: symbol)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(mode.subtitle)
-        .accessibilityLabel(mode.title)
-    }
-}
-
-/// What the last translation did, said in one line.
-struct LyricsTranslationNote: View {
-    let outcome: LyricsTranslator.Outcome
-
-    var body: some View {
-        if case .done(let language, let fromCache) = outcome {
-            Text(name(of: language) + (fromCache ? " · already translated" : ""))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.10), in: Capsule())
-        } else if case .alreadyInLanguage(let language) = outcome {
-            Text(language.isEmpty
-                 ? "Already in Latin script"
-                 : "Already in \(name(of: language))")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.10), in: Capsule())
-        } else if case .unavailable = outcome {
-            Text("Could not translate this lyric")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.10), in: Capsule())
-        }
-    }
-
-    /// The endpoint's own name for a language, where we have one.
-    private func name(of code: String) -> String {
-        Locale.current.localizedString(forIdentifier: code) ?? code
     }
 }
 
@@ -322,22 +179,16 @@ struct LyricsSourcesSheet: View {
                 }
                 if usesAuthenticatedRoutes {
                     Section {
-                        SecureField("API key", text: $paxSenixKey)
-                            #if os(iOS)
-                            .textContentType(.password)
-                            #endif
+                        SettingsField("API Key", text: $paxSenixKey, prompt: String(localized: "Required"), kind: .secret)
                     } header: {
                         Text("PaxSeniX Key")
                     } footer: {
-                        Text("Needed for the PaxSeniX sources. Stored in the Keychain, not in preferences.")
+                        Text("Get a key at paxsenix.org.")
                     }
                 }
                 if usesSpicyLyrics {
                     Section {
-                        SecureField("API key (sl_sk_…)", text: $spicyLyricsKey)
-                            #if os(iOS)
-                            .textContentType(.password)
-                            #endif
+                        SettingsField("API Key", text: $spicyLyricsKey, prompt: String(localized: "Required"), kind: .secret)
                         if !spicyLyricsKey.isEmpty {
                             Button("Remove Key", role: .destructive) {
                                 spicyLyricsKey = ""
@@ -347,11 +198,11 @@ struct LyricsSourcesSheet: View {
                     } header: {
                         Text("SpicyLyrics Key")
                     } footer: {
-                        Text("Requires a server secret key (sl_sk_…) from developers.spicylyrics.org. Stored in the Keychain, not in preferences.")
+                        Text("Get a server key at developers.spicylyrics.org.")
                     }
                 }
                 Section {
-                    Toggle("Prefer Word-Synced Lyrics", isOn: $syllableSync)
+                    Toggle("Prefer Word-by-Word", isOn: $syllableSync)
                     Button("Reset to Default") {
                         AppSettings.shared.resetLyricsSourceSettings()
                         order = LyricsSourceNames.defaultEnabled
@@ -367,24 +218,18 @@ struct LyricsSourcesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                if let onSearchAgain {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Search Again", systemImage: "arrow.clockwise") {
+                            dismiss()
+                            onSearchAgain()
+                        }
+                        .labelStyle(.iconOnly)
+                        .help("Search again for this track")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if onSearchAgain != nil {
-                    // Outside the List on purpose: this is an action on the
-                    // track, not another setting, and it belongs next to the
-                    // button that dismisses the sheet.
-                    Button {
-                        dismiss()
-                        onSearchAgain?()
-                    } label: {
-                        Label("Search again for this track", systemImage: "arrow.clockwise")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .padding()
                 }
             }
             .onChange(of: selection) { _, value in AppSettings.shared.setLyricsSources(value: value) }

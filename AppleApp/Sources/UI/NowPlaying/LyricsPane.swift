@@ -13,11 +13,8 @@ import AppKit
 #endif
 
 struct LyricsPane: View {
+    /// The words as sung. A translation is drawn under them, never instead.
     var lines: [LyricLineDto]
-    /// The lyric before translation, when the caller has it. The pane shows
-    /// the translation in place; the share card needs both, original above and
-    /// translation underneath.
-    var originalLines: [LyricLineDto]? = nil
     var loading: Bool
     /// The transport clock. Only the ticker and the line being sung read it,
     /// so the list itself redraws once per line rather than once per frame.
@@ -79,6 +76,8 @@ struct LyricsPane: View {
     /// True while the listener is scrolling the list themselves, which stands the
     /// auto-scroll down until they have been still for a moment.
     @State private var reading = false
+    /// Where on the page a tap starts bringing the hidden controls back.
+    @State private var revealLine: CGFloat = .infinity
     @State private var focus = LyricFocusState()
     @State private var cache = LyricsDocumentCache()
     @AppStorage("lyrics_blur") private var lyricsBlur = true
@@ -94,10 +93,7 @@ struct LyricsPane: View {
     }
 
     private func shareText(at index: Int) -> String {
-        if let originalLines, originalLines.indices.contains(index) {
-            return originalLines[index].text
-        }
-        return lines.indices.contains(index) ? lines[index].text : ""
+        lines.indices.contains(index) ? lines[index].text : ""
     }
 
     /// Where tapping a line should actually seek.
@@ -155,11 +151,18 @@ struct LyricsPane: View {
     }
 
     private var tapMode: LyricTapMode {
-        !sourceVisible ? .reveal : (picking ? .pick : .seek)
+        picking ? .pick : .seek
+    }
+
+    /// With the controls away, a tap at the foot of the page brings them back:
+    /// an eighth of the screen, counted from above the home indicator, where a
+    /// thumb lands. Higher up the lines still answer for themselves.
+    private func reveals(_ point: CGPoint) -> Bool {
+        !sourceVisible && !picking && point.y >= revealLine
     }
 
     @ViewBuilder
-    private func rowView(_ row: LyricRow, document: PreparedLyrics, focus: LyricFocusState) -> some View {
+    private func rowView(_ row: LyricRow, document: PreparedLyrics, focus: LyricFocusState, sub: String?) -> some View {
         if row.isGap && !document.synced {
             Spacer().frame(height: 14)
         } else if row.isGap {
@@ -169,7 +172,10 @@ struct LyricsPane: View {
                 look: look(for: row, document: document, focus: focus, active: focus.gap == row.id),
                 offsetMs: offsetMs,
                 clock: clock,
-                onTap: { if !picking { onSeek?(seekTarget(for: row)) } }
+                onTap: { point in
+                    if reveals(point) { onRevealControls?() }
+                    else if !picking { onSeek?(seekTarget(for: row)) }
+                }
             )
         } else {
             let active = focus.active.contains(row.id)
@@ -177,6 +183,7 @@ struct LyricsPane: View {
             LyricRowView(
                 row: row,
                 document: ObjectIdentifier(document),
+                sub: sub,
                 active: active,
                 look: look(for: row, document: document, focus: focus, active: active),
                 fontSize: fontSize,
@@ -186,9 +193,9 @@ struct LyricsPane: View {
                 tapMode: mode,
                 offsetMs: offsetMs,
                 clock: clock,
-                onTap: {
+                onTap: { point in
+                    if reveals(point) { onRevealControls?(); return }
                     switch mode {
-                    case .reveal: onRevealControls?()
                     case .pick: toggleShareSelection(row.id)
                     case .seek: onSeek?(seekTarget(for: row))
                     }
@@ -202,19 +209,11 @@ struct LyricsPane: View {
             }
             // While picking, the line is its own toggle: a tap adds or removes
             // it rather than seeking, which is what the bar's hint promises
-            // (upstream L14). With the controls hidden and nothing being
-            // picked, the tap still belongs to revealing them.
+            // (upstream L14).
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(picking && selection.contains(row.id) ? [.isSelected] : [])
             .accessibilityHint(picking ? "Double-tap to add to the share card" : "")
-            .accessibilityLabel(row.leadText + (row.backingText.map { ", " + $0 } ?? ""))
-            .accessibilityAction(named: Text(picking ? "Toggle share selection" : (sourceVisible ? "Seek to lyric" : "Show player controls"))) {
-                switch mode {
-                case .reveal: onRevealControls?()
-                case .pick: toggleShareSelection(row.id)
-                case .seek: onSeek?(seekTarget(for: row))
-                }
-            }
+            .accessibilityLabel([row.leadText, row.backingText, sub].compactMap(\.self).joined(separator: ", "))
             .accessibilityAction(named: Text("Seek to lyric")) {
                 onSeek?(seekTarget(for: row))
             }
@@ -234,9 +233,12 @@ struct LyricsPane: View {
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.6))
             } else if loading {
-                ProgressView()
-                    .controlSize(.regular)
-                    .tint(.white)
+                VStack(alignment: .leading, spacing: 10) {
+                    LyricsSkeleton(fontSize: fontSize, reachesBottom: !sourceVisible)
+                        .overlay(alignment: .bottom) { versionButtons }
+                    if sourceVisible { statusRow(String(localized: "Looking for lyrics…"), action: nil) }
+                }
+                .transition(.opacity)
             } else if lines.isEmpty {
                 VStack(spacing: 14) {
                     Text("No lyrics for this track.")
@@ -253,10 +255,6 @@ struct LyricsPane: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let translator {
-                        LyricsTranslationNote(outcome: translator.outcome)
-                            .padding(.horizontal, 12)
-                    }
                     if alignmentState != .idle, let message = alignmentState.message {
                         HStack(spacing: 10) {
                             Text(message)
@@ -276,18 +274,33 @@ struct LyricsPane: View {
                     ScrollViewReader { proxy in
                         let document = cache.document(for: lines)
                         let focus = currentFocus(document)
+                        let subs = subLines
                         ScrollView {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(document.rows) { row in
-                                    rowView(row, document: document, focus: focus)
+                                    rowView(row, document: document, focus: focus, sub: subs?[row.id])
                                         .id(row.id)
                                 }
                             }
-                            .padding(.horizontal, 2)
+                            .padding(.horizontal, 2 + LyricStyle.glowReach)
                             .padding(.vertical, 20)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .scrollIndicators(.never)
+                        // The gaps between lines; a line takes its own taps.
+                        .onTapGesture { if reveals($0) { onRevealControls?() } }
+                        .coordinateSpace(.named(LyricStyle.page))
+                        .onGeometryChange(for: CGFloat.self) { page in
+                            let frame = page.frame(in: .global)
+                            let screen = frame.maxY + page.safeAreaInsets.bottom
+                            return frame.height - screen / 8
+                        } action: { revealLine = $0 }
+                        .animation(LyricStyle.settle, value: translator?.shown)
+                        // The page is wider than the words by a glow's reach: cut
+                        // at the words, a held note at the end of a line shone
+                        // up to a hard edge.
+                        .padding(.horizontal, -LyricStyle.glowReach)
+                        .mask { LyricsEdgeFade().padding(.horizontal, -LyricStyle.glowReach) }
                         .background {
                             LyricsFocusTicker(document: document, clock: clock, offsetMs: offsetMs) { next in
                                 if next != self.focus { self.focus = next }
@@ -339,33 +352,30 @@ struct LyricsPane: View {
                                 }
                         )
                     }
+                    .overlay(alignment: .bottom) { versionButtons }
                     if !selection.isEmpty || sharePicking {
                         shareBar
                             .padding(.horizontal, 12)
                     }
-                    if sourceVisible, let credit = attribution {
-                        HStack(spacing: 8) {
-                            Text(credit)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.72))
-                            if let onChangeSource {
-                                Button("Change", action: onChangeSource)
-                                    .buttonStyle(.plain)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 3)
-                                    .background(.white.opacity(0.14), in: Capsule())
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
+                    if sourceVisible, let status = translator?.status ?? attribution {
+                        statusRow(status, action: onChangeSource)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The strip beside the home indicator, which the page stops short of.
+        .background {
+            if !sourceVisible, !picking {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { onRevealControls?() }
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
+        // With no lines on the page there is nothing else a tap could mean.
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded { onRevealControls?() }, isEnabled: !sourceVisible && (loading || lines.isEmpty))
         // A share card belongs to the song and the lyric it quoted. A new track,
         // or a different lyric source for the same one, makes the old card
         // describe something else — and it would still be sitting in the share
@@ -392,8 +402,52 @@ struct LyricsPane: View {
         }
     }
 
+    /// The chosen version's words by line, leaving out lines it did not change.
+    private var subLines: [Int: String]? {
+        guard let versions = translator?.translatedLines, versions.count == lines.count else { return nil }
+        var out: [Int: String] = [:]
+        for (index, version) in versions.enumerated() {
+            let text = version.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty, text.caseInsensitiveCompare(lines[index].text) != .orderedSame { out[index] = text }
+        }
+        return out
+    }
+
+    /// Where the words came from, or what a translation is doing. Tapping it
+    /// opens the source picker.
+    private func statusRow(_ text: String, action: (() -> Void)?) -> some View {
+        Button { action?() } label: {
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white.opacity(0.72))
+                .contentTransition(.opacity)
+                .animation(.easeInOut(duration: 0.2), value: text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(action != nil)
+        .accessibilityHint(action == nil ? "" : "Opens the lyrics sources")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+
+    /// Romanize at one corner, translate at the other, over the words so they
+    /// cost the page no line. They come and go with the player's controls.
+    @ViewBuilder
+    private var versionButtons: some View {
+        if let translator {
+            let shown = sourceVisible && !picking
+            LyricsVersionButtons(translator: translator, trackId: trackId, lines: loading ? [] : lines)
+                .opacity(shown ? 1 : 0)
+                .allowsHitTesting(shown)
+                .accessibilityHidden(!shown)
+                .animation(.easeOut(duration: 0.2), value: shown)
+        }
+    }
+
     /// What makes one lyric document different from another: the line objects
-    /// themselves. A re-fetch or a translation brings new ones, so the share
+    /// themselves. A re-fetch brings new ones, so the share
     /// card is cleared exactly when the words it quoted may have changed — and
     /// comparing identities costs nothing per render, where hashing every
     /// line's text did.
@@ -537,7 +591,7 @@ struct LyricsPane: View {
         guard let timedLines = TimedShareLineBuilder.build(
             selectedIndices: sorted,
             lines: lines,
-            originalLines: originalLines,
+            originalLines: lines,
             translatedLines: translator?.translatedLines,
             startOffsetSeconds: startOffset
         ) else { return }
@@ -570,8 +624,7 @@ struct LyricsPane: View {
     /// becomes the omission mark, so the picture says the verse was cut rather
     /// than letting two distant halves read as if they ran on (upstream
     /// LyricsShare.kt:249). The line quoted is the original and the translation
-    /// travels as its sub-line — the pane shows the translation in place, but a
-    /// card that never says what was actually sung is not a quote.
+    /// travels as its sub-line, the way the pane draws them.
     private var pickedCardLines: [LyricShareCard.Line] {
         let subLines = translator?.translatedLines
         let subbed = subLines?.count == lines.count
@@ -648,7 +701,7 @@ struct LyricsPane: View {
         Task { @MainActor in
             let authorization = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard authorization == .authorized else {
-                photoSaveMessage = "Allow BitChord to add photos in Settings to save this card."
+                photoSaveMessage = String(localized: "Allow BitChord to add photos in Settings to save this card.")
                 showPhotoSaveAlert = true
                 return
             }
@@ -657,9 +710,9 @@ struct LyricsPane: View {
                     let request = PHAssetCreationRequest.forAsset()
                     request.addResource(with: .photo, data: shareImageData, options: nil)
                 }
-                photoSaveMessage = "Saved to Photos."
+                photoSaveMessage = String(localized: "Saved to Photos.")
             } catch {
-                photoSaveMessage = "The share card could not be saved to Photos."
+                photoSaveMessage = String(localized: "The share card could not be saved to Photos.")
             }
             showPhotoSaveAlert = true
         }
@@ -668,21 +721,21 @@ struct LyricsPane: View {
 
     private var attribution: String? {
         guard let sourceLabel, !sourceLabel.isEmpty else { return nil }
-        if alignmentInProgress { return "Lyrics by \(sourceLabel) · aligning locally…" }
-        if alignmentState == .complete { return "Lyrics by \(sourceLabel) · fully synced locally by BitChord" }
-        if alignmentState == .partial { return "Lyrics by \(sourceLabel) · partially synced locally by BitChord" }
+        if alignmentInProgress { return String(localized: "Lyrics by \(sourceLabel) · aligning locally…") }
+        if alignmentState == .complete { return String(localized: "Lyrics by \(sourceLabel) · fully synced locally by BitChord") }
+        if alignmentState == .partial { return String(localized: "Lyrics by \(sourceLabel) · partially synced locally by BitChord") }
         // Claim only what the audio actually timed. "Synced by BitChord" used
         // to appear when a single line matched; a part-timed lyric now says
         // how much, and a pass that matched nothing claims nothing.
         if let coverage = alignedLocally, coverage.timed > 0 {
-            if coverage.fraction >= 0.8 { return "Lyrics by \(sourceLabel) · Synced by BitChord" }
-            return "Lyrics by \(sourceLabel) · BitChord synced \(coverage.timed) of \(coverage.total) lines"
+            if coverage.fraction >= 0.8 { return String(localized: "Lyrics by \(sourceLabel) · Synced by BitChord") }
+            return String(localized: "Lyrics by \(sourceLabel) · BitChord synced \(coverage.timed) of \(coverage.total) lines")
         }
         let document = cache.document(for: lines)
-        guard document.synced else { return "Lyrics by \(sourceLabel) · unsynced" }
+        guard document.synced else { return String(localized: "Lyrics by \(sourceLabel) · unsynced") }
         return document.fullyTimed
-            ? "Lyrics by \(sourceLabel)"
-            : "Lyrics by \(sourceLabel) · partially synced"
+            ? String(localized: "Lyrics by \(sourceLabel)")
+            : String(localized: "Lyrics by \(sourceLabel) · partially synced")
     }
 }
 

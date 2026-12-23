@@ -13,7 +13,7 @@
 
 mod audio_analysis;
 mod beat;
-mod models;
+pub(crate) mod models;
 mod plan;
 mod sequencer;
 mod smoothness;
@@ -21,13 +21,14 @@ mod tempo;
 mod vocal;
 
 pub use beat::Grid;
-pub use models::analyzer_ready;
+pub use models::{analyzer_ready, set_paced};
 pub(crate) use models::InferenceBudget;
 pub use plan::{
     last_analysis_sources, last_transition_edges, next_energy_dip, plan_pair,
     plan_pair_with_phrase_bars,
     seed_analysis_overlay, AnalysisOverlay, TransitionEdges,
 };
+pub(crate) use plan::{cached_analysis_info, cached_beat_at, camelot_code, CachedAnalysisInfo};
 pub use sequencer::{rank_candidate_indices, rank_candidates, CandidateScore};
 pub use smoothness::{score_plan, SmoothnessReport};
 
@@ -423,21 +424,47 @@ pub(crate) fn fft(values: &mut [Complex]) {
             values.swap(index, swapped);
         }
     }
+    let twiddles = twiddles(size);
     let mut length = 2usize;
     while length <= size {
-        let root = Complex::from_polar(1.0, -2.0 * PI / length as f64);
-        for start in (0..size).step_by(length) {
-            let mut weight = Complex { re: 1.0, im: 0.0 };
-            for offset in 0..length / 2 {
-                let even = values[start + offset];
-                let odd = values[start + offset + length / 2].mul(weight);
-                values[start + offset] = even.add(odd);
-                values[start + offset + length / 2] = even.sub(odd);
-                weight = weight.mul(root);
+        let half = length / 2;
+        let weights = &twiddles[half - 1..length - 1];
+        for block in values.chunks_exact_mut(length) {
+            let (low, high) = block.split_at_mut(half);
+            for ((a, b), weight) in low.iter_mut().zip(high).zip(weights) {
+                let (even, odd) = (*a, b.mul(*weight));
+                *a = even.add(odd);
+                *b = even.sub(odd);
             }
         }
         length <<= 1;
     }
+}
+
+/// Every stage's rotations for one FFT size, the stage of half-length `h`
+/// starting at `h - 1`. Turning each into the next as it went made every
+/// butterfly wait for the one before it, and a song has tens of thousands of
+/// frames, all of the same few sizes.
+fn twiddles(size: usize) -> std::rc::Rc<Vec<Complex>> {
+    use std::{cell::RefCell, rc::Rc};
+    thread_local! {
+        static TABLES: RefCell<Vec<(usize, Rc<Vec<Complex>>)>> = const { RefCell::new(Vec::new()) };
+    }
+    TABLES.with(|tables| {
+        let mut tables = tables.borrow_mut();
+        if let Some((_, table)) = tables.iter().find(|(known, _)| *known == size) {
+            return table.clone();
+        }
+        let mut table = Vec::with_capacity(size);
+        let mut half = 1;
+        while half < size {
+            table.extend((0..half).map(|k| Complex::from_polar(1.0, -PI * k as f64 / half as f64)));
+            half *= 2;
+        }
+        let table = Rc::new(table);
+        tables.push((size, table.clone()));
+        table
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -632,6 +659,18 @@ mod tests {
         assert!(result.values.iter().all(|v| v.is_finite() && *v >= 0.0));
     }
 
+    #[test]
+    #[ignore]
+    fn fft_speed() {
+        let mut values: Vec<Complex> =
+            (0..4096).map(|i| Complex { re: (i as f64 * 0.37).sin(), im: 0.0 }).collect();
+        let start = std::time::Instant::now();
+        for _ in 0..2000 {
+            fft(&mut values);
+            values.iter_mut().for_each(|v| { v.re /= 64.0; v.im /= 64.0 });
+        }
+        eprintln!("4096-point: {:?} each", start.elapsed() / 2000);
+    }
     #[test]
     fn fft_matches_dft_on_a_known_sine() {
         let n = 64;

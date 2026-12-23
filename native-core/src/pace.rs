@@ -20,10 +20,19 @@ use std::time::{Duration, Instant};
 const SLICE: Duration = Duration::from_millis(40);
 /// One indivisible step (a model window) can run long; its rest is capped so
 /// pacing never stalls an analysis for a noticeable stretch.
-const LONGEST_REST: Duration = Duration::from_millis(400);
+const LONGEST_REST: Duration = Duration::from_millis(1500);
 
 /// The share of a core background analysis outside a plan may use.
-pub(crate) const BACKGROUND_DUTY: f64 = 0.6;
+pub(crate) const BACKGROUND_DUTY: f64 = 0.25;
+
+/// The share while a song is about to end and its transition still has no plan.
+const HURRIED_DUTY: f64 = 0.8;
+static HURRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the result is needed soon rather than minutes from now.
+pub(crate) fn hurry(needed_soon: bool) {
+    HURRIED.store(needed_soon, std::sync::atomic::Ordering::Relaxed);
+}
 
 thread_local! {
     /// (duty, start of the current work slice) while armed on this thread.
@@ -53,19 +62,25 @@ impl Drop for Paced {
     }
 }
 
+/// Whether this thread's work is being spread out, and nothing is waiting on it.
+pub(crate) fn unhurried() -> bool {
+    STATE.with(|state| state.get()).is_some() && !HURRIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Called from hot loops. Unarmed it is one thread-local read; armed, once a
 /// slice of work has passed, it sleeps long enough to hold the duty cycle.
 #[inline]
 pub(crate) fn tick() {
     STATE.with(|state| {
-        let Some((duty, start)) = state.get() else { return };
+        let Some((armed, start)) = state.get() else { return };
         let worked = start.elapsed();
         if worked < SLICE {
             return;
         }
+        let duty = if HURRIED.load(std::sync::atomic::Ordering::Relaxed) { armed.max(HURRIED_DUTY) } else { armed };
         let rest = worked.mul_f64((1.0 - duty) / duty).min(LONGEST_REST);
         std::thread::sleep(rest);
-        state.set(Some((duty, Instant::now())));
+        state.set(Some((armed, Instant::now())));
     });
 }
 

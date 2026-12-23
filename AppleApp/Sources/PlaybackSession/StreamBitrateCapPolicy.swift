@@ -38,8 +38,8 @@ enum StreamBitrateCapPolicy {
     }
 
     static func unavailableMessage(maxKbps: Int) -> String {
-        "This source has no known format at or below \(maxKbps) kbps. Choose High or Highest Available, or use a saved copy."
+        String(localized: "This source has no known format at or below \(maxKbps) kbps. Choose High or Highest Available, or use a saved copy.")
     }
 
-    static let unreducibleRemoteMessage = "Original remote files cannot be reduced to this bitrate. Choose High or Highest Available, or use a saved copy."
+    static let unreducibleRemoteMessage = String(localized: "Original remote files cannot be reduced to this bitrate. Choose High or Highest Available, or use a saved copy.")
 }

@@ -27,12 +27,12 @@ enum PlaybackQueuePolicy {
     static func sourceTitle(for tier: QueueTier, context: String? = nil) -> String {
         switch tier {
         case .user:
-            return "From Queue"
+            return String(localized: "From Queue")
         case .autoplay:
-            return "From AutoPlay"
+            return String(localized: "From AutoPlay")
         case .context:
             let name = context?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return name.isEmpty ? "From Queue" : "From \(name)"
+            return name.isEmpty ? String(localized: "From Queue") : String(localized: "From \(name)")
         }
     }
 

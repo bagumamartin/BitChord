@@ -31,11 +31,11 @@ struct RecentSearchEntity: Codable, Identifiable, Hashable {
 
     var typeLabel: String {
         switch entityType.uppercased() {
-        case "TRACK": return "Song"
-        case "ALBUM": return "Album"
-        case "ARTIST": return "Artist"
-        case "PLAYLIST": return "Playlist"
-        default: return subtitle.isEmpty ? "Search" : subtitle
+        case "TRACK": return String(localized: "Song")
+        case "ALBUM": return String(localized: "Album")
+        case "ARTIST": return String(localized: "Artist")
+        case "PLAYLIST": return String(localized: "Playlist")
+        default: return subtitle.isEmpty ? String(localized: "Search") : subtitle
         }
     }
 }
@@ -453,9 +453,9 @@ struct SearchView: View {
 
         var label: String {
             switch self {
-            case .all: return "All"
-            case .videos: return "Videos"
-            default: return rawValue.capitalized
+            case .all: return String(localized: "All")
+            case .videos: return String(localized: "Videos")
+            default: return rawValue.capitalized.localizedLabel
             }
         }
 
@@ -476,8 +476,8 @@ struct SearchView: View {
 
         var label: String {
             switch self {
-            case .all: return "All"
-            default: return rawValue.capitalized
+            case .all: return String(localized: "All")
+            default: return rawValue.capitalized.localizedLabel
             }
         }
     }
@@ -595,7 +595,8 @@ struct SearchView: View {
                     focusTheField()
                     appModel.focusSearch = false
                 }
-                .onChange(of: appModel.pendingSearchQuery) { _, pending in
+                // Asked for before this page was ever shown, too.
+                .onChange(of: appModel.pendingSearchQuery, initial: true) { _, pending in
                     guard let pending, !pending.isEmpty else { return }
                     query = pending
                     appModel.pendingSearchQuery = nil
@@ -755,7 +756,7 @@ struct SearchView: View {
     #if os(macOS)
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
-        if showsMacToolbar && !appModel.nowPlayingPresented {
+        if showsMacToolbar {
             if !searchedTerm.isEmpty {
                 // Ahead of the field, so it does not split the search
                 // field from its catalogue switcher.
@@ -1083,43 +1084,43 @@ struct SearchView: View {
             } else {
                 List {
                     if let librarySongsError {
-                        LibraryPartialFailureRow(category: "Songs", message: librarySongsError) {
+                        LibraryPartialFailureRow(category: String(localized: "Songs"), message: librarySongsError) {
                             Task { await retryLibrarySongs() }
                         }
                     }
                     if let libraryShelvesError {
-                        LibraryPartialFailureRow(category: "Albums, artists and playlists", message: libraryShelvesError) {
+                        LibraryPartialFailureRow(category: String(localized: "Albums, artists and playlists"), message: libraryShelvesError) {
                             Task { await retryLibraryShelves() }
                         }
                     }
                     if !matches.songs.isEmpty {
-                        librarySection("Songs") {
+                        librarySection(String(localized: "Songs")) {
                             let entries = matches.songs.map(Self.libraryEntry)
                             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                                 librarySongRow(entry) {
-                                    controller.play(entries, at: index, context: "Library", contextID: "library:songs")
+                                    controller.play(entries, at: index, context: String(localized: "Library"), contextID: "library:songs")
                                 }
                             }
                         }
                     }
                     if !matches.device.isEmpty {
-                        librarySection("On This Device") {
+                        librarySection(String(localized: "On This Device")) {
                             let entries = matches.device.map(QueueEntry.from)
                             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                                 librarySongRow(entry) {
-                                    controller.play(entries, at: index, context: "On Device", contextID: "local:songs")
+                                    controller.play(entries, at: index, context: String(localized: "On Device"), contextID: "local:songs")
                                 }
                             }
                         }
                     }
                     if !matches.artists.isEmpty {
-                        librarySection("Artists") { ForEach(matches.artists) { searchHitRow($0) } }
+                        librarySection(String(localized: "Artists")) { ForEach(matches.artists) { searchHitRow($0) } }
                     }
                     if !matches.albums.isEmpty {
-                        librarySection("Albums") { ForEach(matches.albums) { searchHitRow($0) } }
+                        librarySection(String(localized: "Albums")) { ForEach(matches.albums) { searchHitRow($0) } }
                     }
                     if !matches.playlists.isEmpty {
-                        librarySection("Playlists") { ForEach(matches.playlists) { searchHitRow($0) } }
+                        librarySection(String(localized: "Playlists")) { ForEach(matches.playlists) { searchHitRow($0) } }
                     }
                 }
                 .listStyle(.plain)
@@ -1150,9 +1151,7 @@ struct SearchView: View {
                     Button {
                         if !selected {
                             #if os(iOS)
-                            let generator = UISelectionFeedbackGenerator()
-                            generator.prepare()
-                            generator.selectionChanged()
+                            Haptics.play(.select)
                             #endif
                             withAnimation(.snappy(duration: 0.25)) {
                                 libraryScope = entry
@@ -1193,7 +1192,6 @@ struct SearchView: View {
     private func librarySongRow(_ entry: QueueEntry, play: @escaping () -> Void) -> some View {
         SongRow(
             entry: entry,
-            isCurrent: controller.current?.id == entry.id,
             play: play,
             playNext: { controller.playNext(entry) },
             addToQueue: { controller.addToQueue(entry) }
@@ -1347,7 +1345,7 @@ struct SearchView: View {
         .onTapGesture {
             // Play the whole answer list, not one row, so Next has somewhere to
             // go — the same context the YouTube song rows use.
-            controller.play(addonHits.map { $0.asEntry() }, at: index, context: "Search")
+            controller.play(addonHits.map { $0.asEntry() }, at: index, context: String(localized: "Search"))
         }
         .accessibilityAddTraits(.isButton)
         .searchRowChrome()
@@ -1382,11 +1380,11 @@ struct SearchView: View {
         let more = listHits.filter { $0.isBrowse && !["ARTIST", "ALBUM", "PLAYLIST"].contains($0.browseType?.uppercased() ?? "") }
 
         var list: [SearchSectionModel] = []
-        if !songs.isEmpty { list.append(SearchSectionModel(title: "Songs", hits: songs)) }
-        if !artists.isEmpty { list.append(SearchSectionModel(title: "Artists", hits: artists)) }
-        if !albums.isEmpty { list.append(SearchSectionModel(title: "Albums", hits: albums)) }
-        if !playlists.isEmpty { list.append(SearchSectionModel(title: "Playlists", hits: playlists)) }
-        if !more.isEmpty { list.append(SearchSectionModel(title: "More", hits: more)) }
+        if !songs.isEmpty { list.append(SearchSectionModel(title: String(localized: "Songs"), hits: songs)) }
+        if !artists.isEmpty { list.append(SearchSectionModel(title: String(localized: "Artists"), hits: artists)) }
+        if !albums.isEmpty { list.append(SearchSectionModel(title: String(localized: "Albums"), hits: albums)) }
+        if !playlists.isEmpty { list.append(SearchSectionModel(title: String(localized: "Playlists"), hits: playlists)) }
+        if !more.isEmpty { list.append(SearchSectionModel(title: String(localized: "More"), hits: more)) }
         return list
     }
 
@@ -1656,9 +1654,7 @@ struct SearchView: View {
                     Button {
                         if !selected {
                             #if os(iOS)
-                            let generator = UISelectionFeedbackGenerator()
-                            generator.prepare()
-                            generator.selectionChanged()
+                            Haptics.play(.select)
                             #endif
                             withAnimation(.snappy(duration: 0.25)) {
                                 scope = entry
@@ -1762,7 +1758,7 @@ struct SearchView: View {
                         Text(entity.title)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text(isQuery ? "Search" : (entity.subtitle.isEmpty ? entity.typeLabel : "\(entity.subtitle) · \(entity.typeLabel)"))
+                        Text(isQuery ? String(localized: "Search") : (entity.subtitle.isEmpty ? entity.typeLabel : "\(entity.subtitle) · \(entity.typeLabel)"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -2042,7 +2038,7 @@ struct SearchView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 AuthController.reportIfSessionExpired(error)
-                searchError = "Couldn't reach the music service. Check your connection and try again."
+                searchError = String(localized: "Couldn't reach the music service. Check your connection and try again.")
                 hits = []
                 searchContinuationToken = nil
             }
@@ -2077,7 +2073,7 @@ struct SearchView: View {
                 addonHits = found
             } catch {
                 guard !Task.isCancelled else { return }
-                addonError = "Couldn't reach your sources. \(error.localizedDescription)"
+                addonError = String(localized: "Couldn't reach your sources. \(error.localizedDescription)")
                 addonHits = []
             }
             searchingAddons = false
@@ -2162,7 +2158,7 @@ private struct SearchCategoryTile: View {
                     endPoint: .bottom
                 )
 
-                Text(category.title)
+                Text(category.title.localizedLabel)
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(2)

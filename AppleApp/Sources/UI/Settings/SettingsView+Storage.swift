@@ -1,57 +1,116 @@
 import SwiftUI
 import BitChordShared
-import UniformTypeIdentifiers
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
 
-// Local music folders, storage and the stream cache.
+// Downloads, music already on the device, and the cache.
 extension SettingsView {
-    func buildLocalMusicRows(_ rows: inout SettingsRows) {
-        rows.row("Folder", "local music", "local library", "folder", "scan", "files", "library", "voice",
-                 "all audio folders") {
-            Button {
-                pickLocalFolder()
-            } label: {
-                SettingsLine(
-                    glyph: .folder,
-                    title: "Folder",
-                    subtitle: localFolderName ?? "No folder chosen"
-                ) {
-                    Image(systemName: "chevron.right")
-                        .scaledFont(size: 12, weight: .semibold)
-                        .foregroundStyle(.tertiary)
+    func buildStorageRows(_ rows: inout SettingsRows) {
+        rows.group("Downloads")
+        rows.row("Download Quality", "bitrate", "lossless", "flac", "offline") {
+            SettingsPicker("Quality", selection: $downloadQuality) {
+                AudioQualityOption.choices(AudioQualityOption.download)
+            }
+        }
+        rows.row("Download over Cellular", "wifi only", "wi-fi only", "hotspot", "mobile data") {
+            Toggle(MeteredNetwork.downloads, isOn: Binding(
+                get: { !wifiOnlyDownloads }, set: { wifiOnlyDownloads = !$0 }
+            ))
+        }
+        rows.row("Copy Downloads to Music Folder", "export", "files", "shared", "other apps") {
+            SettingsToggle("Copy Downloads to Music Folder", detail: "So other apps can play them", isOn: $exportDownloads)
+        }
+        rows.row("Download Liked Songs", "liked", "likes", "heart", "automatic") {
+            DownloadLikedSongsToggle()
+        }
+        rows.row("Keep Playlists Updated", "sync", "playlists", "automatic", "new songs") {
+            KeepPlaylistsUpdatedToggle()
+        }
+        // Playlists with more new songs than the sync may fetch without
+        // asking wait here for the listener's answer.
+        for approval in DownloadSync.shared.pendingApprovals where !approval.isHeld {
+            rows.row("\(approval.title) has \(approval.newCount) new songs", "sync", "approval", "new songs") {
+                DownloadSyncApprovalRow(approval: approval)
+            }
+        }
+
+        #if os(macOS)
+        rows.group("Music on This Mac")
+        #else
+        rows.group("Music on This Device")
+        #endif
+        rows.row("Folder", "local music", "library", "scan", "files") {
+            #if os(macOS)
+            LabeledContent("Folder") {
+                if let localFolderName { Text(localFolderName) }
+                Button("Choose…", action: pickLocalFolder)
+            }
+            #else
+            Button(action: pickLocalFolder) {
+                LabeledContent("Folder") {
+                    Text(localFolderName ?? String(localized: "Choose…"))
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            #endif
         }
-        if localFolderName != nil {
-            rows.row("Forget Folder", "folders", "forget", "local music", "library") {
-                Button {
-                    LocalLibrary.shared.forgetFolder()
-                    localFolderName = nil
-                } label: {
-                    SettingsLine(
-                        glyph: .forgetFolder,
-                        title: "Forget Folder",
-                        subtitle: "Forgets the chosen folder"
-                    ) {
-                        EmptyView()
-                    }
-                }
-                .buttonStyle(.plain)
+        rows.row("Hide Clips and Recordings", "filter non-music", "podcast", "ringtone", "voice", when: localFolderName != nil) {
+            SettingsToggle("Hide Clips and Recordings", detail: "Leaves out ringtones, voice notes and very short files", isOn: $filterNonMusic)
+        }
+        rows.row("Remove Folder", "forget", "local music", when: localFolderName != nil) {
+            Button("Remove Folder", role: .destructive) {
+                LocalLibrary.shared.forgetFolder()
+                withAnimation { localFolderName = nil }
             }
         }
-        rows.row("Filter Non-Music Audio", "filter", "non-music", "podcast", "recording", "ringtone", "clips") {
-            SettingsToggleLine(
-                glyph: .filter,
-                title: "Filter Non-Music Audio",
-                subtitle: "Hides clips, ringtones and podcasts",
-                isOn: $filterNonMusic
-            )
+
+        rows.group("Cache", footer: "Songs you play are kept so they start at once next time.")
+        rows.row("Song Cache Limit", "storage", "disk", "space", "size", "unlimited") {
+            SettingsPicker("Limit", selection: cacheLimit) {
+                ForEach(cacheChoices, id: \.self) { Text(Self.formatCache($0)).tag($0) }
+                Divider()
+                Text("Unlimited").tag(0)
+            }
         }
+        rows.row("Show Cached Songs in Library", "folder", "cached") {
+            Toggle("Show in Library", isOn: $showCachedSongs)
+        }
+        rows.row("Clear Song Cache", "free space", "delete", "storage") {
+            clearRow("Song Cache", clear: "Clear Song Cache", size: songCacheBytes, empty: songCacheBytes == 0) {
+                confirmClearSongCache = true
+            }
+        }
+        rows.row("Clear Image Cache", "artwork", "free space", "delete", "storage") {
+            clearRow("Image Cache", clear: "Clear Image Cache", size: nil, empty: imageCacheCleared) {
+                confirmClearImageCache = true
+            }
+        }
+    }
+
+    /// The Mac names the cache and puts the button at the end of the row. A
+    /// phone makes the row itself the button.
+    @ViewBuilder
+    private func clearRow(
+        _ title: LocalizedStringKey,
+        clear: LocalizedStringKey,
+        size: Int64?,
+        empty: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        #if os(macOS)
+        LabeledContent(title) {
+            if let size { Text(size, format: .byteCount(style: .file)) }
+            Button("Clear…", action: action).disabled(empty)
+        }
+        #else
+        Button(role: .destructive, action: action) {
+            LabeledContent {
+                if let size { Text(size, format: .byteCount(style: .file)) }
+            } label: {
+                Text(clear)
+            }
+        }
+        .disabled(empty)
+        #endif
     }
 
     private func pickLocalFolder() {
@@ -82,88 +141,31 @@ extension SettingsView {
         return name.isEmpty ? nil : name
     }
 
-    // MARK: - Storage
+    // MARK: - Cache limit
 
-    func buildStorageRows(_ rows: inout SettingsRows) {
-        rows.row("Song Cache Limit", "cache", "storage", "disk", "limit", "space", "songs", "size",
-                 "clear cache", "show cache folder") {
-            SettingsSliderRow(
-                glyph: .storage,
-                title: "Song Cache Limit",
-                subtitle: cacheUnlimited
-                    ? "Keeps played audio until disk is full"
-                    : cacheLimitMB > 2048
-                        ? "Up to \(Self.formatCache(cacheLimitMB)) of stream cache"
-                        : "Played audio kept for instant seeking",
-                valueText: cacheUnlimited ? "Unlimited" : Self.formatCache(cacheLimitMB),
-                value: Binding(
-                    get: { Double(cacheLimitMB) },
-                    set: { cacheLimitMB = Int($0.rounded()) }
-                ),
-                range: 512...10240,
-                step: 512
-            )
-            .disabled(cacheUnlimited)
-        }
-
-        // Upstream's "Unlimited": the ceiling is a disk-space question, and
-        // someone with the room should be able to say yes to all of it.
-        rows.row("Unlimited", "cache", "disk", "space", "storage") {
-            Toggle("Unlimited", isOn: $cacheUnlimited)
-                .onChange(of: cacheUnlimited) { _, unlimited in
-                    AppSettings.shared.setAudioCacheLimitBytes(
-                        value: unlimited ? Int64.max : Swift.Int64(cacheLimitMB) * 1024 * 1024
-                    )
-                    Task { await StreamFileCache.shared.trim() }
-                }
-        }
-        // Upstream gates the Library's cached-songs folder on a switch like
-        // this one. The row used to be always visible, which put a storage
-        // detail in the middle of somebody's music.
-        rows.row("Show Cached Songs in Library", "cache", "cached songs", "library", "folder", "show") {
-            SettingsToggleLine(
-                glyph: .showCached,
-                title: "Show Cached Songs in Library",
-                subtitle: "Adds the stream cache to the Library's folders",
-                isOn: $showCachedSongs
-            )
-        }
-        rows.row("Clear Song Cache", "clear", "clear cache", "cache", "free space", "delete", "songs") {
-            Button {
-                confirmClearSongCache = true
-            } label: {
-                SettingsLine(
-                    glyph: .clearSongs,
-                    title: "Clear Song Cache",
-                    subtitle: songCacheNote ?? "Frees space used by downloaded audio"
-                ) {
-                    EmptyView()
-                }
+    /// The limit in megabytes, with 0 standing for no limit.
+    private var cacheLimit: Binding<Int> {
+        Binding(
+            get: { cacheUnlimited ? 0 : cacheLimitMB },
+            set: { megabytes in
+                cacheUnlimited = megabytes == 0
+                if megabytes > 0 { cacheLimitMB = megabytes }
+                AppSettings.shared.setAudioCacheLimitBytes(
+                    value: megabytes == 0 ? Int64.max : Int64(megabytes) * 1024 * 1024
+                )
+                Task { await StreamFileCache.shared.trim() }
             }
-            .buttonStyle(.plain)
-        }
-        rows.row("Clear Image Cache", "clear", "image", "artwork", "cache", "space") {
-            Button {
-                confirmClearImageCache = true
-            } label: {
-                SettingsLine(
-                    glyph: .clearImages,
-                    title: "Clear Image Cache",
-                    subtitle: imageCacheNote ?? "Frees space used by album artwork"
-                ) {
-                    EmptyView()
-                }
-            }
-            .buttonStyle(.plain)
-        }
+        )
     }
 
-    // MARK: - Your data
+    /// The usual sizes, and whatever size is already set.
+    private var cacheChoices: [Int] {
+        let usual = [512, 1024, 2048, 5120, 10240]
+        return cacheUnlimited || usual.contains(cacheLimitMB) ? usual : (usual + [cacheLimitMB]).sorted()
+    }
 
     static func cacheLimitMegabytes() -> Int {
         let bytes = PlatformSettings.shared.getLong(key: "audio_cache_limit_bytes", default: Int64(512) * 1024 * 1024)
-        // "Unlimited" is the sentinel the shared setting stores; the slider it
-        // disables remembers an ordinary size for when it is turned back off.
         guard bytes < Int64.max else { return 1024 }
         return max(512, Int(bytes / (1024 * 1024)))
     }
@@ -178,5 +180,36 @@ extension SettingsView {
             return String(format: gb == floor(gb) ? "%.0f GB" : "%.1f GB", gb)
         }
         return "\(mb) MB"
+    }
+}
+
+/// The two automatic-download switches keep their state here rather than on
+/// SettingsView: they write straight to the shared defaults under the keys
+/// DownloadSync reads, and tell it what the change sets in motion. Both
+/// default to off, as upstream's do — they spend data and storage without
+/// being asked each time.
+private struct DownloadLikedSongsToggle: View {
+    @AppStorage(DownloadSyncPolicy.likedSongsSettingKey) private var isOn = false
+
+    var body: some View {
+        SettingsToggle(
+            "Download Liked Songs",
+            detail: "Downloads your Liked Music and every song you like from now on. Checks when the app opens or comes to the foreground, and shortly after each new like.",
+            isOn: $isOn
+        )
+        .onChange(of: isOn) { _, on in DownloadSync.shared.settingsChanged(turnedOn: on) }
+    }
+}
+
+private struct KeepPlaylistsUpdatedToggle: View {
+    @AppStorage(DownloadSyncPolicy.playlistsSettingKey) private var isOn = false
+
+    var body: some View {
+        SettingsToggle(
+            "Keep Playlists Updated",
+            detail: "Checks twice a day when the system allows, and when the app opens or comes to the foreground, and downloads songs newly added to your downloaded playlists.",
+            isOn: $isOn
+        )
+        .onChange(of: isOn) { _, on in DownloadSync.shared.settingsChanged(turnedOn: on) }
     }
 }

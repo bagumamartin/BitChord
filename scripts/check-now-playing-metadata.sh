@@ -29,8 +29,8 @@ require "$controller" 'supportedAspectRatios: ratios'
 require "$controller" 'cachedLockScreenVideo('
 require "$controller" 'NSNumber(value: explicit)'
 require "$controller" 'if let animatedArtwork, let artwork {'
-require AppleApp/Sources/PlaybackSession/PlaybackController+Canvas.swift 'canvasSquareURL: self.canvasSquareURL'
-require AppleApp/Sources/PlaybackSession/PlaybackController+Canvas.swift 'canvasBackdropURL: self.canvasBackdropURL'
+require AppleApp/Sources/PlaybackSession/PlaybackController+Canvas.swift 'canvasSquareURL: canvasSquareURL'
+require AppleApp/Sources/PlaybackSession/PlaybackController+Canvas.swift 'canvasBackdropURL: canvasBackdropURL'
 
 # Every track publish/activation passes the entry's flag directly.
 require AppleApp/Sources/PlaybackSession/PlaybackController+LoadResults.swift 'isExplicit: entry.isExplicit'

@@ -115,7 +115,10 @@ struct CreatePartySheet: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Create a party")
+            .navigationTitle("Create Party")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             // `navigationSubtitle` is iOS 26. Below that the subtitle is a section
             // header instead of chrome that is only sometimes there — a sheet whose
             // explanation vanishes on an older release is worse than one that always
@@ -153,7 +156,7 @@ struct CreatePartySheet: View {
             if maxMembers != 5 { party.setMaxMembers(Int32(maxMembers)) }
             dismiss()
             onCreated()
-            toast.show("Party \(party.code) created")
+            toast.show(String(localized: "Party \(party.code) created"))
         } catch {
             // The message is in `party.failure`, shown below the form.
         }
@@ -232,7 +235,10 @@ struct JoinPartySheet: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Join a party")
+            .navigationTitle("Join Party")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .modifier(PartySheetSubtitle(text: PartyCopy.joinCodeHint))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -364,7 +370,7 @@ struct JoinConfirmSheet: View {
                             if party.busy {
                                 ProgressView().controlSize(.small)
                             }
-                            Text(party.busy ? "Joining…" : "Join party")
+                            Text(party.busy ? "Joining…" : "Join Party")
                                 .font(.headline)
                         }
                         .frame(maxWidth: .infinity, minHeight: 30)
@@ -382,6 +388,9 @@ struct JoinConfirmSheet: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Join")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -461,7 +470,7 @@ struct InviteSheet: View {
                     if let link = party.inviteLink {
                         ShareLink(
                             item: link,
-                            subject: Text("Listen together"),
+                            subject: Text("Listen Together"),
                             message: Text("Listen with me on BitChord, party code \(party.code)")
                         ) {
                             Label("Share invite", systemImage: "square.and.arrow.up")
@@ -492,6 +501,9 @@ struct InviteSheet: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Invite")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -510,7 +522,7 @@ struct InviteSheet: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(party.code, forType: .string)
         #endif
-        toast.show("Copied \(party.code)")
+        toast.show(String(localized: "Copied \(party.code)"))
     }
 }
 
@@ -576,12 +588,7 @@ struct PartyServerEditor: View {
                 // No autocapitalisation and no correction, on both platforms: an
                 // address is not English, and a keyboard that helpfully "fixes" it
                 // turns a server that works into one that does not.
-                TextField("https://your-server.com", text: $address)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                    #endif
+                SettingsField("Address", text: $address, prompt: "https://", kind: .url)
                     .accessibilityLabel("Party server address")
                     .onSubmit {
                         guard canTest else { return }
@@ -598,15 +605,16 @@ struct PartyServerEditor: View {
                             testedAddress = nil
                         }
                     }
-            } header: {
-                Text("Party server")
             } footer: {
-                if let problem = party.serverProblem(address) {
+                // An empty field is a place to start, not a mistake.
+                if let problem = party.serverProblem(address), !trimmedAddress.isEmpty {
                     Text(problem).foregroundStyle(.red)
                 } else if trimmedAddress.isEmpty {
-                    Text("Leave this empty to use the default server.")
+                    Text(party.serverProblem("") == nil
+                        ? String(localized: "Leave this empty to use the default server.")
+                        : PartyCopy.serverMissingFooter)
                 } else {
-                    Text("Everyone in a party has to be pointed at the same server, and it has to be one somebody is running.")
+                    Text("Everyone in the party must use the same server.")
                 }
             }
 
@@ -614,21 +622,12 @@ struct PartyServerEditor: View {
                 Button {
                     Task { await test() }
                 } label: {
-                    HStack(spacing: 8) {
-                        if testing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "antenna.radiowaves.left.and.right")
-                                .font(.subheadline)
-                        }
-                        Text(testing ? "Testing…" : "Test connection")
-                            .font(.headline)
+                    HStack {
+                        Text("Test Connection")
+                        Spacer()
+                        if testing { ProgressView().controlSize(.small) }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 30)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .clipShape(Capsule())
                 .disabled(!canTest)
                 .accessibilityHint("Checks whether this address answers, without saving it")
             } footer: {
@@ -643,8 +642,6 @@ struct PartyServerEditor: View {
                     }
                     .foregroundStyle(reached ? Color.accentColor : Color.red)
                     .accessibilityLabel(result)
-                } else {
-                    Text("A party server is a deployment somebody has to run. This app does not ship one.")
                 }
             }
 
@@ -654,16 +651,7 @@ struct PartyServerEditor: View {
             // destructive action somebody hits by reaching for Save.
             if canRemove {
                 Section {
-                    Button(role: .destructive) {
-                        confirmingRemove = true
-                    } label: {
-                        Label("Remove custom server", systemImage: "trash")
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .font(.headline)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .clipShape(Capsule())
+                    Button("Remove Server…", role: .destructive) { confirmingRemove = true }
                 } footer: {
                     Text("Currently using \(party.configuredServer)")
                         .lineLimit(2)
@@ -672,7 +660,10 @@ struct PartyServerEditor: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Party server")
+        .navigationTitle("Party Server")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -683,11 +674,11 @@ struct PartyServerEditor: View {
             }
         }
         .confirmationDialog(
-            "Remove custom server?",
+            "Remove Server?",
             isPresented: $confirmingRemove,
             titleVisibility: .visible
         ) {
-            Button("Remove server", role: .destructive) { remove() }
+            Button("Remove Server", role: .destructive) { remove() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes the saved address from this device. You can add it again later.")
@@ -728,10 +719,10 @@ struct PartyServerEditor: View {
             guard testedAddress == target, trimmedAddress == target else { return }
             reached = true
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            result = "Answered in \(elapsed) ms."
+            result = String(localized: "Answered in \(elapsed) ms.")
         } catch {
             guard testedAddress == target, trimmedAddress == target else { return }
-            result = "Couldn’t verify this party server. Check the address and try again."
+            result = String(localized: "Couldn’t verify this party server. Check the address and try again.")
         }
     }
 
@@ -743,7 +734,7 @@ struct PartyServerEditor: View {
         dismiss()
         Task {
             await party.resolveServer()
-            toast.show("Party server saved")
+            toast.show(String(localized: "Party server saved"))
         }
     }
 
@@ -757,7 +748,7 @@ struct PartyServerEditor: View {
         dismiss()
         Task {
             await party.resolveServer()
-            toast.show("Custom server removed", kind: .info)
+            toast.show(String(localized: "Custom server removed"), kind: .info)
         }
     }
 }

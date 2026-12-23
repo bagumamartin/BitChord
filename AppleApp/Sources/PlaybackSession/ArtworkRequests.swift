@@ -13,7 +13,9 @@ actor ArtworkRequests {
         return try? await GuardedHTTP.shared.data(for: request)
     }) { self.store = store; self.fetch = fetch }
     func data(url: String, headers: [String: String]) async -> Data? {
-        let key = OfflineArtworkStore.key(url: url, headers: headers)
+        // One flight per size: the store's key covers every size of a cover, and
+        // a player that joined a list's request was handed the list's thumbnail.
+        let key = OfflineArtworkStore.key(url: url, headers: headers) + ":\(OfflineArtworkStore.requestedPixels(url))"
         if let task = flights[key] { return await task.value }
         let task = Task<Data?, Never> { [store, fetch] in
             if LocalArtwork.isReference(url) { return await LocalArtwork.shared.data(for: url) }

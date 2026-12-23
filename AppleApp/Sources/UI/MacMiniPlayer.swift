@@ -21,14 +21,14 @@ struct MiniPlayerView: View {
                 artwork
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(controller.current?.title ?? "Not Playing")
+                        Text(controller.current?.title ?? String(localized: "Not Playing"))
                             .font(.headline)
                             .lineLimit(1)
                         if controller.current?.isExplicit == true {
                             ExplicitMark(color: .secondary, size: 12)
                         }
                     }
-                    Text(controller.current?.artist ?? "Pick something to play")
+                    Text(controller.current?.artist ?? String(localized: "Pick something to play"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -69,13 +69,14 @@ struct MiniPlayerView: View {
             }
             progress
             HStack(spacing: 28) {
-                transportButton("backward.fill", help: "Previous") { controller.previous() }
+                transportButton("backward.fill", help: String(localized: "Previous")) { controller.previous() }
                 transportButton(controller.isPlaying || controller.isBuffering ? "pause.fill" : "play.fill",
-                                help: controller.isPlaying ? "Pause" : "Play", size: 24) {
+                                help: controller.isPlaying ? String(localized: "Pause") : String(localized: "Play"), size: 24) {
                     controller.togglePlayPause()
                 }
-                transportButton("forward.fill", help: "Next") { controller.next() }
+                transportButton("forward.fill", help: String(localized: "Next")) { controller.next() }
             }
+            .leftToRightAlways()
             .frame(maxWidth: .infinity)
             if compact {
                 Divider()
@@ -193,6 +194,10 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         return !(UserDefaults.standard.object(forKey: "mac.closeToTray") as? Bool ?? true)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        ListeningStore.shared.writeNow(wait: true)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NotificationCenter.default.addObserver(
             self,
@@ -238,9 +243,9 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(title)
             menu.addItem(.separator())
         }
-        menu.addItem(DockAction(controller.isPlaying ? "Pause" : "Play") { controller.togglePlayPause() })
-        menu.addItem(DockAction("Next") { controller.next() })
-        menu.addItem(DockAction("Previous") { controller.previous() })
+        menu.addItem(DockAction(controller.isPlaying ? String(localized: "Pause") : String(localized: "Play")) { controller.togglePlayPause() })
+        menu.addItem(DockAction(String(localized: "Next")) { controller.next() })
+        menu.addItem(DockAction(String(localized: "Previous")) { controller.previous() })
         return menu
     }
 }

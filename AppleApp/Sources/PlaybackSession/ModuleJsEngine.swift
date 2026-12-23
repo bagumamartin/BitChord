@@ -368,11 +368,11 @@ final class ModuleJsEngine: NSObject, ModuleEngineImpl {
     private static func downloadScript(_ url: String) async throws -> String {
         guard SourceResolverBridge.shared.moduleDownloadAllowed(url: url) else {
             throw ModuleError(
-                message: "Module scripts must be HTTPS unless self-hosted on the local network"
+                message: String(localized: "Module scripts must be HTTPS unless self-hosted on the local network")
             )
         }
         guard let endpoint = URL(string: url) else {
-            throw ModuleError(message: "Invalid module script URL")
+            throw ModuleError(message: String(localized: "Invalid module script URL"))
         }
         guard let session = ProxyTransport.shared.session(for: endpoint) else {
             throw ModuleError(message: ProxyTransport.shared.routeError(for: endpoint))
@@ -385,14 +385,14 @@ final class ModuleJsEngine: NSObject, ModuleEngineImpl {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw ModuleError(
-                message: "Script download returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+                message: String(localized: "Script download returned HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
             )
         }
         guard data.count <= maxBytes else {
-            throw ModuleError(message: "Module script exceeds the size limit")
+            throw ModuleError(message: String(localized: "Module script exceeds the size limit"))
         }
         guard let body = String(data: data, encoding: .utf8) else {
-            throw ModuleError(message: "Module script is not valid UTF-8")
+            throw ModuleError(message: String(localized: "Module script is not valid UTF-8"))
         }
         return body
     }

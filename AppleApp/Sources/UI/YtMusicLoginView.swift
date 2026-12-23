@@ -597,7 +597,7 @@ final class LoginWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         guard let current = SignInCapture.parse(jsResult: raw), current.loggedIn,
               SignInProfileScope(current) == SignInProfileScope(fields) else {
             flow.chooseProfile()
-            flow.captureFailed("The selected profile changed. Review it on Google before confirming.")
+            flow.captureFailed(String(localized: "The selected profile changed. Review it on Google before confirming."))
             return
         }
         flow.profile = profile
@@ -621,7 +621,7 @@ final class LoginWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         navigationRevision += 1
         pageProbeTask?.cancel()
         flow.inspectedPage(loggedIn: false)
-        flow.captureFailed("The sign-in page could not load. Check your connection and try again.")
+        flow.captureFailed(String(localized: "The sign-in page could not load. Check your connection and try again."))
     }
 
     // ---- taking the session -------------------------------------------------
@@ -636,7 +636,7 @@ final class LoginWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         guard active, !captured, !flow.taking else { return }
         guard flow.pageReady, let view = webView,
               SignInNavigation.isMusicOrigin(view.url), !view.isLoading else {
-            flow.captureFailed("Finish signing in and selecting your profile on the Google page first.")
+            flow.captureFailed(String(localized: "Finish signing in and selecting your profile on the Google page first."))
             return
         }
         flow.taking = true
@@ -649,11 +649,11 @@ final class LoginWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
                 guard let self, let view, self.active else { return }
                 guard self.navigationRevision == revision,
                       SignInNavigation.isMusicOrigin(view.url), !view.isLoading else {
-                    self.finish(message: "The profile changed. Finish selecting it, then try again.")
+                    self.finish(message: String(localized: "The profile changed. Finish selecting it, then try again."))
                     return
                 }
                 guard AuthBridge.shared.hasApiSid(cookieHeader: header) else {
-                    self.finish(message: "Google has not issued a session yet. Try again in a moment.")
+                    self.finish(message: String(localized: "Google has not issued a session yet. Try again in a moment."))
                     return
                 }
                 let raw = try? await view.evaluateJavaScript(Self.ytcfgProbe, in: nil, contentWorld: .page)
@@ -661,12 +661,12 @@ final class LoginWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
                 guard self.navigationRevision == revision,
                       SignInNavigation.isMusicOrigin(view.url), !view.isLoading,
                       let fields = SignInCapture.parse(jsResult: raw), fields.loggedIn else {
-                    self.finish(message: "No signed-in profile is available on this page yet. Finish selecting your profile, then try again.")
+                    self.finish(message: String(localized: "No signed-in profile is available on this page yet. Finish selecting your profile, then try again."))
                     return
                 }
                 if let displayed = self.flow.profileScope, displayed != SignInProfileScope(fields) {
                     self.flow.chooseProfile()
-                    self.finish(message: "The selected profile changed. Review it on Google before confirming.")
+                    self.finish(message: String(localized: "The selected profile changed. Review it on Google before confirming."))
                     return
                 }
                 let dataSyncId = fields.pageId ?? SignInCapture.normalizeDataSyncId(fields.dataSyncId)
@@ -690,7 +690,7 @@ final class LoginWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
                             self.flow.captureSucceeded()
                         } else {
                             self.captured = false
-                            self.finish(message: "Your profile could not be verified or saved. Try again, or choose a different profile.")
+                            self.finish(message: String(localized: "Your profile could not be verified or saved. Try again, or choose a different profile."))
                         }
                     }
                 }

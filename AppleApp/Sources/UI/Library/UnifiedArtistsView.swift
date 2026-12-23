@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// The Artists row: saved artists from the signed-in library, then this
 /// device's scanned artists. Same contract as Songs and Albums.
 struct UnifiedArtistsView: View {
-    var title = "Artists"
+    var title = String(localized: "Artists")
     var onPickFolder: (() -> Void)? = nil
     var hostsWindowControls: Bool = false
     @Environment(AuthController.self) private var auth
@@ -125,22 +125,20 @@ struct UnifiedArtistsView: View {
         }
         #else
         .toolbar {
-            if !appModel.nowPlayingPresented {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        pickFolder()
-                    } label: {
-                        Image(.bchPlus)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 15)
-                    }
-                    .help("Scan a folder")
-                    .accessibilityLabel("Scan a Folder")
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    pickFolder()
+                } label: {
+                    Image(.bchPlus)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 15)
                 }
-                if hostsWindowControls {
-                    MacWindowControls()
-                }
+                .help("Scan a folder")
+                .accessibilityLabel("Scan a Folder")
+            }
+            if hostsWindowControls {
+                MacWindowControls()
             }
         }
         #endif
@@ -171,7 +169,7 @@ struct UnifiedArtistsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
@@ -254,8 +252,7 @@ struct CircularArtistGridCard: View {
     @State private var hovering = false
 
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -267,7 +264,7 @@ struct CircularArtistGridCard: View {
                     .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
                     .modifier(NowPlayingCardAccent(
                         isCurrent: isCurrentTrack,
-                        isPlaying: controller.isPlaying
+                        isPlaying: controller.marks.role(card.videoId) == .playing
                     ))
                     .overlay(alignment: .bottomTrailing) {
                         if hovering {
@@ -305,7 +302,7 @@ struct ArtistGroupRow: View {
         PushLink {
             LocalGroupPage(
                 title: group.name,
-                subtitle: "\(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")",
+                subtitle: Counted.songs(group.tracks.count),
                 artwork: group.tracks.first?.artwork,
                 tracks: group.tracks,
                 contextID: "local-artist:\(group.name)",
@@ -319,12 +316,12 @@ struct ArtistGroupRow: View {
                     Text(group.name)
                         .font(.body.weight(.medium))
                         .foregroundStyle(.primary)
-                    Text("\(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")")
+                    Text(Counted.songs(group.tracks.count))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }

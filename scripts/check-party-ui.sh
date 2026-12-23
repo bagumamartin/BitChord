@@ -37,6 +37,7 @@ fi
 SOURCES=(
   "$APP/Sources/UI/PartyStore.swift"
   "$APP/Sources/UI/ListenTogetherView.swift"
+  "$APP/Sources/UI/Settings/SettingsRows.swift"
   "$APP/Sources/UI/ListenTogetherSheets.swift"
   "$APP/Sources/UI/PartyMembersSheet.swift"
   "$APP/Sources/UI/Theme.swift"
@@ -63,6 +64,16 @@ mkdir -p "$CHECK_DIR"
 # check is a handful of files rather than the whole app, and they are stubs in name
 # only: everything the party screen actually reads is the real thing.
 cat > "$CHECK_DIR/Stubs.swift" <<'STUBS'
+/// `SettingsLink` pushes through this; the party screens never do.
+struct PushLink<Label: View, Destination: View>: View {
+    let destination: () -> Destination
+    let label: () -> Label
+    init(@ViewBuilder destination: @escaping () -> Destination, @ViewBuilder label: @escaping () -> Label) {
+        self.destination = destination
+        self.label = label
+    }
+    var body: some View { NavigationLink(destination: destination, label: label) }
+}
 import Foundation
 import SwiftUI
 import Observation
@@ -128,7 +139,10 @@ final class AppModel {
 /// portable Kotlin with tests, and this check is about the screens.
 @MainActor
 final class PlaybackController {
+    enum State { case idle, playing, paused }
     var isPlaying = false
+    var state: State { isPlaying ? .playing : .paused }
+    var current: QueueEntry?
     var position: Double = 0
     var onLocalIntent: (() -> Void)?
     private var intentSuppression = 0

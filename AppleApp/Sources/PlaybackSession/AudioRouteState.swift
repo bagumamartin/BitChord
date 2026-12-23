@@ -10,7 +10,7 @@ import AppKit
 @MainActor @Observable
 final class AudioRouteState {
     static let shared = AudioRouteState()
-    private(set) var name = "System output"
+    private(set) var name = String(localized: "System output")
     private(set) var kind = ""
     private(set) var previousKind = ""
     private(set) var spatialCapable = false
@@ -29,7 +29,7 @@ final class AudioRouteState {
         let port = AVAudioSession.sharedInstance().currentRoute.outputs.first
         let newUID = port?.uid ?? ""
         if newUID != uid { systemSpatialEnabled = nil; uid = newUID; earbudSide = .automatic }
-        name = port?.portName ?? "System output"
+        name = port?.portName ?? String(localized: "System output")
         kind = port?.portType.rawValue ?? ""
         spatialCapable = port?.isSpatialAudioEnabled ?? false
         if let reported { systemSpatialEnabled = reported }
@@ -53,8 +53,8 @@ final class AudioRouteState {
     }
 
     var spatialDescription: String {
-        if let systemSpatialEnabled { return systemSpatialEnabled ? "Enabled by system" : "Off" }
-        return spatialCapable ? "Available · System setting unknown" : "Not reported"
+        if let systemSpatialEnabled { return systemSpatialEnabled ? String(localized: "Enabled by system") : String(localized: "Off") }
+        return spatialCapable ? String(localized: "Available · System setting unknown") : String(localized: "Not reported")
     }
     var permitsCustomSpatial: Bool { systemSpatialEnabled != true && !monoAudioEnabled }
 

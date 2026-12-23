@@ -24,7 +24,7 @@ struct MediaWidgetEntry: TimelineEntry {
     /// Upstream's last-played fallback: the widget is never blank after a
     /// first play, so an empty snapshot renders the placeholder, not nothing.
     static let empty = MediaWidgetEntry(
-        date: .now, title: "BitChord", artist: "Nothing queued",
+        date: .now, title: "BitChord", artist: String(localized: "Nothing queued"),
         playing: false, canNext: false, canPrevious: false,
         artwork: nil, hasSession: false
     )
@@ -101,13 +101,16 @@ struct MediaWidgetView: View {
                         Button(intent: WidgetTransportIntent(command: "previous")) {
                             Image(systemName: "backward.fill")
                         }
+                        .accessibilityLabel("Previous")
                         .disabled(!entry.canPrevious)
                         Button(intent: WidgetTransportIntent(command: "toggle")) {
                             Image(systemName: entry.playing ? "pause.fill" : "play.fill")
                         }
+                        .accessibilityLabel(entry.playing ? "Pause" : "Play")
                         Button(intent: WidgetTransportIntent(command: "next")) {
                             Image(systemName: "forward.fill")
                         }
+                        .accessibilityLabel("Next")
                         .disabled(!entry.canNext)
                         Spacer(minLength: 0)
                     }
@@ -174,21 +177,67 @@ struct BitChordMediaWidget: Widget {
 struct BitChordWidgetBundle: WidgetBundle {
     var body: some Widget {
         BitChordMediaWidget()
+        #if os(iOS)
+        BitChordPlaybackControl()
+        BitChordNextControl()
+        #endif
     }
 }
 
-struct WidgetTransportIntent: AppIntent {
-    static var title: LocalizedStringResource = "BitChord Transport"
-    static var isDiscoverable = false
+#if os(iOS)
+// MARK: - Control Center controls (iOS 18+; macOS needs 26, so iOS only)
 
-    @Parameter(title: "Command")
-    var command: String
+/// The playback state a Control Center control reads, from the same App
+/// Group defaults the home-screen widget reads. The app publishes here on
+/// every state change; the system asks again when reloadControls fires.
+struct PlaybackControlValue {
+    let isPlaying: Bool
+    let canNext: Bool
+    let hasSession: Bool
+}
 
-    init() { command = "toggle" }
-    init(command: String) { self.command = command }
+struct PlaybackControlProvider: ControlValueProvider {
+    var previewValue: PlaybackControlValue {
+        PlaybackControlValue(isPlaying: false, canNext: false, hasSession: false)
+    }
 
-    func perform() async throws -> some IntentResult {
-        UserDefaults(suiteName: "group.app.bitchord.BitChord")?.set(command, forKey: "widget.command")
-        return .result()
+    func currentValue() async throws -> PlaybackControlValue {
+        let defaults = UserDefaults(suiteName: "group.app.bitchord.BitChord")
+        return PlaybackControlValue(
+            isPlaying: defaults?.bool(forKey: "widget.playing") ?? false,
+            canNext: defaults?.bool(forKey: "widget.canNext") ?? false,
+            hasSession: defaults?.string(forKey: "widget.title") != nil
+        )
     }
 }
+
+struct BitChordPlaybackControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "BitChordPlaybackControl", provider: PlaybackControlProvider()) { value in
+            ControlWidgetToggle(
+                isOn: value.isPlaying,
+                action: PlayPauseControlIntent()
+            ) {
+                Label(value.isPlaying ? "Pause" : "Play", systemImage: value.isPlaying ? "pause.fill" : "play.fill")
+            }
+            .tint(value.isPlaying ? Color.accentColor : nil)
+            .disabled(!value.hasSession)
+        }
+        .displayName("Play or Pause")
+        .description("Play or pause what BitChord is playing.")
+    }
+}
+
+struct BitChordNextControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "BitChordNextControl", provider: PlaybackControlProvider()) { value in
+            ControlWidgetButton(action: NextTrackControlIntent()) {
+                Label("Next", systemImage: "forward.fill")
+            }
+            .disabled(!value.canNext || !value.hasSession)
+        }
+        .displayName("Next Track")
+        .description("Skip to the next song in BitChord.")
+    }
+}
+#endif

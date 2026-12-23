@@ -36,7 +36,7 @@ actor OfflineArtworkStore {
         try? FileManager.default.removeItem(at: recordURL(audioPath))
     }
 
-    nonisolated private static func pixels(_ data: Data) -> Int? {
+    nonisolated static func pixels(_ data: Data) -> Int? {
         guard data.count <= 8 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
@@ -44,8 +44,13 @@ actor OfflineArtworkStore {
         return max(width.intValue, height.intValue)
     }
     nonisolated static func normalized(_ data: Data) -> Data? {
-        guard pixels(data) != nil, let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        guard let size = pixels(data), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        // Already what this would make: re-encoding costs time and quality.
+        if size <= 1200, data.count <= 2 * 1024 * 1024, CGImageSourceGetStatus(source) == .statusComplete,
+           CGImageSourceGetType(source).map({ $0 as String }) == UTType.jpeg.identifier,
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1 == 1 { return data }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 1200,
@@ -83,6 +88,11 @@ actor OfflineArtworkStore {
                 }
             }
         }
+    }
+    /// The size of the cover kept beside a saved file, or nil without one.
+    func pixels(audioPath: String) -> Int? {
+        read(Self.recordURL(audioPath), limit: 4096)
+            .flatMap { try? JSONDecoder().decode(Record.self, from: $0) }?.pixels
     }
     func data(audioPath: String) -> Data? {
         guard FileManager.default.fileExists(atPath: audioPath),
@@ -219,16 +229,26 @@ actor OfflineArtworkStore {
 }
 
 enum OfflineArtwork {
+    /// The size a saved song's cover is kept at.
+    static let coverPixels = 544
+    /// A cover this small is a list thumbnail, only good until a full one comes.
+    static func isThumbnail(_ data: Data) -> Bool {
+        (OfflineArtworkStore.pixels(data) ?? 0) < coverPixels
+    }
     static func data(for entry: QueueEntry, store: OfflineArtworkStore = .shared, allowNetwork: Bool = true) async -> Data? {
-        if let data = entry.artworkData, let image = await store.image(data) { return image }
+        var inHand: Data?
+        if let data = entry.artworkData, let image = await store.image(data) {
+            guard isThumbnail(image), entry.thumbnailUrl?.hasPrefix("http") == true else { return image }
+            inHand = image
+        }
         guard let url = entry.thumbnailUrl else { return nil }
         if LocalArtwork.isReference(url) { return await LocalArtwork.shared.data(for: url) }
         let headers = WebDavBridge.shared.playbackHeaders(fileUrl: url)
         let sized = url.replacingOccurrences(of: #"w\d+-h\d+"#, with: "w544-h544", options: .regularExpression)
         if let saved = await store.cachedData(url: sized, headers: headers, acceptSmaller: !allowNetwork) { return saved }
-        guard allowNetwork, !Task.isCancelled else { return nil }
+        guard allowNetwork, !Task.isCancelled else { return inHand }
         if let fetched = await ArtworkRequests.shared.data(url: sized, headers: headers) { return fetched }
-        return await store.cachedData(url: sized, headers: headers, acceptSmaller: true)
+        return await store.cachedData(url: sized, headers: headers, acceptSmaller: true) ?? inHand
     }
     static func preserve(_ entry: QueueEntry, audioPath: String, store: OfflineArtworkStore = .shared, allowNetwork: Bool = true) async {
         if let url = entry.thumbnailUrl, LocalArtwork.isReference(url), let path = URL(string: url)?.path,

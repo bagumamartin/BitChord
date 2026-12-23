@@ -9,6 +9,11 @@ import BitChordShared
 /// something to keep alive rather than open once — every way it can end leads back
 /// to a fresh connect, and the track playing is sent again once the new session is
 /// READY, so presence does not quietly stop until the next relaunch.
+///
+/// The gateway socket runs on the session `ProxyTransport.webSocketSession(for:)`
+/// vends for its URL, so it follows the same proxy route table as every other
+/// request — and a route that fails closed is retried on the reconnect backoff
+/// rather than dialed direct.
 final class DiscordGateway: NSObject, URLSessionWebSocketDelegate {
     static let shared = DiscordGateway()
     private var session: URLSession?
@@ -24,6 +29,8 @@ final class DiscordGateway: NSObject, URLSessionWebSocketDelegate {
     private var awaitingAck = false
     /// The latest presence, re-sent after every READY.
     private var lastPresence: String?
+    /// Which `updatePresence` a late cover belongs to.
+    private var presenceRequest = 0
     private var failures = 0
     /// Bumped on every connect, so callbacks from a socket already replaced are ignored.
     private var generation = 0
@@ -45,22 +52,55 @@ final class DiscordGateway: NSObject, URLSessionWebSocketDelegate {
         tearDown()
     }
 
-    func updatePresence(title: String, artist: String, album: String?, positionMs: Int64, durationMs: Int64, speed: Float, videoId: String?) {
-        guard token != nil else { return }
-        let payload = DiscordBridge.shared.presencePayload(
-            title: title, artist: artist, album: album,
-            positionMs: positionMs, durationMs: durationMs, speed: speed, videoId: videoId
-        )
-        lastPresence = payload
-        if ready { send(payload) }
+    /// Send what is playing. The card goes out at once; a cover Discord has not
+    /// been shown before follows as soon as it has registered it.
+    func updatePresence(title: String, artist: String, album: String?, positionMs: Int64, durationMs: Int64, speed: Float, videoId: String?, artworkUrl: String?, audioQuality: String?) {
+        guard let token else { return }
+        presenceRequest &+= 1
+        let request = presenceRequest
+        let asked = Date()
+        let publish = { [weak self] (artwork: String?) in
+            guard let self else { return }
+            let elapsed = Date().timeIntervalSince(asked) * 1000 * Double(speed)
+            let payload = DiscordBridge.shared.presencePayload(
+                title: title, artist: artist, album: album,
+                positionMs: positionMs + Int64(elapsed), durationMs: durationMs, speed: speed, videoId: videoId,
+                artwork: artwork, audioQuality: audioQuality
+            )
+            self.lastPresence = payload
+            if self.ready { self.send(payload) }
+        }
+        let cached = DiscordBridge.shared.cachedArtwork(url: artworkUrl)
+        publish(cached)
+        guard cached == nil, artworkUrl != nil else { return }
+        DiscordBridge.shared.resolveArtwork(token: token, url: artworkUrl, callback: ArtworkAdapter { [weak self] asset in
+            guard let asset else { return }
+            DispatchQueue.main.async {
+                // Only while it is still the song on the card.
+                guard let self, self.token != nil, self.presenceRequest == request else { return }
+                publish(asset)
+            }
+        })
     }
 
     private func open() {
         tearDown()
         guard token != nil else { return }
         generation += 1
-        let session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
         let url = URL(string: "wss://gateway.discord.gg/?v=9&encoding=json")!
+        guard let session = ProxyTransport.shared.webSocketSession(
+            for: url, delegate: self, delegateQueue: .main
+        ) else {
+            // Fail closed: the route names a proxy that cannot be used, and
+            // the gateway must never be dialed direct around it. Reconnect on
+            // the usual backoff — every attempt asks the route table again,
+            // so a proxy repaired in settings heals without a relaunch.
+            DebugLog.shared.w(
+                message: "Discord gateway not connected: \(ProxyTransport.shared.webSocketRouteError(for: url))"
+            )
+            scheduleReconnect()
+            return
+        }
         let t = session.webSocketTask(with: url)
         self.session = session
         task = t
@@ -169,4 +209,10 @@ final class DiscordGateway: NSObject, URLSessionWebSocketDelegate {
     private func send(_ text: String) {
         task?.send(.string(text)) { _ in }
     }
+}
+
+private final class ArtworkAdapter: DiscordBridgeArtworkCallback {
+    private let handler: (String?) -> Void
+    init(_ handler: @escaping (String?) -> Void) { self.handler = handler }
+    func onResult(asset: String?) { handler(asset) }
 }

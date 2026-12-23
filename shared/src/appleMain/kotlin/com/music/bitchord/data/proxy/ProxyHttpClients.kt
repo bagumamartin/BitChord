@@ -3,6 +3,13 @@ package com.music.bitchord.data.proxy
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.plugins.HttpTimeout
+import platform.Network.nw_endpoint_create_host
+import platform.Network.nw_proxy_config_create_socksv5
+import platform.Network.nw_proxy_config_set_failover_allowed
+import platform.Network.nw_proxy_config_set_username_and_password
+import platform.Network.nw_proxy_config_t
+import platform.Network.proxyConfigurations
+import platform.Network.setProxyConfigurations
 
 /**
  * Apple actual of [newProxiedHttpClient] — one Ktor Darwin client whose
@@ -23,6 +30,14 @@ import io.ktor.client.plugins.HttpTimeout
  * HTTP keys, carries no credentials, and will map SOCKS into a dictionary —
  * a route this app refuses — rather than failing closed.
  *
+ * ## SOCKS5
+ *
+ * The SOCKS keys in `connectionProxyDictionary` are only documented for macOS,
+ * so a SOCKS5 endpoint is applied as a Network.framework proxy configuration
+ * instead — the same API the Swift transport uses. The host name goes to the
+ * proxy unresolved, and failover is off, so a proxy that is down fails the
+ * request rather than letting it connect direct.
+ *
  * ## Redirect handling
  *
  * The client installs the shared [installProxyAwareRedirects] walk gated on
@@ -37,22 +52,27 @@ import io.ktor.client.plugins.HttpTimeout
 internal actual fun newProxiedHttpClient(config: ProxyConfig): HttpClient = HttpClient(Darwin) {
     engine {
         configureSession {
-            connectionProxyDictionary = buildMap<Any?, Any?> {
-                put("HTTPEnable", 1)
-                put("HTTPProxy", config.host)
-                put("HTTPPort", config.port)
-                put("HTTPSEnable", 1)
-                put("HTTPSProxy", config.host)
-                put("HTTPSPort", config.port)
-                if (config.username.isNotEmpty()) {
-                    put("kCFProxyUsernameKey", config.username)
-                    put("kCFProxyPasswordKey", config.password)
+            if (config.protocol == ProxyProtocol.SOCKS5) {
+                proxyConfigurations = listOf(socks5Configuration(config))
+            } else {
+                connectionProxyDictionary = buildMap<Any?, Any?> {
+                    put("HTTPEnable", 1)
+                    put("HTTPProxy", config.host)
+                    put("HTTPPort", config.port)
+                    put("HTTPSEnable", 1)
+                    put("HTTPSProxy", config.host)
+                    put("HTTPSPort", config.port)
+                    if (config.username.isNotEmpty()) {
+                        put("kCFProxyUsernameKey", config.username)
+                        put("kCFProxyPasswordKey", config.password)
+                    }
                 }
             }
             // Addon calls carry their credential in the URL path, never in a
             // cookie jar; the app group's jar stays off this session entirely.
             HTTPShouldSetCookies = false
             HTTPCookieStorage = null
+            URLCache = null
         }
     }
     followRedirects = false
@@ -64,4 +84,14 @@ internal actual fun newProxiedHttpClient(config: ProxyConfig): HttpClient = Http
     // No cookie jar on this session, so the provider-cookie check defaults
     // to false; the gate is this session's own proxy endpoint.
     installProxyAwareRedirects(ClientRoute.Proxied(config))
+}
+
+private fun socks5Configuration(config: ProxyConfig): nw_proxy_config_t {
+    val endpoint = nw_endpoint_create_host(config.host, config.port.toString())
+    val proxy = nw_proxy_config_create_socksv5(endpoint)
+    if (config.username.isNotEmpty()) {
+        nw_proxy_config_set_username_and_password(proxy, config.username, config.password)
+    }
+    nw_proxy_config_set_failover_allowed(proxy, false)
+    return proxy
 }

@@ -53,12 +53,12 @@ struct MacUpdateSettings: View {
 
     var body: some View {
         Group {
-            Toggle("Check for updates automatically", isOn: $checksAutomatically)
+            Toggle("Check Automatically", isOn: $checksAutomatically)
             .onChange(of: checksAutomatically) { _, value in
                 manager.updater.automaticallyChecksForUpdates = value
             }
 
-            Toggle("Download and install updates automatically", isOn: $installsAutomatically)
+            Toggle("Install Automatically", isOn: $installsAutomatically)
             .onChange(of: installsAutomatically) { _, value in
                 manager.updater.automaticallyDownloadsUpdates = value
             }

@@ -49,6 +49,18 @@ const DELETE_PENALTY: f32 = 0.30;
 /// edit before a whole-song average hides it.
 const LOCAL_WINDOW_SECONDS: f64 = 8.0;
 const LOCAL_OFFSET_SPLIT_SECONDS: f64 = 0.3;
+/// How much of the way from what unrelated stretches of the two recordings
+/// score up to a perfect match the whole song must come. Measured pairs: a song
+/// and its video 0.79 to 0.99, different songs about 0.15. A fixed distance
+/// refused true matches of songs that stay on one chord, whose unrelated
+/// stretches already score 0.93.
+const MATCH_CLOSENESS: f64 = 0.5;
+/// The same for one window, which a single loud effect can pull down.
+const WINDOW_CLOSENESS: f64 = 0.35;
+/// Share of the windows that may miss that mark. Drum breaks, spoken lines and
+/// effects laid over a video carry little pitch to match by; the song around
+/// them still says where they sit.
+const WEAK_WINDOW_SHARE: f64 = 0.1;
 /// How far refinement may move a segment's offset, either way.
 const REFINE_SECONDS: f64 = 0.3;
 
@@ -68,10 +80,13 @@ pub struct Alignment {
     pub similarity: f64,
     /// The same measure between the song and the other upload rolled half its
     /// length: what two unrelated stretches of these recordings score. A true
-    /// alignment clears it by a wide margin.
+    /// alignment comes most of the way from it to 1.
     pub baseline: f64,
     /// Lowest chroma similarity in any non-silent local window.
     pub minimum_window_similarity: f64,
+    /// Share of the local windows, the song's first and last aside, that do not
+    /// clear the baseline. Openings and endings are where cuts differ most.
+    pub weak_windows: f64,
     /// Share of the song's audible frames the segments cover.
     pub coverage: f64,
 }
@@ -91,8 +106,8 @@ impl Alignment {
     pub fn is_confident(&self) -> bool {
         let song_seconds = self.segments.last().map_or(0.0, |s| s.song_end);
         !self.segments.is_empty()
-            && self.similarity - self.baseline >= 0.06
-            && self.minimum_window_similarity - self.baseline >= 0.06
+            && closeness(self.similarity, self.baseline) >= MATCH_CLOSENESS
+            && self.weak_windows <= WEAK_WINDOW_SHARE
             && self.similarity >= 0.9
             && self.coverage >= 0.85
             && self.segments.len() as f64 <= 1.0 + song_seconds / 30.0
@@ -125,7 +140,9 @@ pub fn align(song: &[f32], other: &[f32]) -> Option<Alignment> {
         return None;
     }
     let path = warp(&song_chroma, &other_chroma);
-    let (mut segments, minimum_window_similarity) = local_segments(&path, &song_chroma, &other_chroma);
+    let baseline = rolled_similarity(&song_chroma, &other_chroma);
+    let Local { mut segments, minimum_similarity, weak_share } =
+        local_segments(&path, &song_chroma, &other_chroma, baseline);
     if segments.is_empty() {
         return None;
     }
@@ -134,7 +151,6 @@ pub fn align(song: &[f32], other: &[f32]) -> Option<Alignment> {
     }
 
     let similarity = path_similarity(&path, &song_chroma, &other_chroma);
-    let baseline = rolled_similarity(&song_chroma, &other_chroma);
     let audible = song_chroma.iter().filter(|f| f.is_some()).count().max(1);
     let covered = song_chroma
         .iter()
@@ -148,7 +164,8 @@ pub fn align(song: &[f32], other: &[f32]) -> Option<Alignment> {
         segments,
         similarity,
         baseline,
-        minimum_window_similarity,
+        minimum_window_similarity: minimum_similarity,
+        weak_windows: weak_share,
         coverage: covered as f64 / audible as f64,
     })
 }
@@ -228,6 +245,10 @@ fn onsets(signal: &[f32]) -> Vec<f32> {
         start += ONSET_HOP;
     }
     envelope
+}
+
+fn closeness(similarity: f64, baseline: f64) -> f64 {
+    (similarity - baseline) / (1.0 - baseline).max(1e-6)
 }
 
 fn distance(a: &Option<[f32; 12]>, b: &Option<[f32; 12]>) -> f32 {
@@ -312,14 +333,25 @@ struct LocalWindow {
     similarity: f64,
 }
 
+struct Local {
+    segments: Vec<Segment>,
+    minimum_similarity: f64,
+    weak_share: f64,
+}
+
 /// Measures the best path's offset and chroma match in consecutive eight
 /// second windows. A stable offset becomes one map segment; an offset jump
 /// greater than 300 ms starts a new piecewise segment.
+///
+/// A window that does not clear the baseline says nothing about where it sits:
+/// a fading last chord finds its match anywhere. It takes the offset of the
+/// windows beside it instead of starting a segment of its own.
 fn local_segments(
     path: &[(usize, usize)],
     song: &[Option<[f32; 12]>],
     other: &[Option<[f32; 12]>],
-) -> (Vec<Segment>, f64) {
+    baseline: f64,
+) -> Local {
     let window_frames = (LOCAL_WINDOW_SECONDS / FRAME_SECONDS).round().max(1.0) as usize;
     let mut windows = Vec::new();
     for start in (0..song.len()).step_by(window_frames) {
@@ -349,8 +381,18 @@ fn local_segments(
         .map(|window| window.similarity)
         .reduce(f64::min)
         .unwrap_or(0.0);
+    let weak = |window: &LocalWindow| closeness(window.similarity, baseline) < WINDOW_CLOSENESS;
+    let inner = windows.get(1..windows.len().saturating_sub(1)).unwrap_or(&[]);
+    let weak_share = if windows.iter().all(weak) {
+        1.0
+    } else {
+        inner.iter().filter(|window| weak(window)).count() as f64 / windows.len() as f64
+    };
+    if weak_share < 1.0 {
+        windows.retain(|window| !weak(window));
+    }
     let Some(first) = windows.first() else {
-        return (Vec::new(), minimum_similarity);
+        return Local { segments: Vec::new(), minimum_similarity, weak_share };
     };
 
     let threshold_frames = (LOCAL_OFFSET_SPLIT_SECONDS / FRAME_SECONDS).round() as i64;
@@ -385,7 +427,7 @@ fn local_segments(
         song_end: end.max(song.len()) as f64 * FRAME_SECONDS,
         offset: sorted[sorted.len() / 2] as f64 * FRAME_SECONDS,
     });
-    (segments, minimum_similarity)
+    Local { segments, minimum_similarity, weak_share }
 }
 
 /// The segment's offset to 10 ms: the lag within ±[`REFINE_SECONDS`] that best
@@ -677,6 +719,31 @@ mod tests {
             alignment.minimum_window_similarity - alignment.baseline >= 0.06,
             "every local window must clear the unrelated-audio baseline: {alignment:?}"
         );
+    }
+
+    /// "Dynamite" and its video: the last seconds of the song are other music
+    /// in the video. The match before them stands, and holds to the end.
+    #[test]
+    fn a_different_ending_keeps_the_match() {
+        let song = music(100.0, 6);
+        let mut video = music(39.9, 61);
+        video.extend_from_slice(&song[..at(95.0)]);
+        video.extend(music(20.0, 62));
+        let alignment = align(&song, &video).expect("an alignment");
+        assert!(alignment.is_confident(), "{alignment:?}");
+        assert_eq!(alignment.segments.len(), 1, "{alignment:?}");
+        assert!((alignment.map(99.0).unwrap() - 138.9).abs() < 0.03, "{alignment:?}");
+    }
+
+    /// A video whose middle is another song is not this song's picture.
+    #[test]
+    fn a_different_middle_is_not_confident() {
+        let song = music(120.0, 8);
+        let mut video = song[..at(40.0)].to_vec();
+        video.extend(music(40.0, 81));
+        video.extend_from_slice(&song[at(80.0)..]);
+        let alignment = align(&song, &video);
+        assert!(alignment.as_ref().map_or(true, |a| !a.is_confident()), "{alignment:?}");
     }
 
     #[test]

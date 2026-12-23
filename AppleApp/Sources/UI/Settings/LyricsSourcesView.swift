@@ -26,30 +26,22 @@ struct LyricsSourcesView: View {
     #endif
 
     var body: some View {
-        List {
+        Form {
             Section {
                 ForEach(orderedIds, id: \.self) { id in
                     if let source = LyricsSourceOption.all.first(where: { $0.name == id }) {
                         Toggle(isOn: enabledBinding(source.id)) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(source.label)
-                                Text(source.detail)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
+                            SettingsLabel("\(source.label)", detail: LocalizedStringKey(source.detail))
                         }
                     }
                 }
                 .onMove(perform: move)
             } footer: {
-                Text("Tried in this order. Drag to reorder. The highest-priority source to answer wins, unless Prefer Word-Synced Lyrics says to keep looking.")
+                Text("Tried from top to bottom.")
             }
             if usesAuthenticatedRoutes {
                 Section {
-                    SecureField("API key", text: $paxSenixKey)
-                        #if os(iOS)
-                        .textContentType(.password)
-                        #endif
+                    SettingsField("API Key", text: $paxSenixKey, prompt: String(localized: "Required"), kind: .secret)
                     if !paxSenixKey.isEmpty {
                         Button("Remove Key", role: .destructive) {
                             paxSenixKey = ""
@@ -59,15 +51,12 @@ struct LyricsSourcesView: View {
                 } header: {
                     Text("PaxSeniX Key")
                 } footer: {
-                    Text("PaxSeniX Spotify and PaxSeniX Musixmatch reach two catalogues Apple Music does not carry, and both need a key from paxsenix.org. Stored in the Keychain, not in preferences.")
+                    Text("Get a key at paxsenix.org.")
                 }
             }
             if usesSpicyLyrics {
                 Section {
-                    SecureField("API key (sl_sk_…)", text: $spicyLyricsKey)
-                        #if os(iOS)
-                        .textContentType(.password)
-                        #endif
+                    SettingsField("API Key", text: $spicyLyricsKey, prompt: String(localized: "Required"), kind: .secret)
                     if !spicyLyricsKey.isEmpty {
                         Button("Remove Key", role: .destructive) {
                             spicyLyricsKey = ""
@@ -77,7 +66,7 @@ struct LyricsSourcesView: View {
                 } header: {
                     Text("SpicyLyrics Key")
                 } footer: {
-                    Text("Requires your own server secret key (sl_sk_…) from developers.spicylyrics.org. Stored in the Keychain, not in preferences.")
+                    Text("Get a server key at developers.spicylyrics.org.")
                 }
             }
             Section {
@@ -89,6 +78,8 @@ struct LyricsSourcesView: View {
                 }
             }
         }
+        .formStyle(.grouped)
+        .tint(Color.accentColor)
         .navigationTitle("Lyrics Sources")
         #if os(iOS)
         // Reordering the provider list needs edit mode, but forcing it active
@@ -198,11 +189,11 @@ struct LyricsSourceOption: Identifiable, Decodable {
         return decoded
     }
 
+    /// How many are on, for the row that opens the list.
     static func summary(_ raw: String) -> String {
         let enabled = Set(LyricsSourceNames.normalizeList(raw).split(separator: ",").map(String.init))
-        let names = all.filter { enabled.contains($0.name) }.map(\.label)
-        if names.isEmpty { return "None. No lyrics will be fetched." }
-        return names.joined(separator: ", ")
+        let count = all.filter { enabled.contains($0.name) }.count
+        return count == 0 ? String(localized: "None") : String(localized: "\(count) On")
     }
 }
 
@@ -212,18 +203,12 @@ struct TranslationPreferenceView: View {
     @State private var search = ""
     var body: some View {
         List {
-            Button { selection = "" } label: {
-                HStack { Text("Follow the App Language"); Spacer(); if selection.isEmpty { Image(systemName: "checkmark") } }
-            }
-            ForEach(translator.languages(for: .translate).filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { language in
-                Button { selection = language.code } label: {
-                    HStack { Text(language.name); Spacer(); if selection == language.code { Image(systemName: "checkmark") } }
-                }
+            SettingsChoice(title: "App Language", selected: selection.isEmpty) { selection = "" }
+            ForEach(translator.languages.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { language in
+                SettingsChoice(title: "\(language.name)", selected: selection == language.code) { selection = language.code }
             }
         }
-        .foregroundStyle(.primary)
-        .navigationTitle("Translation Language")
+        .navigationTitle("Translate To")
         .searchable(text: $search)
-        .onAppear { translator.loadLanguages() }
     }
 }

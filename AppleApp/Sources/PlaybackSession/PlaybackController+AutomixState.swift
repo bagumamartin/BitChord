@@ -30,6 +30,7 @@ extension PlaybackController {
         }
         automixCueSeconds = plan.cueSeconds
         publishSmartWindow()
+        noteMixViewPlan(plan)
     }
 
     nonisolated static func displayAutomixReason(_ reason: String) -> String {
@@ -65,8 +66,13 @@ extension PlaybackController {
             mixFadeUntil = nil
             pendingAutomixPlan = nil
             analysisTier = nil
+            mixViewBlendEnded()
             return
         }
+        // The handoff has already flipped the current entry to the incoming
+        // track, and this clears the plan below: keep both for the mix view
+        // first.
+        mixViewBlendStarted(plan: plan)
         smartMixInProgress = true
         let fade = plan.fadeSeconds > 0 ? plan.fadeSeconds : 6
         mixFadeUntil = Date().addingTimeInterval(fade)
@@ -99,19 +105,19 @@ extension PlaybackController {
         // style enum — are what identify the technique (mirrors the native
         // planner's `is_loopmix`).
         if plan.loopmixTotalBars > 0 && plan.loopmixOutLoopEnd > plan.loopmixOutLoopStart {
-            return "loop mix"
+            return String(localized: "loop mix")
         }
         switch plan.style {
-        case .djBlend: return "beatmatched blend"
-        case .djFilter: return "filter ride"
-        case .gapless: return "gapless"
-        case .equalPower: return "crossfade"
-        case .echoOut: return "echo out"
-        case .loopRoll: return "loop roll"
-        case .reverbWash: return "reverb wash"
-        case .dropCut: return "cut on the one"
-        case .texture: return "texture sweep"
-        case .brake: return "tape stop"
+        case .djBlend: return String(localized: "beatmatched blend")
+        case .djFilter: return String(localized: "filter ride")
+        case .gapless: return String(localized: "gapless")
+        case .equalPower: return String(localized: "crossfade")
+        case .echoOut: return String(localized: "echo out")
+        case .loopRoll: return String(localized: "loop roll")
+        case .reverbWash: return String(localized: "reverb wash")
+        case .dropCut: return String(localized: "cut on the one")
+        case .texture: return String(localized: "texture sweep")
+        case .brake: return String(localized: "tape stop")
         }
     }
 
@@ -128,7 +134,8 @@ extension PlaybackController {
         Task {
             var saved: Data?
             if let sourcePath { saved = await OfflineArtworkStore.shared.data(audioPath: sourcePath) }
-            if saved == nil { saved = await ArtworkRequests.shared.data(url: sized, headers: headers) }
+            if saved.map(OfflineArtwork.isThumbnail) ?? true,
+               let full = await ArtworkRequests.shared.data(url: sized, headers: headers) { saved = full }
             guard let data = saved, !data.isEmpty else { return }
             var covered = entry; covered.artworkData = data
             if !entry.isLocal { await StreamFileCache.shared.remember(covered) }

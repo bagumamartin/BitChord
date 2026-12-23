@@ -16,15 +16,15 @@ enum LyricsAlignmentState: Equatable {
     var message: String? {
         switch self {
         case .idle: nil
-        case .permissionNeeded: "Speech Recognition permission is needed. Tap Retry to request it or enable it in Settings."
-        case .languageUnavailable: "No supported speech language matches these lyrics."
-        case .deviceUnavailable: "On-device speech recognition is unavailable for this language."
-        case .analyzing: "Analyzing locally…"
-        case .partial: "Some lines synced locally; other lines remain untimed."
-        case .complete: "Lyrics synced locally."
-        case .noMatch: "No lyric words matched the audio confidently."
-        case .audioUnavailable: "Audio could not be read for local syncing."
-        case .failed: "Local lyric syncing failed."
+        case .permissionNeeded: String(localized: "Speech Recognition permission is needed. Tap Retry to request it or enable it in Settings.")
+        case .languageUnavailable: String(localized: "No supported speech language matches these lyrics.")
+        case .deviceUnavailable: String(localized: "On-device speech recognition is unavailable for this language.")
+        case .analyzing: String(localized: "Analyzing locally…")
+        case .partial: String(localized: "Some lines synced locally; other lines remain untimed.")
+        case .complete: String(localized: "Lyrics synced locally.")
+        case .noMatch: String(localized: "No lyric words matched the audio confidently.")
+        case .audioUnavailable: String(localized: "Audio could not be read for local syncing.")
+        case .failed: String(localized: "Local lyric syncing failed.")
         }
     }
 

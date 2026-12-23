@@ -45,6 +45,7 @@ xcrun swiftc \
   -Xlinker -rpath -Xlinker "$fw/BitChordShared.framework/Versions/A" \
   -o "$CHECK_DIR/check" \
   "$view" \
+  "$ROOT/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" \
   "$ROOT/AppleApp/Sources/PlaybackSession/DiscordGateway.swift" \
   "$HERE/discord-login-verify/main.swift" || exit 2
 

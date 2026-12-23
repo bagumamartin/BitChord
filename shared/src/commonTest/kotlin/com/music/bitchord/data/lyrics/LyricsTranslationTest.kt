@@ -156,4 +156,13 @@ class LyricsTranslationTest {
         // request for an instrumental.
         assertFalse(isRomanisable("--- 4 ---"))
     }
+
+    @Test
+    fun markersSplitWhenTheClosingCharacterComesBackAsAnOpeningOne() {
+        val intact = "a\n\uE0000001\uE001\nb\n\uE0000002\uE001\nc"
+        val mangled = intact.replace('\uE001', '\uE000')
+        for (answer in listOf(intact, mangled)) {
+            assertEquals(listOf("a", "b", "c"), answer.split(LyricsTranslation.markerRegex).map { it.trim() })
+        }
+    }
 }

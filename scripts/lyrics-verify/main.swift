@@ -151,8 +151,8 @@ var blockedSources: [String] = []
 let sources: [(name: String, label: String, declaredWordSynced: Bool)] =
     LyricsSource.entries.map { ($0.name, $0.label, $0.wordSynced) }
 
-/// The three that need an API key this build does not have.
-let needsKey: Set<String> = ["PAXSENIX", "PAXSENIX_SPOTIFY", "PAXSENIX_MUSIXMATCH"]
+/// The four that need an API key this build does not have.
+let needsKey: Set<String> = ["SPICY_LYRICS", "PAXSENIX", "PAXSENIX_SPOTIFY", "PAXSENIX_MUSIXMATCH"]
 
 /// Sources whose upstream endpoint is gone, verified by hand against the endpoint
 /// itself on 26 September 2026.
@@ -170,6 +170,11 @@ let goneUpstream: [String: String] = [
     "MUSIXMATCH": "401 upgrade \u{2014} the web app id gets no token",
     "BETTER_LYRICS_PORTATO": "404 \u{2014} the endpoint is gone",
 ]
+
+/// A source whose operator refuses this app by name: on 23 December 2026 the
+/// same request gets 200 under any other User-Agent and Cloudflare's "you have
+/// been blocked" under BitChord's.
+let refusesUs: Set<String> = ["BETTER_LYRICS"]
 
 /// A source whose current endpoint is unavailable, rather than a provider
 /// failure or a track-level catalogue miss.
@@ -222,7 +227,9 @@ for source in sources {
     print(pad(source.label, 22) + pad(source.name, 24) + pad(verdict, 12)
         + pad("\(best) lines", 11) + pad(String(format: "%.1fs", slowest), 9)
         + (wordSynced ? "word-synced" : "line-synced") + note)
-    if providerBlocked {
+    if hits == 0, refusesUs.contains(source.name) {
+        blockedSources.append("\(source.name): the operator blocks BitChord by name")
+    } else if providerBlocked {
         blockedSources.append("\(source.name): provider blocks third-party apps")
     } else if hits > 0 {
         answered.append(source.label)

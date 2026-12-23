@@ -12,7 +12,7 @@ options:
   developmentLanguage: en
   # The locales the String Catalog ships. XcodeGen writes these into the
   # project's knownRegions so the localized .lproj folders are packaged.
-  knownRegions: [en, de, es, fr, he, hi, id, it, ja, pl, pt-BR, ru, th, tr, vi, zh-Hans, zh-Hant, zh-HK]
+  knownRegions: [en, de, es, fa, fr, he, hi, id, it, ja, ko, pl, pt-BR, ru, sv, th, tr, vi, zh-Hans, zh-Hant, zh-HK]
   xcodeVersion: "15.0"
   deploymentTarget:
     iOS: "18.0"
@@ -44,6 +44,9 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     from: 2.11.0
+  SMBClient:
+    url: https://github.com/kishikawakatsumi/SMBClient
+    exactVersion: 0.3.1
 targets:
   BitChord:
     type: application
@@ -94,12 +97,22 @@ targets:
       - sdk: MusicUnderstanding.framework
         weak: true
       - sdk: Speech.framework
+      - sdk: NetFS.framework
+        destinationFilters: [macOS]
       - package: Sparkle
         product: Sparkle
         destinationFilters: [macOS]
+      - package: SMBClient
+        product: SMBClient
+        destinationFilters: [iOS]
     info:
       path: BitChord-Info.plist
       properties:
+        # The Mac's allocator keeps freed memory back for later: 270 MB of it
+        # while a song played. This has it return what is not in use. iOS
+        # ignores the key.
+        LSEnvironment:
+          MallocSpaceEfficient: "1"
         CFBundleDisplayName: BitChord
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -123,9 +136,22 @@ targets:
           - app.bitchord.playback
         NSBonjourServices:
           - _bitchord._tcp
-        NSLocalNetworkUsageDescription: BitChord uses the local network to find your other devices for BitChord Connect remote control and playback handoff.
+          - _googlecast._tcp
+          - _smb._tcp
+        NSLocalNetworkUsageDescription: BitChord uses the local network to find your other devices, Cast speakers and TVs, and the music servers you add.
         UIBackgroundModes:
           - audio
+          # DownloadSync's twice-a-day playlist check (BGProcessingTask); the
+          # matching identifier is declared just below and registered from
+          # BitChordApp's init.
+          - processing
+          # AppRenewal's twice-a-day look for a new release.
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - app.bitchord.download-sync
+          - app.bitchord.renewal
+        # So a sideloaded copy can tell which signing app is on the device.
+        LSApplicationQueriesSchemes: [esignreborn, esign, altstore, sidestore, feather]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -163,6 +189,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.bitchord.BitChord.widget
     sources:
       - Sources/Widget
+      # The transport intents: drawn here, performed by the app.
+      - Sources/Shared/TransportIntents.swift
     info:
       path: BitChordWidget-Info.plist
       properties:

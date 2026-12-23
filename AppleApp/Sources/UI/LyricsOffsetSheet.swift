@@ -21,6 +21,10 @@ struct LyricsOffsetSheet: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage("canvas_backdrop_blur") private var backdropBlur: Double = 30
+    @AppStorage("canvas_backdrop_enabled") private var backdropEnabled = true
+    private var hasBackdrop: Bool { controller.canvasBackdropURL != nil }
+
     /// Read from the engine's own settings rather than a `@State` copy, so the
     /// slider and the stepper buttons cannot disagree about the value: both are
     /// writing and re-reading the one number.
@@ -53,7 +57,7 @@ struct LyricsOffsetSheet: View {
                 // worked entirely from the two — a drag on a trackpad is not
                 // available to everyone, and 100 ms is a fine grain to aim at.
                 HStack(spacing: 20) {
-                    stepButton("minus", label: "Earlier", delta: -LyricsOffsetBridge.stepMs) {
+                    stepButton("minus", label: String(localized: "Earlier"), delta: -LyricsOffsetBridge.stepMs) {
                         LyricsOffsetBridge.decrease()
                     }
                     Slider(
@@ -66,7 +70,7 @@ struct LyricsOffsetSheet: View {
                     .accessibilityLabel("Lyrics offset")
                     .accessibilityValue(LyricsOffsetBridge.format(offsetMs))
                     .accessibilityHint("Swipe up or down to adjust when the lyrics appear")
-                    stepButton("plus", label: "Later", delta: LyricsOffsetBridge.stepMs) {
+                    stepButton("plus", label: String(localized: "Later"), delta: LyricsOffsetBridge.stepMs) {
                         LyricsOffsetBridge.increase()
                     }
                 }
@@ -83,6 +87,21 @@ struct LyricsOffsetSheet: View {
 
                 Spacer(minLength: 0)
 
+                if hasBackdrop {
+                    VStack(spacing: 10) {
+                        Toggle("Animated Backdrop", isOn: $backdropEnabled)
+                        HStack(spacing: 16) {
+                            Text("Blur")
+                            Slider(value: $backdropBlur, in: 0...60, step: 5)
+                                .accessibilityLabel("Backdrop blur")
+                                .accessibilityValue("\(Int(backdropBlur)) points")
+                        }
+                        .disabled(!backdropEnabled)
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 20)
+                }
+
                 Text("""
                     This is a preference, not a per-track setting — the same lag \
                     applies to every track, so it is set once.
@@ -93,7 +112,7 @@ struct LyricsOffsetSheet: View {
                     .padding(.horizontal, 32)
                     .padding(.bottom, 20)
             }
-            .navigationTitle("Lyrics Offset")
+            .navigationTitle("Lyrics Timing")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -110,7 +129,7 @@ struct LyricsOffsetSheet: View {
         // `.presentationDragIndicator` are *for* — building a handle by hand
         // would be a second, worse implementation of a control the platform
         // already has, and one that would not animate with the sheet.
-        .presentationDetents([.height(340)])
+        .presentationDetents([.height(hasBackdrop ? 450 : 340)])
         .presentationDragIndicator(.visible)
         #endif
     }

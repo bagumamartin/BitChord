@@ -12,8 +12,9 @@ import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.MoodGenre
 import com.music.bitchord.data.model.MoodGenreSection
+import com.music.bitchord.data.model.RecapBadge
+import com.music.bitchord.data.model.RecapEntry
 import com.music.bitchord.data.model.RecapPage
-import com.music.bitchord.data.model.RecapPanel
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
@@ -141,7 +142,7 @@ object InnertubeParser {
         if (title.isBlank()) return null
         val subtitle = columns.getOrNull(1)
             .o("musicResponsiveListItemFlexColumnRenderer").o("text").runs()
-        if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
+        if (PageWords.mentionsVideo(title) || PageWords.mentionsVideo(subtitle)) return null
 
         return BrowseItem(
             browseId = browseId,
@@ -188,12 +189,10 @@ object InnertubeParser {
                 column.o("musicResponsiveListItemFixedColumnRenderer")
                     .o("text").runs().takeIf { it.matches(DURATION) }
             }
-        val rowType = parts.firstOrNull { it.lowercase() in TYPE_WORDS }?.lowercase()
+        val rowType = parts.firstOrNull()?.let(PageWords::kind)
         // A track row on an album lists its play count where a search row
         // lists the artist, so a segment that reads as a tally is no credit.
-        val artist = parts.firstOrNull {
-            !it.matches(DURATION) && it.lowercase() !in TYPE_WORDS && !it.matches(TALLY)
-        }
+        val artist = creditIn(parts)
 
         // The artist/album names in the subtitle carry browse endpoints; pull
         // them out so rows know where their pages are.
@@ -234,7 +233,60 @@ object InnertubeParser {
             setVideoId = renderer.o("playlistItemData").s("playlistSetVideoId"),
             isVideo = rowType == "video" || (videoType ?: thumbnails.isNotSquare()),
             isExplicit = renderer.hasExplicitBadge(),
+            // The "Remove from history" feedback token on a history row's menu.
+            feedbackToken = extractFeedbackToken(renderer),
         )
+    }
+
+    /**
+     * The "Remove from history" feedback token on a history row's menu, or
+     * null. Only accepts items with icon type REMOVE_FROM_HISTORY or DELETE.
+     * Port of upstream's `extractFeedbackToken`.
+     */
+    private fun extractFeedbackToken(renderer: JsonObject): String? {
+        val items = renderer.o("menu")?.o("menuRenderer")?.a("items") ?: return null
+
+        for (item in items) {
+            val rendererKey = (item as? JsonObject)?.keys?.firstOrNull() ?: continue
+            // Skip toggle items (like, dislike, library add/remove, etc.)
+            if (rendererKey == "toggleMenuServiceItemRenderer") continue
+
+            val service = item.o("menuServiceItemRenderer") ?: continue
+
+            // Check icon type — accept both the old DELETE and the current REMOVE_FROM_HISTORY.
+            val iconType = service.o("icon")?.s("iconType")
+                ?: service.o("defaultIcon")?.s("iconType")
+            if (iconType != "DELETE" && iconType != "REMOVE_FROM_HISTORY") continue
+
+            // Find the token at any depth inside this item's subtree.
+            return findFeedbackTokenInSubtree(service)
+        }
+
+        return null
+    }
+
+    /**
+     * Search [root]'s subtree for a `feedbackEndpoint.feedbackToken` string
+     * at any depth. JSON trees have no cycles, so unbounded recursion is safe.
+     */
+    private fun findFeedbackTokenInSubtree(root: JsonElement?): String? {
+        if (root == null) return null
+        if (root is JsonObject) {
+            val fe = root["feedbackEndpoint"] as? JsonObject ?: let {
+                for (value in root.values) {
+                    findFeedbackTokenInSubtree(value)?.let { return it }
+                }
+                return null
+            }
+            val token = fe["feedbackToken"] as? JsonPrimitive ?: return null
+            return token.contentOrNull?.takeIf { it.isNotBlank() }
+        }
+        if (root is JsonArray) {
+            for (element in root) {
+                findFeedbackTokenInSubtree(element)?.let { return it }
+            }
+        }
+        return null
     }
 
     /** The artist / album pages a run list links out to, and their names. */
@@ -282,15 +334,15 @@ object InnertubeParser {
         val parts = lines.flatMap { line ->
             line.joinToString("") { it.s("text").orEmpty() }.split(" • ").map(String::trim)
         }
-        if (parts.none { it.lowercase() in RELEASE_WORDS }) return Credits()
+        if (parts.none(PageWords::isRelease)) return Credits()
 
         val credits = creditsOf(lines.flatten())
         if (credits.artistName?.isNotBlank() == true) return credits
         // An artist YouTube has no page for is named in the same line
         // without a link to follow, leaving the name as the only lead.
         val name = parts.firstOrNull {
-            it.isNotBlank() && it.lowercase() !in TYPE_WORDS && !it.matches(TALLY) &&
-                !it.matches(YEAR) && !it.matches(DURATION)
+            it.isNotBlank() && PageWords.kind(it) == null && !PageWords.isTally(it) &&
+                !PageWords.isYear(it) && !it.matches(DURATION)
         }
         return credits.copy(artistName = name)
     }
@@ -410,76 +462,43 @@ object InnertubeParser {
     }
 
     /**
-     * YouTube Music's real "Your Recap" page (`FEmusic_listening_review`).
+     * The listener's own Recaps page (`FErecap_landing` on www.youtube.com).
      *
-     * The endpoint's header is either a `HighlightsCarousel` (one or more story
-     * panels, reached through a `musicElementHeaderRenderer`/`elementRenderer`
-     * chain) or a plain `MusicHeader`; the sections are ordinary carousel/plain
-     * shelves, sometimes wrapped in `itemSectionRenderer`s. Both shapes are read
-     * here so a signed-in account sees whatever recaps YouTube actually
-     * published — current year, older years, several highlight collections —
-     * without any locally generated substitute.
+     * The page carries three groups, told apart by structure and artwork
+     * address rather than by words — every text on it is in the listener's
+     * language:
+     *
+     *  - a `horizontalShelfViewModel` of `lockupViewModel`s whose artwork is
+     *    served from `gstatic.com/music/listening_review/`: the listener's own
+     *    Recaps (the year, the seasons, past years);
+     *  - a `horizontalShelfViewModel` of `trophyViewModel`s: the monthly
+     *    "Top Listener" badges;
+     *  - a `gridShelfViewModel` of `lockupViewModel`s with artwork on ytimg:
+     *    the public playlists YouTube puts beside them.
+     *
+     * A listener with nothing gets a page without the first group, and the
+     * result is simply empty. YouTube's order is kept; duplicates are dropped
+     * by browse id.
      */
     fun parseRecap(response: JsonObject): RecapPage {
-        val header = response["header"]
-        val panels = recapPanels(header)
-        // Walk the page body in document order rather than only the tab's
-        // direct children: recap sections can sit inside itemSectionRenderer
-        // wrappers, and the header must not contribute shelves.
-        val body = response["contents"] ?: response
-        val shelves = parseHomeContinuation(body)
-            .distinctBy { it.title.trim().lowercase() }
+        val recaps = mutableListOf<RecapEntry>()
+        val badges = mutableListOf<RecapBadge>()
+        val popular = mutableListOf<ShelfItem>()
 
-        var title = panels.firstOrNull { it.title.isNotBlank() }?.title.orEmpty()
-        var subtitle = panels.firstOrNull { it.strapline.isNotBlank() }?.strapline.orEmpty()
-        var description = panels.firstOrNull { it.description.isNotBlank() }?.description.orEmpty()
-        var coverUrl = panels.firstNotNullOfOrNull { it.thumbnailUrl ?: it.backgroundUrl }
-
-        if (header != null) {
-            val musicHeader = collectRenderers(header, "musicHeaderRenderer").firstOrNull()
-            if (musicHeader != null) {
-                if (title.isBlank()) title = textValue(musicHeader["title"])
-                if (subtitle.isBlank()) {
-                    subtitle = textValue(musicHeader["subtitle"])
-                        .ifBlank { textValue(musicHeader["strapline"]) }
-                }
-                if (description.isBlank()) description = textValue(musicHeader["description"])
-                if (coverUrl == null) {
-                    coverUrl = imageUrl(musicHeader.o("thumbnail")?.get("image"))
-                        ?: imageUrl(musicHeader["thumbnail"])
-                }
-            }
-        }
-
-        return RecapPage(
-            title = title,
-            subtitle = subtitle,
-            description = description,
-            coverUrl = coverUrl,
-            panels = panels,
-            shelves = shelves,
-        )
-    }
-
-    private fun recapPanels(root: JsonElement?): List<RecapPanel> {
-        if (root == null) return emptyList()
-        val out = mutableListOf<RecapPanel>()
         fun walk(node: JsonElement) {
             when (node) {
                 is JsonObject -> {
-                    val panels = node["panels"] as? JsonArray
-                    if (panels != null) {
-                        val parsed = panels.mapNotNull(::recapPanel)
-                        // `panels` arrays elsewhere (e.g. a shelf's column layout)
-                        // are not story panels; a story panel carries at least one
-                        // of the editorial fields or a destination.
-                        if (parsed.isNotEmpty() && parsed.any {
-                                it.title.isNotBlank() || it.strapline.isNotBlank() ||
-                                    it.description.isNotBlank() || it.thumbnailUrl != null ||
-                                    it.backgroundUrl != null || it.browseId != null ||
-                                    it.videoId != null
-                            }) {
-                            out.addAll(parsed)
+                    node.o("horizontalShelfViewModel")?.a("items")?.forEach { item ->
+                        item.o("lockupViewModel")?.let { lockup ->
+                            recapEntry(lockup)?.let(recaps::add)
+                        }
+                        item.o("trophyViewModel")?.let { trophy ->
+                            recapBadge(trophy)?.let(badges::add)
+                        }
+                    }
+                    node.o("gridShelfViewModel")?.a("contents")?.forEach { item ->
+                        item.o("lockupViewModel")?.let { lockup ->
+                            popularItem(lockup)?.let(popular::add)
                         }
                     }
                     node.values.forEach(::walk)
@@ -488,114 +507,151 @@ object InnertubeParser {
                 else -> Unit
             }
         }
-        walk(root)
-        return out.distinctBy { listOf(it.title, it.strapline, it.browseId, it.videoId, it.thumbnailUrl).joinToString("|") }
+        walk(response)
+
+        return RecapPage(
+            recaps = recaps.distinctBy { it.browseId },
+            badges = badges,
+            popular = popular.distinctBy { it.browseId ?: it.title },
+        )
     }
 
-    private fun recapPanel(element: JsonElement): RecapPanel? {
-        val panel = element as? JsonObject ?: return null
-        val thumbnailUrl = imageUrl(panel.o("thumbnail")?.get("image"))
-            ?: imageUrl(panel["thumbnail"])
-            ?: imageUrl(panel["image"])
-        val background = panel.o("backgroundImage")
-        val backgroundUrl = imageUrl(background?.get("image"))
-            ?: imageUrl(background?.get("gradientImage"))
-        val endpoint = recapPanelEndpoint(panel)
-        val cta = panel.o("cta")
-        val ctaTitle = textValue(cta?.get("title")).ifBlank { null }
-        val title = textValue(panel["title"]).ifBlank { textValue(panel["caption"]) }
-        val strapline = textValue(panel["strapline"])
-        val description = textValue(panel["description"]).ifBlank { textValue(panel["bodyText"]) }
-        if (title.isBlank() && strapline.isBlank() && description.isBlank() &&
-            thumbnailUrl == null && backgroundUrl == null &&
-            endpoint.browseId == null && endpoint.videoId == null
-        ) return null
-        return RecapPanel(
+    /** The artwork host that marks a lockup as one of the listener's own Recaps. */
+    private const val RECAP_ART_HOST = "gstatic.com/music/listening_review/"
+
+    private fun recapEntry(lockup: JsonObject): RecapEntry? {
+        val thumbnail = lockup.o("contentImage")
+            ?.o("collectionThumbnailViewModel")
+            ?.o("primaryThumbnail")
+            ?.o("thumbnailViewModel")
+        val coverUrl = thumbnail?.o("image")?.a("sources")?.best()
+        // Only lockups whose artwork YouTube serves from the listening-review
+        // host are the listener's own Recaps; the same lockup shape with ytimg
+        // artwork is a public playlist and belongs to [popularItem].
+        if (coverUrl?.contains(RECAP_ART_HOST) != true) return null
+        val metadata = lockup.o("metadata")?.o("lockupMetadataViewModel")
+        val title = metadata?.o("title")?.s("content").orEmpty()
+        val browseId = recapBrowseId(lockup, metadata) ?: return null
+        val songCount = thumbnail?.a("overlays")
+            ?.firstNotNullOfOrNull { overlay ->
+                overlay.o("thumbnailOverlayBadgeViewModel")?.a("thumbnailBadges")
+                    ?.firstOrNull()?.o("thumbnailBadgeViewModel")?.s("text")
+            }
+            ?.let { text -> Regex("""\d+""").find(text)?.value?.toIntOrNull() }
+        val color = thumbnail?.o("backgroundColor")?.s("lightTheme")?.toLongOrNull()
+        val artName = coverUrl.substringAfterLast('/')
+        val yearly = artName.startsWith("YEARLY_REVIEW")
+        val year = recapYear(artName, title)
+        return RecapEntry(
             title = title,
-            strapline = strapline,
-            description = description,
-            thumbnailUrl = thumbnailUrl,
-            backgroundUrl = backgroundUrl,
-            browseId = endpoint.browseId,
-            params = endpoint.params,
-            videoId = endpoint.videoId,
-            ctaTitle = ctaTitle,
+            browseId = browseId,
+            coverUrl = coverUrl,
+            songCount = songCount,
+            year = year,
+            yearly = yearly,
+            color = color,
         )
     }
 
-    private data class Endpoint(
-        val browseId: String? = null,
-        val params: String? = null,
-        val videoId: String? = null,
-    ) {
-        val isEmpty: Boolean get() = browseId == null && videoId == null
-    }
-
-    private fun recapPanelEndpoint(panel: JsonObject): Endpoint {
-        val candidates: List<JsonElement?> = listOf(
-            panel["textOnTap"],
-            panel.o("cta")?.get("onTap"),
-            panel.o("cta")?.get("endpoint"),
-            panel.o("cta"),
-            panel.o("thumbnail")?.get("onTap"),
-            panel.o("thumbnail")?.get("onLongPress"),
-            panel.o("backgroundImage")?.get("endpoint"),
-            (panel["actionButtons"] as? JsonArray)?.firstOrNull()?.o("onTap"),
-        )
-        candidates.forEach { candidate ->
-            val endpoint = endpointOf(candidate)
-            if (!endpoint.isEmpty) return endpoint
-        }
-        return Endpoint()
-    }
-
-    private fun endpointOf(node: JsonElement?): Endpoint {
-        val obj = node as? JsonObject ?: return Endpoint()
-        obj.o("browseEndpoint")?.let { browse ->
-            val id = browse.s("browseId")?.takeIf { it.isNotBlank() } ?: return@let
-            return Endpoint(browseId = id, params = browse.s("params")?.takeIf { it.isNotBlank() })
-        }
-        sequenceOf("watchEndpoint", "reelWatchEndpoint", "playerEndpoint").forEach { key ->
-            obj.o(key)?.let { watch ->
-                val id = watch.s("videoId")?.takeIf { it.isNotBlank() } ?: return@let
-                return Endpoint(videoId = id)
+    /**
+     * The playlist browse id behind a lockup: the "View full playlist" row's
+     * browse endpoint when the response carries one, else the content id with
+     * the playlist prefix.
+     */
+    private fun recapBrowseId(lockup: JsonObject, metadata: JsonObject?): String? {
+        val rows = metadata?.o("metadata")?.o("contentMetadataViewModel")?.a("metadataRows").orEmpty()
+        for (row in rows) {
+            for (part in row.a("metadataParts").orEmpty()) {
+                for (run in part.o("text")?.a("commandRuns").orEmpty()) {
+                    val id = run.o("onTap")?.o("innertubeCommand")
+                        ?.o("browseEndpoint")?.s("browseId")
+                    // The author's line links to a channel, which is not the playlist.
+                    if (id != null && id.startsWith("VL")) return id
+                }
             }
         }
-        sequenceOf("navigationEndpoint", "clickCommand", "onTap", "onLongPress").forEach { key ->
-            val nested = endpointOf(obj[key])
-            if (!nested.isEmpty) return nested
-        }
-        obj.o("commandExecutorCommand").a("commands")?.forEach { command ->
-            val nested = endpointOf(command)
-            if (!nested.isEmpty) return nested
-        }
-        obj.s("browseId")?.takeIf { it.isNotBlank() }?.let {
-            return Endpoint(browseId = it, params = obj.s("params")?.takeIf { p -> p.isNotBlank() })
-        }
-        obj.s("videoId")?.takeIf { it.isNotBlank() }?.let { return Endpoint(videoId = it) }
-        return Endpoint()
+        return lockup.s("contentId")?.takeIf { it.isNotBlank() }?.let { "VL$it" }
     }
 
-    private fun textValue(element: JsonElement?): String = when (element) {
-        is JsonPrimitive -> element.contentOrNull.orEmpty()
-        is JsonObject -> element.runs()
-            .ifBlank { element.s("simpleText").orEmpty() }
-            .ifBlank { element.s("text").orEmpty() }
-        else -> ""
+    /**
+     * The year a Recap belongs to: the `_20dd` segment in the artwork's file
+     * name first (YEARLY_REVIEW_2026_… → 2026), then a four-digit year or a
+     * `'dd` in the title, and null when neither names one.
+     */
+    private fun recapYear(artName: String, title: String): Int? {
+        Regex("""_((?:19|20)\d{2})(?:_|\.)""").find(artName)?.let {
+            it.groupValues[1].toIntOrNull()?.let { year -> return year }
+        }
+        Regex("""\b((?:19|20)\d{2})\b""").find(title)?.let {
+            it.groupValues[1].toIntOrNull()?.let { year -> return year }
+        }
+        Regex("""'(\d{2})\b""").find(title)?.let {
+            it.groupValues[1].toIntOrNull()?.let { dd -> return 2000 + dd }
+        }
+        return null
     }
 
-    private fun imageUrl(element: JsonElement?): String? {
-        if (element == null) return null
-        return when (element) {
-            is JsonObject -> element.a("thumbnails").best()
-                ?: element.a("sources").best()
-                ?: element.s("url")
-                ?: element.o("image")?.let(::imageUrl)
-                ?: element.o("musicThumbnailRenderer")?.let(::imageUrl)
-                ?: element.o("thumbnail")?.let(::imageUrl)
-            is JsonArray -> element.best()
-            else -> null
+    private fun recapBadge(trophy: JsonObject): RecapBadge? {
+        val data = trophy.o("trophyData") ?: return null
+        val title = data.o("title")?.s("content").orEmpty()
+        if (title.isBlank()) return null
+        val detail = data.o("subtitle")?.s("content").orEmpty()
+        val date = data.o("earnTime")?.s("content").orEmpty()
+        val imageUrl = data.o("lightThemedTrophyImage")?.a("sources")?.best()
+            ?: data.o("darkThemedTrophyImage")?.a("sources")?.best()
+        val badgeUrl = data.o("secondaryImage")?.a("sources")?.best()
+        // The artist channel link, when the response carries one — looked for
+        // by structure (a browse endpoint with a channel id), never by words.
+        val artistBrowseId = findChannelBrowseId(trophy)
+        return RecapBadge(
+            title = title,
+            detail = detail,
+            date = date,
+            imageUrl = imageUrl,
+            badgeUrl = badgeUrl,
+            artistBrowseId = artistBrowseId,
+        )
+    }
+
+    /** The first `UC…` browse id anywhere in the subtree, if there is one. */
+    private fun findChannelBrowseId(root: JsonElement?): String? {
+        if (root is JsonObject) {
+            val direct = root.o("browseEndpoint")?.s("browseId")
+            if (direct != null && direct.startsWith("UC")) return direct
+            for (value in root.values) {
+                val found = findChannelBrowseId(value)
+                if (found != null) return found
+            }
+        } else if (root is JsonArray) {
+            for (value in root) {
+                val found = findChannelBrowseId(value)
+                if (found != null) return found
+            }
         }
+        return null
+    }
+
+    /** A public playlist from the page's grid shelf, as an ordinary shelf card. */
+    private fun popularItem(lockup: JsonObject): ShelfItem? {
+        val thumbnail = lockup.o("contentImage")
+            ?.o("collectionThumbnailViewModel")
+            ?.o("primaryThumbnail")
+            ?.o("thumbnailViewModel")
+        val coverUrl = thumbnail?.o("image")?.a("sources")?.best()
+        val metadata = lockup.o("metadata")?.o("lockupMetadataViewModel")
+        val title = metadata?.o("title")?.s("content").orEmpty()
+        if (title.isBlank()) return null
+        val browseId = recapBrowseId(lockup, metadata)
+        val subtitle = metadata?.o("metadata")?.o("contentMetadataViewModel")
+            ?.a("metadataRows")?.firstOrNull()
+            ?.a("metadataParts")?.firstOrNull()
+            ?.o("text")?.s("content").orEmpty()
+        return ShelfItem(
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = coverUrl,
+            browseId = browseId,
+        )
     }
 
     /**
@@ -691,7 +747,7 @@ object InnertubeParser {
         // A shelf billed as videos ("Video charts", "Recommended music videos")
         // keeps the videos it can play and loses the video compilations, which
         // open onto pages with nothing on them.
-        val items = if (VIDEO_WORD.containsMatchIn(title)) parsed.filter { it.videoId != null } else parsed
+        val items = if (PageWords.mentionsVideo(title)) parsed.filter { it.videoId != null } else parsed
         if (items.isEmpty()) return null
         val shelfTitle = title.ifBlank { "For you" }
         val fromList = contents.firstOrNull().o("musicResponsiveListItemRenderer") != null
@@ -845,7 +901,7 @@ object InnertubeParser {
             !resolvedBrowseId.startsWith("PL") &&
             !resolvedBrowseId.startsWith("MPRE") &&
             !resolvedBrowseId.startsWith("UC") &&
-            (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle))
+            (PageWords.mentionsVideo(title) || PageWords.mentionsVideo(subtitle))
         ) {
             return null
         }
@@ -1098,6 +1154,27 @@ object InnertubeParser {
         )
     }
 
+    /** Whether a playlist or album page is there at all: its header, or its rows. */
+    fun hasCollection(root: JsonElement): Boolean =
+        parsePlaylistShelf(root) != null || parseBrowseHeader(root) != null || collectSongsDeep(root).isNotEmpty()
+
+    /** What a page is made of, by the names of its parts and nothing it says. */
+    fun outline(root: JsonElement): String {
+        val names = LinkedHashSet<String>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonObject -> node.forEach { (name, value) ->
+                    if (name.endsWith("Renderer") || name.endsWith("ViewModel") || name.endsWith("Action")) names += name
+                    walk(value)
+                }
+                is JsonArray -> node.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return names.take(24).joinToString(",")
+    }
+
     /**
      * The editorial blurb YouTube Music writes for a release or an artist —
      * "About the album" / "About the artist". Arrives as its own shelf
@@ -1141,7 +1218,9 @@ object InnertubeParser {
                 albumName = credits.albumName,
                 // A catalogue track is credited "Artist • Album • Year"; the
                 // matching music video is "Artist • 417M views • 2.4M likes".
-                isVideo = byline.any { it.contains("views", ignoreCase = true) },
+                // The byline only decides where YouTube states no type.
+                isVideo = renderer.musicVideoType().asVideoOrNull()
+                    ?: byline.any(PageWords::isTally),
                 isExplicit = renderer.hasExplicitBadge(),
             )
         }
@@ -1363,12 +1442,10 @@ object InnertubeParser {
         val subtitle = subtitleRuns.joinToString("") { it.s("text").orEmpty() }
         val parts = subtitle.split(" • ").filter { it.isNotBlank() }
         val duration = parts.lastOrNull()?.takeIf { it.matches(DURATION) }
-        val rowType = parts.firstOrNull { it.lowercase() in TYPE_WORDS }?.lowercase()
+        val rowType = parts.firstOrNull()?.let(PageWords::kind)
         val credits = creditsOf(subtitleRuns)
         val creditedArtists = artistNamesFromRuns(subtitleRuns)
-        val artist = parts.firstOrNull {
-            !it.matches(DURATION) && it.lowercase() !in TYPE_WORDS && !it.matches(TALLY)
-        }
+        val artist = creditIn(parts)
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
 
@@ -1432,7 +1509,7 @@ object InnertubeParser {
         val subtitle = renderer.o("subtitle").runs()
         // A card whose own title or subtitle says "video" is a video, and the
         // mixed page is music-only.
-        if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
+        if (PageWords.mentionsVideo(title) || PageWords.mentionsVideo(subtitle)) return null
         return BrowseItem(
             browseId = browseId,
             title = title,
@@ -1478,9 +1555,16 @@ object InnertubeParser {
      */
     fun artistFromSubtitle(subtitle: String): String {
         val parts = subtitle.split(" • ").map(String::trim).filter { it.isNotBlank() }
-        return parts.firstOrNull {
-            it.lowercase() !in TYPE_WORDS && !it.matches(TALLY) && !it.matches(DURATION)
-        } ?: subtitle
+        return creditIn(parts) ?: subtitle
+    }
+
+    /**
+     * The first segment that can be a name. The kind of row ("Song") is only
+     * ever the first one, so an artist called "Film" further along is kept.
+     */
+    private fun creditIn(parts: List<String>): String? {
+        val afterKind = if (parts.firstOrNull()?.let(PageWords::kind) != null) parts.drop(1) else parts
+        return afterKind.firstOrNull { !it.matches(DURATION) && !PageWords.isTally(it) }
     }
 
     private fun browseTypeOf(pageType: String): BrowseType = when {
@@ -1489,17 +1573,6 @@ object InnertubeParser {
         "ARTIST" in pageType -> BrowseType.ARTIST
         else -> BrowseType.OTHER
     }
-
-    private val TALLY = Regex(
-        """[\d.,]+\s*[KMB]?\s+(plays|views|likes|songs|tracks|subscribers|""" +
-            """hours?|minutes?|seconds?)\b.*""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val TYPE_WORDS = setOf(
-        "song", "video", "album", "single", "ep", "artist",
-        "playlist", "podcast", "episode",
-    )
-    private val VIDEO_WORD = Regex("""\bvideos?\b""", RegexOption.IGNORE_CASE)
 
     /**
      * Whether this element carries an explicit-content badge, or null if it says
@@ -1529,8 +1602,6 @@ object InnertubeParser {
         }
         return if (explicit) true else null
     }
-    private val YEAR = Regex("""\d{4}""")
-    private val RELEASE_WORDS = setOf("album", "single", "ep")
     private val HEADER_RENDERERS = listOf(
         "musicResponsiveHeaderRenderer",
         "musicDetailHeaderRenderer",

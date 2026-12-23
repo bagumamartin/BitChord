@@ -107,17 +107,15 @@ class ProxyHttpClientsTest {
         }
     }
 
-    @Test fun socks5RouteFailsClosedAsUnsupported() = withFixture {
-        ProxyRouter.setSourceRoutes(listOf(
-            SourceRoute(
-                "s1", "addon.example", ProxyMode.CUSTOM,
-                httpProxy().copy(protocol = ProxyProtocol.SOCKS5),
-            ),
-        ))
-        assertFailsWith<ProxyConfigurationException> {
-            cache.clientFor("https://addon.example/manifest.json")
-        }
-        assertTrue(built.isEmpty(), "no client may be built for an unsupported route")
+    @Test fun socks5RouteGetsItsOwnClientAndNeverTheDirectOne() = withFixture {
+        val socks = httpProxy().copy(protocol = ProxyProtocol.SOCKS5)
+        ProxyRouter.setSourceRoutes(listOf(SourceRoute("s1", "addon.example", ProxyMode.CUSTOM, socks)))
+        val viaSocks = cache.clientFor("https://addon.example/manifest.json")
+        assertEquals(listOf(socks), built)
+
+        // Same endpoint, other protocol: not the same route.
+        ProxyRouter.setSourceRoutes(listOf(SourceRoute("s1", "addon.example", ProxyMode.CUSTOM, httpProxy())))
+        assertNotSame(viaSocks, cache.clientFor("https://addon.example/manifest.json"))
     }
 
     @Test fun invalidateDropsCachedClientsSoAnOldRouteCannotServeANewOne() = withFixture {

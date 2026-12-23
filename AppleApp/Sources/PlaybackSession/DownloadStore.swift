@@ -47,6 +47,11 @@ final class DownloadStore {
         var accountId: String
         var title: String
         var requests: [String]
+        /// Songs the listener deleted by hand out of this collection, by entry
+        /// key. The sync skips them so a deletion is not undone by the next
+        /// check; a hand download of the song or the whole collection clears
+        /// the mark. Optional so index files written before this field decode.
+        var removedEntryKeys: [String]? = nil
     }
     struct Asset: Codable {
         var id: String
@@ -75,6 +80,11 @@ final class DownloadStore {
         var jobs: [Job] = []
         var migrated = false
         var pendingDeletes: Set<String>? = nil
+        /// Request id -> the entry key of the song it was filed for. Lets the
+        /// sync compare songs by identity rather than by request id, so a
+        /// quality change cannot make a saved song look new or file it twice.
+        /// Optional so index files written before this field decode.
+        var requestEntryKeys: [String: String]? = nil
     }
     private var index = Index()
     @ObservationIgnored private var historyOriginsByPath: [String: String]?
@@ -95,12 +105,15 @@ final class DownloadStore {
     private var transferring: Set<String> = []
     private var leasePaths: Set<String> = []
     private var timer: Timer?
+    @ObservationIgnored private var idleTicks = 0
     private var syncs: Set<String> = []
     private var writable = true
     private let backend: any DownloadBackend
     private let workersEnabled: Bool
     private var verified: [String: Date] = [:]
     private var artworkBackfills: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var songsByPathCache: [String: QueueEntry]?
+    @ObservationIgnored private var sharpenedCovers: Set<String> = []
     var activeCount: Int { jobs.filter { $0.status == .queued || $0.status == .running }.count }
     var failedCount: Int { jobs.filter { $0.status == .failed }.count }
     var completedCount: Int { jobs.filter { $0.status == .done }.count }
@@ -134,6 +147,7 @@ final class DownloadStore {
                 case .success(let restoredIndex):
                     self.index = restoredIndex
                     self.historyOriginsByPath = nil
+                    self.songsByPathCache = nil
                     self.jobs = Self.recoveredJobs(restoredIndex.jobs)
                     self.writable = true
                     self.reconcileRecoveredJobs()
@@ -145,9 +159,7 @@ final class DownloadStore {
                 let actions = self.restoreActions; self.restoreActions.removeAll()
                 actions.forEach { $0() }
                 self.refresh()
-                self.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.pump(); self?.prune() }
-                }
+                self.timer = Self.workTimer { [weak self] in self?.workTick() }
                 self.pump()
             }
             return
@@ -169,11 +181,27 @@ final class DownloadStore {
         refreshDownloadedEntryKeys()
         if startWorker {
             refresh()
-            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.pump(); self?.prune() }
-            }
+            timer = Self.workTimer { [weak self] in self?.workTick() }
             pump()
         }
+    }
+
+    private static func workTimer(_ tick: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            Task { @MainActor in tick() }
+        }
+        timer.tolerance = 0.5
+        return timer
+    }
+
+    /// Every change prunes by itself; the timer only starts queued jobs and
+    /// retries a file that was in use, so an idle app sweeps once a minute.
+    private func workTick() {
+        pump()
+        idleTicks += 1
+        guard idleTicks >= 30 || activeCount > 0 else { return }
+        idleTicks = 0
+        prune()
     }
 
     func waitUntilReady() async { await restoreTask?.value }
@@ -277,6 +305,7 @@ final class DownloadStore {
     }
     private func persist() {
         historyOriginsByPath = nil
+        songsByPathCache = nil
         guard writable else { return }
         index.jobs = jobs
         refreshActivities()
@@ -288,6 +317,12 @@ final class DownloadStore {
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
     }
     private func requestId(_ entry: QueueEntry, quality: String) -> String { Self.digest(entry.source + "|" + entry.id + "|" + quality) }
+    /// Remembers which song a request id was filed for, so the sync can compare
+    /// by identity across quality changes.
+    private func noteRequestEntry(_ requestId: String, _ entry: QueueEntry) {
+        if index.requestEntryKeys == nil { index.requestEntryKeys = [:] }
+        index.requestEntryKeys?[requestId] = entryKey(entry)
+    }
     func isDownloaded(_ entry: QueueEntry) -> Bool {
         downloadedEntryKeys.contains(entryKey(entry))
     }
@@ -371,6 +406,7 @@ final class DownloadStore {
                 if FileManager.default.fileExists(atPath: OfflineArtworkStore.coverURL(audioPath: asset.path).path) { self?.refresh() }
             }
         }
+        sharpenCovers(assets)
         let id = UUID(); refreshID = id
         refreshTask?.cancel()
         let bindings = index.bindings
@@ -398,6 +434,26 @@ final class DownloadStore {
             storedBytesByRequest = requestSizes
             downloadedBytes = totalBytes
             onChange?()
+        }
+    }
+    /// Downloads made from a list used to keep the list's thumbnail as their
+    /// cover. Fetches a full one for each, once, one after another.
+    private func sharpenCovers(_ assets: [Asset]) {
+        guard workersEnabled, NetworkQuality.shared.connected, !NetworkQuality.shared.metered else { return }
+        let waiting = assets.filter {
+            $0.managed && !sharpenedCovers.contains($0.id) && $0.entry.thumbnailUrl?.hasPrefix("http") == true
+        }
+        guard !waiting.isEmpty else { return }
+        sharpenedCovers.formUnion(waiting.map(\.id))
+        Task(priority: .utility) {
+            var changed = false
+            for asset in waiting {
+                let before = await OfflineArtworkStore.shared.pixels(audioPath: asset.path) ?? 0
+                guard before < OfflineArtwork.coverPixels else { continue }
+                await OfflineArtwork.preserve(asset.entry, audioPath: asset.path)
+                if await OfflineArtworkStore.shared.pixels(audioPath: asset.path) ?? 0 > before { changed = true }
+            }
+            if changed { refresh() }
         }
     }
     func waitForRefresh() async { await refreshTask?.value }
@@ -438,6 +494,28 @@ final class DownloadStore {
         }
         return historyOriginsByPath?[path] ?? historyOriginsByPath?[canonicalPath(path)]
     }
+    /// The song a downloaded file came from, for an entry that only names the
+    /// file. As the song it has its animated art, video, artist and album; it
+    /// still plays from the file, which is found again by the same song.
+    func identified(_ entry: QueueEntry) -> QueueEntry {
+        guard entry.isLocal, entry.source.hasPrefix("/"),
+              let song = songsByPath[canonicalPath(entry.source)] else { return entry }
+        return song
+    }
+    /// Read once per row on every redraw of a list, so it is kept, not searched.
+    private var songsByPath: [String: QueueEntry] {
+        if let kept = songsByPathCache { return kept }
+        var songs: [String: QueueEntry] = [:]
+        for asset in index.assets.values where asset.managed && !asset.entry.isLocal {
+            var song = asset.entry
+            song.contextOrder = nil
+            song.setVideoId = nil
+            song.fromAutoplay = false
+            songs[canonicalPath(asset.path)] = song
+        }
+        songsByPathCache = songs
+        return songs
+    }
     func retainPlayback(paths: Set<String>) { leasePaths = Set(paths.map(canonicalPath)); prune() }
     func progress(_ owner: Owner) -> String {
         let done = owner.requests.filter { id in index.bindings[id].flatMap { index.assets[$0] }.map(valid) ?? false }.count
@@ -451,11 +529,23 @@ final class DownloadStore {
         if afterRestore({ _ = self.download(entry) }) { return .started }
         guard writable else { return .ignoredLocalTrack }
         guard !entry.isLocal else { return .ignoredLocalTrack }
+        // A hand download takes the song back: clear any deleted-by-hand mark.
+        clearRemovedMark(entryKey(entry))
         let quality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
         let id = requestId(entry, quality: quality)
         index.owners["single:" + id] = Owner(id: "single:" + id, browseId: nil, accountId: "", title: entry.title, requests: [id])
         let result = enqueue(entry, quality: quality)
         persist(); pump(); return result
+    }
+    /// Clears a deleted-by-hand mark wherever it was set — the listener asked
+    /// for this song again by hand.
+    private func clearRemovedMark(_ key: String) {
+        for id in Array(index.owners.keys) {
+            guard var owner = index.owners[id], var removed = owner.removedEntryKeys, removed.contains(key) else { continue }
+            removed.removeAll { $0 == key }
+            owner.removedEntryKeys = removed.isEmpty ? nil : removed
+            index.owners[id] = owner
+        }
     }
     private func enqueue(_ entry: QueueEntry, quality: String) -> RequestResult {
         let id = requestId(entry, quality: quality)
@@ -464,12 +554,14 @@ final class DownloadStore {
             var keys = existing.entryKeys ?? []
             keys.insert(entryKey(entry))
             existing.entryKeys = keys; index.assets[existing.id] = existing
+            noteRequestEntry(id, entry)
             refreshDownloadedEntryKeys()
             return .alreadyExists
         }
         if jobs.contains(where: { $0.id == id && ($0.status == .queued || $0.status == .running) }) { return .alreadyExists }
         jobs.removeAll { $0.id == id }
         jobs.append(Job(id: id, runID: UUID().uuidString, title: entry.title, status: .queued, entry: entry, quality: quality))
+        noteRequestEntry(id, entry)
         return .started
     }
     func hasCollection(_ browseId: String) -> Bool { index.owners[collectionId(browseId)] != nil }
@@ -521,7 +613,245 @@ final class DownloadStore {
             return .started
         } catch { PlaybackDebugLog.shared.record("collection refresh failed; previous membership retained: \(error)"); return .ignoredLocalTrack }
     }
-    func removeOwner(_ id: String) { if afterRestore({ self.removeOwner(id) }) { return }; index.owners.removeValue(forKey: id); persist(); prune(); refresh() }
+
+    // MARK: - Sync (DownloadSync)
+
+    /// What a sync check knows about one row of a collection's online copy.
+    enum SyncEntryState { case saved, queued, running, failed, none }
+
+    struct SyncCandidate {
+        let entry: QueueEntry
+        let entryKey: String
+        let state: SyncEntryState
+        /// The id to file or retry under: the existing filing when the queue
+        /// already knows this song under some (possibly old-quality) id.
+        let requestId: String
+    }
+
+    enum SyncAction { case joinRecord, enqueue, retry }
+
+    struct SyncPlannedEntry {
+        let entry: QueueEntry
+        let entryKey: String
+        let requestId: String
+        let action: SyncAction
+    }
+
+    /// The inputs the sync decision needs for one listing, read in one pass and
+    /// compared by song identity (entry key), never by request id: a quality
+    /// change must not make a saved, queued or failed song look new, and must
+    /// not file it a second time. Presence comes from the row index — no
+    /// hashing, no per-song path resolution.
+    func syncSnapshot(browseId: String, entries: [QueueEntry]) -> (title: String?, knownEntryKeys: Set<String>, removedEntryKeys: Set<String>, candidates: [SyncCandidate]) {
+        let quality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
+        let owner = index.owners[collectionId(browseId)]
+
+        // request id -> entry key, for the record's known set.
+        var keyByRequest: [String: String] = index.requestEntryKeys ?? [:]
+        var jobsById: [String: Job] = [:]
+        var jobByKey: [String: Job] = [:]
+        for job in jobs {
+            if jobsById[job.id] == nil { jobsById[job.id] = job }
+            let key = entryKey(job.entry)
+            if keyByRequest[job.id] == nil { keyByRequest[job.id] = key }
+            if jobByKey[key] == nil { jobByKey[key] = job }
+        }
+        var requestByKey: [String: String] = [:]
+        var assetIdByKey: [String: String] = [:]
+        for (requestId, assetId) in index.bindings {
+            guard let asset = index.assets[assetId] else { continue }
+            let keys = [entryKey(asset.entry)] + (asset.entryKeys ?? [])
+            if keyByRequest[requestId] == nil { keyByRequest[requestId] = keys[0] }
+            for key in keys {
+                if requestByKey[key] == nil { requestByKey[key] = requestId }
+                // Only files that are actually on disk count as saved.
+                if downloadedEntryKeys.contains(key), assetIdByKey[key] == nil { assetIdByKey[key] = assetId }
+            }
+        }
+        for job in jobs {
+            let key = entryKey(job.entry)
+            if requestByKey[key] == nil { requestByKey[key] = job.id }
+        }
+
+        let known = Set((owner?.requests ?? []).compactMap { keyByRequest[$0] })
+        let removed = Set(owner?.removedEntryKeys ?? [])
+        let candidates = entries.map { entry -> SyncCandidate in
+            let key = entryKey(entry)
+            let state: SyncEntryState
+            if let job = jobByKey[key] {
+                switch job.status {
+                case .queued: state = .queued
+                case .running: state = .running
+                case .failed: state = .failed
+                case .done: state = assetIdByKey[key] != nil ? .saved : .none
+                }
+            } else {
+                state = assetIdByKey[key] != nil ? .saved : .none
+            }
+            return SyncCandidate(entry: entry, entryKey: key, state: state,
+                                 requestId: requestByKey[key] ?? requestId(entry, quality: quality))
+        }
+        return (owner?.title, known, removed, candidates)
+    }
+
+    /// Applies one batch of a sync plan to a downloaded collection.
+    ///
+    /// Returns the request ids newly queued, or nil when the collection's
+    /// record is gone and `createIfMissing` is false — the listener removed it
+    /// mid-run, and it stays gone (only the first Liked Music fill may create
+    /// a record, and that permission is spent after the first batch).
+    ///
+    /// The record only ever grows: a row that left the online copy keeps its
+    /// file and its place, so a partial or failed read cannot take a download
+    /// off the device. Songs are compared by identity, so a quality change
+    /// neither double-files nor re-fetches them. `listingOrder` (the online
+    /// listing's entry keys, on a complete read only) reorders the record to
+    /// the playlist's own order, with songs no longer online kept after them.
+    /// Assets and jobs are pre-indexed once per batch so a 5,000-song fill does
+    /// not rescan the whole index per song.
+    @discardableResult
+    func applySyncEntries(browseId: String, title: String, planned: [SyncPlannedEntry], createIfMissing: Bool, listingOrder: [String]?) -> [String]? {
+        guard writable else { return [] }
+        let ownerId = collectionId(browseId), scope = accountId
+        let quality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
+        var owner = index.owners[ownerId]
+        if owner == nil {
+            guard createIfMissing else { return nil }
+            owner = Owner(id: ownerId, browseId: browseId, accountId: scope, title: title, requests: [])
+        }
+        guard var owner else { return nil }
+        // The account changed under the run: filing these rows now would write
+        // the previous account's list into the new account's collection.
+        guard owner.accountId == scope else { return nil }
+        if owner.title.isEmpty { owner.title = title }
+        if index.requestEntryKeys == nil { index.requestEntryKeys = [:] }
+
+        // Pre-indexed once per batch.
+        var jobIndexById: [String: Int] = [:]
+        var jobIndexByKey: [String: Int] = [:]
+        for (i, job) in jobs.enumerated() {
+            if jobIndexById[job.id] == nil { jobIndexById[job.id] = i }
+            let key = entryKey(job.entry)
+            if jobIndexByKey[key] == nil { jobIndexByKey[key] = i }
+        }
+        var assetIdByKey: [String: String] = [:]
+        for asset in index.assets.values {
+            let keys = [entryKey(asset.entry)] + (asset.entryKeys ?? [])
+            for key in keys where downloadedEntryKeys.contains(key) {
+                if assetIdByKey[key] == nil { assetIdByKey[key] = asset.id }
+            }
+        }
+        // Identities this record already names, under any request id.
+        var knownKeys = Set<String>()
+        for requestId in owner.requests {
+            if let key = index.requestEntryKeys?[requestId] { knownKeys.insert(key) }
+            else if let i = jobIndexById[requestId] { knownKeys.insert(entryKey(jobs[i].entry)) }
+            else if let assetId = index.bindings[requestId], let asset = index.assets[assetId] {
+                knownKeys.insert(entryKey(asset.entry))
+            }
+        }
+
+        var queued: [String] = []
+        for item in planned {
+            switch item.action {
+            case .joinRecord:
+                if knownKeys.contains(item.entryKey) || owner.requests.contains(item.requestId) { continue }
+                if let assetId = assetIdByKey[item.entryKey] {
+                    index.bindings[item.requestId] = assetId
+                    if var asset = index.assets[assetId] {
+                        var keys = asset.entryKeys ?? []
+                        keys.insert(item.entryKey)
+                        asset.entryKeys = keys
+                        index.assets[assetId] = asset
+                    }
+                }
+                owner.requests.append(item.requestId)
+                index.requestEntryKeys?[item.requestId] = item.entryKey
+                knownKeys.insert(item.entryKey)
+            case .enqueue:
+                if knownKeys.contains(item.entryKey) { continue }
+                if let i = jobIndexById[item.requestId], jobs[i].status == .queued || jobs[i].status == .running {
+                    owner.requests.append(item.requestId)
+                    index.requestEntryKeys?[item.requestId] = item.entryKey
+                    knownKeys.insert(item.entryKey)
+                    continue
+                }
+                if let assetId = assetIdByKey[item.entryKey] {
+                    // Saved since the snapshot: join without fetching.
+                    index.bindings[item.requestId] = assetId
+                    owner.requests.append(item.requestId)
+                    index.requestEntryKeys?[item.requestId] = item.entryKey
+                    knownKeys.insert(item.entryKey)
+                    continue
+                }
+                if let i = jobIndexByKey[item.entryKey], jobs[i].status == .queued || jobs[i].status == .running {
+                    // In flight under another id (an old quality): join under it.
+                    let existingId = jobs[i].id
+                    if !owner.requests.contains(existingId) { owner.requests.append(existingId) }
+                    index.requestEntryKeys?[existingId] = item.entryKey
+                    knownKeys.insert(item.entryKey)
+                    continue
+                }
+                let job = Job(id: item.requestId, runID: UUID().uuidString, title: item.entry.title,
+                              status: .queued, entry: item.entry, quality: quality)
+                if let i = jobIndexById[item.requestId] {
+                    jobs[i] = job // replace in place: cached indices stay valid
+                } else {
+                    jobs.append(job)
+                    jobIndexById[item.requestId] = jobs.count - 1
+                    jobIndexByKey[item.entryKey] = jobs.count - 1
+                }
+                owner.requests.append(item.requestId)
+                index.requestEntryKeys?[item.requestId] = item.entryKey
+                knownKeys.insert(item.entryKey)
+                queued.append(item.requestId)
+            case .retry:
+                guard let i = jobIndexById[item.requestId], jobs[i].status == .failed else { continue }
+                jobs[i].status = .queued; jobs[i].attempts = 0; jobs[i].retryAt = nil
+                jobs[i].cancelled = false; jobs[i].message = nil; jobs[i].requiresNetwork = nil
+                queued.append(item.requestId)
+            }
+        }
+
+        // Order by the online listing on a complete read; songs no longer
+        // online keep their relative order after them. A new like, at the top
+        // of Liked Music, lands at the top.
+        if let listingOrder {
+            var keyByRequestId: [String: String] = [:]
+            for requestId in owner.requests {
+                if let key = index.requestEntryKeys?[requestId] { keyByRequestId[requestId] = key }
+                else if let i = jobIndexById[requestId] { keyByRequestId[requestId] = entryKey(jobs[i].entry) }
+                else if let assetId = index.bindings[requestId], let asset = index.assets[assetId] {
+                    keyByRequestId[requestId] = entryKey(asset.entry)
+                }
+            }
+            let position = Dictionary(listingOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            let inListing = owner.requests.filter { keyByRequestId[$0].flatMap { position[$0] } != nil }
+            let tail = owner.requests.filter { keyByRequestId[$0].flatMap { position[$0] } == nil }
+            owner.requests = inListing.sorted {
+                position[keyByRequestId[$0]!]! < position[keyByRequestId[$1]!]!
+            } + tail
+        }
+
+        index.owners[ownerId] = owner
+        refreshDownloadedEntryKeys()
+        persist(); pump()
+        return queued
+    }
+
+    /// Test and diagnostic access to a collection's record.
+    func ownerRecord(for browseId: String) -> Owner? { index.owners[collectionId(browseId)] }
+
+    func removeOwner(_ id: String) {
+        if afterRestore({ self.removeOwner(id) }) { return }
+        // Upstream turns the setting off when the liked songs are deleted:
+        // keeping it on would have the next check fetch every one of them again.
+        if let owner = index.owners[id], let browseId = owner.browseId,
+           browseId == "LM" || browseId == "VLLM" {
+            PlatformSettings.shared.putBoolean(key: "download_liked_songs", value: false)
+        }
+        index.owners.removeValue(forKey: id); persist(); prune(); refresh()
+    }
     func retryOwner(_ owner: Owner) { for id in owner.requests { _ = retry(id) } }
     @discardableResult func retryAllFailed() -> RetryAllResult {
         let ids = jobs.filter { $0.status == .failed }.map(\.id)
@@ -558,7 +888,7 @@ final class DownloadStore {
         let runID = jobs[i].runID
         // Publish the terminal state before cancelling the backend. A callback
         // from the old worker then fails the runID/status guards below.
-        jobs[i].runID = UUID().uuidString; jobs[i].status = .failed; jobs[i].cancelled = true; jobs[i].message = "Cancelled"
+        jobs[i].runID = UUID().uuidString; jobs[i].status = .failed; jobs[i].cancelled = true; jobs[i].message = String(localized: "Cancelled")
         jobs[i].resolved = nil; jobs[i].requiresNetwork = nil; jobs[i].retryAt = nil
         tasks.removeValue(forKey: id)?.cancel()
         taskVersions[id] = nil
@@ -577,7 +907,19 @@ final class DownloadStore {
         if afterRestore({ self.delete(path) }) { return }
         guard let asset = index.assets.values.first(where: { canonicalPath($0.path) == canonicalPath(path) }) else { return }
         let requests = Set(index.bindings.filter { $0.value == asset.id }.map(\.key))
-        for key in Array(index.owners.keys) { index.owners[key]?.requests.removeAll { requests.contains($0) } }
+        // A song the listener deleted is still named by this mark, so the sync
+        // does not fetch it back on the next check (upstream: "a track the
+        // listener deleted is still named by its playlist's record").
+        let removedKeys = [entryKey(asset.entry)] + (asset.entryKeys ?? [])
+        for key in Array(index.owners.keys) {
+            guard var owner = index.owners[key] else { continue }
+            let before = owner.requests.count
+            owner.requests.removeAll { requests.contains($0) }
+            guard owner.requests.count != before else { continue }
+            owner.removedEntryKeys = (owner.removedEntryKeys ?? []) + removedKeys
+            index.owners[key] = owner
+        }
+        for requestId in requests { index.requestEntryKeys?.removeValue(forKey: requestId) }
         // Explicit deletion may remove a legacy/exported item, but not a file in use.
         if index.pendingDeletes == nil { index.pendingDeletes = [] }; index.pendingDeletes?.insert(asset.id)
         persist(); prune(); refresh()
@@ -588,8 +930,16 @@ final class DownloadStore {
         let requests = Set(index.owners.values.flatMap(\.requests))
         let previousJobs = jobs.count, previousBindings = index.bindings.count
         for job in jobs where !requests.contains(job.id) && job.status == .running { cancel(job.id, restartWorker: false) }
-        jobs.removeAll { !requests.contains($0.id) }
-        index.bindings = index.bindings.filter { requests.contains($0.key) }
+        // Written only when something goes: every write redraws whoever shows it.
+        if jobs.contains(where: { !requests.contains($0.id) }) {
+            jobs.removeAll { !requests.contains($0.id) }
+        }
+        if index.bindings.keys.contains(where: { !requests.contains($0) }) {
+            index.bindings = index.bindings.filter { requests.contains($0.key) }
+        }
+        if index.requestEntryKeys?.keys.contains(where: { !requests.contains($0) }) == true {
+            index.requestEntryKeys = index.requestEntryKeys?.filter { requests.contains($0.key) }
+        }
         let assets = Set(index.bindings.values)
         var removedAsset = false
         for asset in Array(index.assets.values) where !assets.contains(asset.id) && !leasePaths.contains(canonicalPath(asset.path)) && !sourceHasPlaybackReaders(source: asset.path) {
@@ -705,7 +1055,7 @@ final class DownloadStore {
         } else if let saved = job.resolved {
             hit = saved
         } else {
-            throw DownloadError("Download resolved without rendition metadata")
+            throw DownloadError(String(localized: "Download resolved without rendition metadata"))
         }
         if hit.provider.hasPrefix("custom:") { hit.provider = "custom:" + Self.digest(hit.provider) }
         var cached: String?
@@ -783,7 +1133,7 @@ final class DownloadStore {
         }.value
         try Task.checkCancellation()
         guard jobs.contains(where: { $0.id == job.id && $0.runID == job.runID && $0.status == .running }) else { return }
-        guard let hash, let bytes = (try FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber else { throw DownloadError("Incomplete asset") }
+        guard let hash, let bytes = (try FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber else { throw DownloadError(String(localized: "Incomplete asset")) }
         if let artwork {
             let url = job.entry.thumbnailUrl ?? "embedded:\(job.entry.source)|\(job.entry.id)"
             let headers = LocalArtwork.isReference(url) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: url)
@@ -862,6 +1212,7 @@ final class DownloadStore {
             $0.id == job.id && $0.runID == job.runID && $0.status == .running
         }) else { return false }
         index.bindings[job.id] = asset.id
+        noteRequestEntry(job.id, job.entry)
         jobs[i].status = .done; jobs[i].message = nil; jobs[i].cancelled = false
         jobs[i].retryAt = nil; jobs[i].requiresNetwork = nil
         refreshDownloadedEntryKeys()

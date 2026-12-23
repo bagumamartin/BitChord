@@ -19,7 +19,9 @@ mod blends;
 mod cues;
 mod dynamic;
 mod handoff;
+mod karaoke;
 mod levels;
+mod mixview;
 mod pitch;
 mod regions;
 mod swaps;
@@ -476,6 +478,8 @@ fn armed_test_state(
     current.gain = 1.0;
     MixerState {
         sing: crate::sing::SingProcessor::new(44_100),
+        karaoke_enabled: false,
+        karaoke_levels: [1.0; 4],
         current: Some(current),
         incoming: Some(incoming_voice),
         pending_next: None,
@@ -523,6 +527,7 @@ fn armed_test_state(
         sound_mode: SoundMode::Transparent,
         clarity_tuning: ClarityTuning::default(),
         clarity: Clarity::new(44_100),
+        loudness_match: crate::sound::LoudnessMatch::new(44_100),
         protector: Protector::new(44_100),
         pipeline_tail_frames: 0,
         output_generation: 0,
@@ -535,6 +540,7 @@ fn armed_test_state(
         loudness_enabled: false,
         loudness_mode: LoudnessMode::Off,
         swap_probe: SwapProbe::default(),
+        mix_cell: std::sync::Arc::new(crate::mixer::MixStateCell::new()),
     }
 }
 
@@ -768,6 +774,7 @@ impl SwapHarness {
                     flush_ring,
                     bail_flush,
                     nerd,
+                    std::sync::Arc::new(crate::mixer::MixStateCell::new()),
                 )
             }
         });

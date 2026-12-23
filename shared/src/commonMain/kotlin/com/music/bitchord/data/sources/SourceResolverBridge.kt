@@ -648,16 +648,14 @@ object SourceResolverBridge {
         val config = ProxyRouter.globalConfig()
         if (!config.enabled) return null
         if (config.validationError(requireConfigured = true) != null) return UNUSABLE_PROXY_ROUTE_URL
-        // SOCKS5 is unsupported on every Apple transport in this app — the
-        // URLSession path throws for it outright — and the decoder's ureq
-        // agent is built without SOCKS support, so the route fails closed
-        // here rather than emitting a URL the agent cannot honour.
-        if (config.protocol == ProxyProtocol.SOCKS5) return UNUSABLE_PROXY_ROUTE_URL
         val auth = if (config.username.isNotEmpty()) {
             val user = config.username.encodeURLParameter()
             val pass = config.password.encodeURLParameter()
             "$user:$pass@"
         } else ""
+        // socks5h, not socks5: the proxy resolves host names, so lookups do not
+        // leak around it — the same thing the URLSession route does.
+        if (config.protocol == ProxyProtocol.SOCKS5) return "socks5h://$auth${config.host}:${config.port}"
         // HTTP and HTTPS alike: no transport in this app opens TLS to the
         // proxy itself, so both are handed over as plain http, the same
         // treatment every other decision point gives the HTTPS choice.

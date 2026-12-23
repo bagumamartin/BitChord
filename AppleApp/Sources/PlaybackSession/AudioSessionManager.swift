@@ -40,6 +40,16 @@ enum AudioSessionManager {
         #endif
     }
 
+    /// Whether another app is currently playing audio. iOS only; macOS has no
+    /// equivalent session-level flag.
+    static var isOtherAudioPlaying: Bool {
+        #if os(iOS)
+        AVAudioSession.sharedInstance().isOtherAudioPlaying
+        #else
+        false
+        #endif
+    }
+
     private static func record(_ event: String) {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
@@ -230,7 +240,8 @@ enum AudioSessionManager {
     @discardableResult
     static func observeRouteChanges(
         _ handler: @escaping () -> Void,
-        onOldDeviceUnavailable: (() -> Void)? = nil
+        onOldDeviceUnavailable: (() -> Void)? = nil,
+        onBluetoothDeviceAvailable: (() -> Void)? = nil
     ) -> [NSObjectProtocol] {
 #if os(iOS)
         let center = NotificationCenter.default
@@ -247,8 +258,16 @@ enum AudioSessionManager {
                 NSLog("[BitChord] audio route device unavailable (e.g. headphones unplugged)")
                 onOldDeviceUnavailable?()
                 handler()
-            case .newDeviceAvailable,
-                 .routeConfigurationChange, .categoryChange, .override:
+            case .newDeviceAvailable:
+                NSLog("[BitChord] audio route changed (reason %d)", raw)
+                // The same headphones coming back must count each time; the
+                // controller debounces a connection reported twice.
+                if let port = AVAudioSession.sharedInstance().currentRoute.outputs.first,
+                   BluetoothResumePolicy.isBluetoothOutput(routeKind: port.portType.rawValue) {
+                    onBluetoothDeviceAvailable?()
+                }
+                handler()
+            case .routeConfigurationChange, .categoryChange, .override:
                 NSLog("[BitChord] audio route changed (reason %d)", raw)
                 handler()
             default:
@@ -257,7 +276,7 @@ enum AudioSessionManager {
         }
         return [token]
 #else
-        return [MacAudioRoutes(changed: handler, disconnected: onOldDeviceUnavailable)]
+        return [MacAudioRoutes(changed: handler, disconnected: onOldDeviceUnavailable, bluetoothConnected: onBluetoothDeviceAvailable)]
 #endif
     }
 

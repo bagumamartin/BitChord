@@ -1,350 +1,201 @@
 import SwiftUI
 import BitChordShared
-import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
-#else
-import AppKit
 #endif
 
-// Playback: the Transitions group (Crossfade, Automix and its timing, Skip
-// Silence), then the rest of playback.
+// Playback, and the transitions between songs.
 extension SettingsView {
     func buildPlaybackRows(_ rows: inout SettingsRows) {
-        #if os(macOS)
-        rows.row("Single-Click to Play", "single click", "double click", "mouse", "song", "select") {
-            SettingsToggleLine(
-                glyph: .singleClick,
-                title: "Single-Click to Play",
-                subtitle: "Play songs with a single click",
-                isOn: $singleClickToPlay
+        rows.group()
+        rows.row("Playback Speed", "tempo", "rate", "pitch", "slow", "fast") {
+            SettingsSlider(
+                title: "Playback Speed",
+                valueText: playbackSpeed.formatted(.number.precision(.fractionLength(0...2))) + "×",
+                value: $playbackSpeed, range: 0.5...2, step: 0.05
             )
+        }
+        #if os(macOS)
+        rows.row("Single-Click to Play", "double click", "mouse", "select") {
+            Toggle("Single-Click to Play", isOn: $singleClickToPlay)
         }
         #endif
-
-        // MARK: Transitions — crossfade, Automix and silence trimming sit
-        // together because they all shape the seam between one track and the
-        // next. Crossfade stays adjustable whether or not Automix is on: Automix
-        // picks musical timing per track, and this slider is the fallback blend
-        // for tracks it has not analyzed, or the manual blend when Automix is off.
-
-        rows.row("Crossfade", "crossfade", "fade", "timing", "transition", "automix", "silence",
-                 "blend", "gapless", "cross fade", "fade length", "transition timing") {
-            VStack(alignment: .leading, spacing: 6) {
-                SettingsSliderRow(glyph: .crossfade, title: "Crossfade",
-                    subtitle: crossfadeSubtitle,
-                    valueText: crossfade == 0 ? "Off" : "\(crossfade)s",
-                    value: Binding(get: { Double(crossfade) }, set: { crossfade = Int($0.rounded()) }),
-                    range: 0...12, step: 1)
-                    .disabled(controller.settingsAudioReadout.processingBypass != nil)
-                if let reason = controller.settingsAudioReadout.processingBypass {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+        #if os(iOS)
+        // iPad has no haptic motor for UIImpactFeedbackGenerator; the row is
+        // iPhone-only, as upstream's haptic switch is a phone setting.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            rows.row("Haptic Feedback", "haptic", "vibration", "feedback", "touch", "buzz") {
+                SettingsToggle("Haptic Feedback", detail: "Vibrates on controls and playback actions", isOn: $hapticFeedback)
+            }
+        }
+        #endif
+        rows.row("Downloaded Music Only", "offline", "offline playback", "saved", "airplane mode") {
+            Toggle("Downloaded Music Only", isOn: Binding(
+                get: { offlineOnly },
+                set: { enabled in
+                    offlineOnly = enabled
+                    OfflinePlaybackPolicy.setEnabled(enabled)
+                    if enabled { controller.offlinePlaybackEnabled() }
                 }
+            ))
+        }
+        #if os(iOS)
+        rows.row("Play Alongside Other Apps", "mix", "background audio", "interrupt") {
+            Toggle("Play Alongside Other Apps", isOn: Binding(
+                get: { controller.mixWithOtherAudio }, set: { controller.setMixWithOtherAudio($0) }
+            ))
+        }
+        #endif
+        rows.row("Auto-play on Bluetooth", "bluetooth", "auto", "play", "headphones", "speaker", "connect") {
+            SettingsToggle("Auto-play on Bluetooth", detail: "Resumes playback when Bluetooth headphones or a speaker connect, unless you paused it yourself. While BitChord is open or in the background.", isOn: Binding(
+                get: { PlatformSettings.shared.getBoolean(key: "autoplay_on_bluetooth", default: false) },
+                set: { PlatformSettings.shared.putBoolean(key: "autoplay_on_bluetooth", value: $0) }
+            ))
+        }
+
+        rows.group("Queue")
+        rows.row("Swipe a Song to", "swipe", "play next", "add to queue", "gesture") {
+            SettingsPicker("Swipe a Song to", selection: $swipeNext) {
+                Text("Play Next").tag(true)
+                Text("Play Last").tag(false)
             }
         }
-        rows.row("Automix", "automix", "blend", "transition", "beat", "model", "timing", "crossfade",
-                 "overheating", "lag", "smart fade", "auto fade") {
-            SettingsToggleLine(
-                glyph: .automix,
-                title: "Automix [Beta]",
-                subtitle: automixSubtitle,
-                isOn: $automix
-            )
+        rows.row("Avoid Repeats", "don’t repeat songs", "suggestions", "autoplay", "session", "duplicate") {
+            SettingsToggle("Avoid Repeats", detail: "Suggestions skip songs you just heard", isOn: $dontRepeat)
         }
-        rows.child("Phrase Length", "automix", "phrase", "bars", "adaptive", "8 bars", "16 bars",
-                 "transition", "timing") {
-            Picker("Phrase Length", selection: Binding(
-                get: { controller.automixPhraseBars },
-                set: { controller.setAutomixPhraseBars($0) }
+        rows.row("Show Queue History", "previously played", "played songs") {
+            Toggle("Show Queue History", isOn: $showQueueHistory)
+        }
+
+        rows.group("Videos")
+        rows.row("Show Music Videos", "clip", "picture", "mv") {
+            Toggle("Show Music Videos", isOn: $showMusicVideos.animation())
+        }
+        rows.row("Stream Videos over Cellular", "hotspot", "mobile data", when: showMusicVideos) {
+            Toggle(MeteredNetwork.videos, isOn: $videoOverCellular)
+        }
+        rows.row("Play Audio for Video Songs", "convert", "stop converting", "music video") {
+            SettingsToggle("Play Audio for Video Songs", detail: "Uses the song’s audio release when there is one", isOn: $convertVideo)
+        }
+        rows.row("Prefer Official Releases", "prefer music only", "catalogue", "upload", "video") {
+            SettingsToggle("Prefer Official Releases", detail: "Chooses album versions over fan uploads", isOn: $preferMusicOnly)
+        }
+
+        #if os(macOS)
+        rows.group("Pause Music")
+        rows.row("When BitChord Is Hidden", "stop when backgrounded", "background", "pause") {
+            Toggle("When BitChord Is Hidden", isOn: $stopBackground)
+        }
+        rows.row("When the Window Closes", "stop music on close", "quit", "pause") {
+            Toggle("When the Window Closes", isOn: $stopMusicOnClose)
+        }
+        #endif
+    }
+
+    func buildTransitionRows(_ rows: inout SettingsRows) {
+        let bypassed = controller.settingsAudioReadout.processingBypass != nil
+
+        rows.group(footer: bypassed ? "Transitions are off for the way this song is playing." : nil)
+        rows.row("Automix", "blend", "beat", "smart fade", "auto fade", "dj", "transition") {
+            SettingsToggle("Automix", detail: "Blends songs together on the beat", isOn: $automix.animation())
+        }
+        rows.row("Blend Length", "phrase length", "bars", "8 bars", "16 bars", "automix", when: automix) {
+            SettingsPicker("Blend Length", selection: Binding(
+                get: { controller.automixPhraseBars }, set: { controller.setAutomixPhraseBars($0) }
             )) {
-                Text("Adaptive").tag(0)
-                Text("8 bars").tag(8)
-                Text("16 bars").tag(16)
+                Text("Automatic").tag(0)
+                Text("8 Bars").tag(8)
+                Text("16 Bars").tag(16)
             }
-            .disabled(!automix)
-            .accessibilityHint(automix ? "Choose the phrase length for AutoMix effects" : "Enable Automix to use phrase timing")
-            if !automix { Text("Inactive · enable Automix to use phrase timing.").font(.footnote).foregroundStyle(.secondary) }
         }
-        rows.child("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle",
-                 "automix") {
-            SettingsToggleLine(
-                glyph: .smartSequence,
-                title: "Smart Sequencing",
-                subtitle: automix ? "Orders upcoming tracks for smooth transitions" : "Enable Automix to use",
-                isOn: $automixSequence
-            ).disabled(!automix)
+        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "shuffle", "automix", when: automix) {
+            SettingsToggle("Smart Sequencing", detail: "Orders the queue so songs mix well", isOn: $automixSequence)
         }
-        rows.child("Mix on Skip", "skip", "next", "transition", "echo", "beat", "automix", "crossfade") {
-            SettingsToggleLine(
-                glyph: .mixOnSkip,
-                title: "Mix on Skip",
-                subtitle: automix ? "Blends into the next track on skip" : "Enable Automix to use",
-                isOn: Binding(
-                    get: { controller.automixOnSkipEnabled },
-                    set: { controller.setAutomixOnSkipEnabled($0) }
-                )
-            ).disabled(!automix)
+        rows.row("Mix on Skip", "next", "echo", "automix", when: automix) {
+            SettingsToggle("Mix on Skip", detail: "Blends when you skip, too", isOn: Binding(
+                get: { controller.automixOnSkipEnabled }, set: { controller.setAutomixOnSkipEnabled($0) }
+            ))
         }
-        rows.child("LoopMix", "loopmix", "loop mix", "loop", "instrumental", "beat-matched", "beatmatch",
-                 "automix", "transition", "dj") {
-            SettingsToggleLine(
-                glyph: .loopMix,
-                title: "LoopMix",
-                subtitle: automix
-                    ? "Beat-matched instrumental loop transitions between compatible tracks"
-                    : "Enable Automix to use",
-                isOn: Binding(
-                    get: { controller.automixLoopMixEnabled },
-                    set: { controller.setAutomixLoopmixEnabled($0) }
-                )
+        rows.row("LoopMix", "loop", "instrumental", "beatmatch", "automix", when: automix) {
+            SettingsToggle("LoopMix", detail: "Loops an instrumental part to carry the blend", isOn: Binding(
+                get: { controller.automixLoopMixEnabled }, set: { controller.setAutomixLoopmixEnabled($0) }
+            ))
+        }
+        rows.row("Mixing Visuals", "visual", "visuals", "picture", "cover", "artwork", "mix", "style", "automix", when: automix) {
+            SettingsPicker("Mixing Visuals", selection: Binding(
+                get: { VisualMixMode(rawValue: PlatformSettings.shared.getString(key: "visual_mix_mode", default: "MATCH_MIX")) ?? .matchMix },
+                set: { PlatformSettings.shared.putString(key: "visual_mix_mode", value: $0.rawValue) }
+            )) {
+                Text("Match the Mix").tag(VisualMixMode.matchMix)
+                Text("Shuffle").tag(VisualMixMode.shuffle)
+                Text("Crossfade").tag(VisualMixMode.crossfade)
+            }
+        }
+
+        rows.group("Song Analysis", footer: "Higher performance finds beats sooner and uses more battery.")
+        rows.row("Analysis Performance", "automix performance", "cpu", "threads", "efficient", "balanced", "battery", when: automix) {
+            SettingsPicker("Performance", selection: $automixPerf) {
+                Text("Efficient").tag("EFFICIENT")
+                Text("Balanced").tag("BALANCED")
+                Text("High").tag("PERFORMANCE")
+            }
+        }
+        rows.row("Automix Models", "beat", "downbeat", "vocal", "core ml", "download models", when: automix) {
+            SettingsLink("Automix Models", value: automixModelsValue) { AutomixModelsPage() }
+        }
+
+        rows.group("Crossfade", footer: automix
+            ? "Used when Automix can’t time a song."
+            : "When off, songs follow each other without a gap.")
+        rows.row("Crossfade", "fade", "blend", "gapless", "seconds") {
+            SettingsSlider(
+                title: "Length",
+                valueText: crossfade == 0 ? String(localized: "Off") : "\(crossfade) s",
+                value: Binding(get: { Double(crossfade) }, set: { crossfade = Int($0) }),
+                range: 0...12, step: 1
             )
-            .disabled(!automix)
-            .accessibilityHint(
-                automix
-                    ? "Allows Automix to transition between compatible tracks by beat-matching their instrumental loops"
-                    : "Enable Automix to use LoopMix"
-            )
-            if !automix { Text("Inactive · enable Automix to use LoopMix.").font(.footnote).foregroundStyle(.secondary) }
+            .disabled(bypassed)
         }
-        rows.row("Skip Silence", "silence", "skip silence", "silence trimming", "gaps", "trim", "crossfade",
-                 "transition", "automix", "dead air") {
-            SettingsToggleLine(
-                glyph: .skipSilence,
-                title: "Skip Silence",
-                subtitle: skipSilenceSubtitle,
-                isOn: $skipSilence
-            )
+
+        rows.group("Silence", footer: controller.soundMode == "ENHANCED"
+            ? nil
+            : "Shorten Pauses needs the Enhanced sound mode.")
+        rows.row("Shorten Pauses", "skip silence", "dead air", "gaps") {
+            Toggle("Shorten Pauses", isOn: $skipSilence)
+                .disabled(controller.soundMode != "ENHANCED" || bypassed)
         }
-        rows.row("Trim Leading and Trailing Silence", "silence", "trim", "edges", "gap", "crossfade",
-                 "transition", "leading", "trailing") {
-            Toggle("Trim Leading and Trailing Silence", isOn: $trimEdges)
-                .onChange(of: trimEdges) { _, value in
+        rows.row("Trim Song Edges", "silence", "leading", "trailing", "gap") {
+            SettingsToggle("Trim Song Edges", detail: "Skips silence at the start and end", isOn: Binding(
+                get: { trimEdges },
+                set: { value in
+                    trimEdges = value
                     PlatformSettings.shared.putBoolean(key: "trim_edge_silence", value: value)
                     controller.refreshPlaybackRegions()
                 }
+            ))
         }
-        rows.row("Skip Non-Music Segments", "non-music", "segments", "skit", "intro", "podcast", "silence") {
-            Toggle("Skip Non-Music Segments", isOn: $skipNonMusic)
-                .onChange(of: skipNonMusic) { _, value in
+        rows.row("Skip Non-Music Parts", "non-music segments", "skit", "intro", "talking", "sponsorblock") {
+            SettingsToggle("Skip Non-Music Parts", detail: "Skips skits and spoken intros", isOn: Binding(
+                get: { skipNonMusic },
+                set: { value in
+                    skipNonMusic = value
                     PlatformSettings.shared.putBoolean(key: "skip_non_music", value: value)
                     controller.refreshPlaybackRegions()
                 }
-        }
-        rows.child("Non-music Segments", "automix", "boundaries", "segments") {
-            Text("Non-music segments and audible boundaries are always used by Automix.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-
-        // MARK: Rest of playback
-
-        rows.row("Show Music Videos", "video", "music video", "clip", "picture", "avc", "mv") {
-            SettingsToggleLine(
-                glyph: .video,
-                title: "Show Music Videos",
-                subtitle: "Shows music videos in the player",
-                isOn: $showMusicVideos
-            )
-        }
-        rows.child("Play Music Videos over Cellular", "video", "cellular", "mobile data") {
-            SettingsSubToggle(title: "Play Music Videos over Cellular", isOn: $videoOverCellular).disabled(!showMusicVideos)
-            if !showMusicVideos { Text("Inactive · Show Music Videos is off.").font(.footnote).foregroundStyle(.secondary) }
-        }
-        rows.row("Diagnostic Reports", "debug", "log", "report", "diagnostics") {
-            PushLink("Diagnostic Reports") { DiagnosticReportsView() }
-        }
-        rows.row("Playback Speed", "speed", "tempo", "rate", "pitch", "slow", "fast") {
-            SettingsSliderRow(
-                glyph: .speed,
-                title: "Playback Speed",
-                subtitle: "Adjusts speed without changing pitch",
-                valueText: String(format: "%.2fx", playbackSpeed),
-                value: $playbackSpeed,
-                range: 0.5...2.0,
-                step: 0.05
-            )
-        }
-        rows.row("Best Part", "best part", "skip", "replay", "heatmap", "most replayed", "chorus") {
-            SettingsToggleLine(
-                glyph: .bestPart,
-                title: "Best Part button",
-                subtitle: "Skips to the most-replayed part",
-                isOn: Binding(
-                    get: { bestPartEnabled },
-                    set: { bestPartEnabled = $0; controller.setBestPartEnabled($0) }
-                )
-            )
-        }
-#if os(iOS)
-        rows.row("Play Alongside Other Apps", "mix", "other apps", "background audio", "interrupt") {
-            SettingsToggleLine(
-                glyph: .musicOnly,
-                title: "Play Alongside Other Apps",
-                subtitle: "Mixes with other apps' audio",
-                isOn: Binding(
-                    get: { controller.mixWithOtherAudio },
-                    set: { controller.setMixWithOtherAudio($0) }
-                )
-            )
-        }
-#endif
-        rows.row("Show Stats for Nerds", "nerds", "stats", "codec", "bitrate", "sample rate") {
-            SettingsToggleLine(
-                glyph: .nerd,
-                title: "Show Stats for Nerds",
-                subtitle: "Codec, bitrate and sample rate on the player",
-                isOn: $nerdStats
-            )
-        }
-        rows.row("Stop Converting Video Songs to Audio", "video", "music video", "convert", "audio") {
-            SettingsToggleLine(
-                glyph: .videoKeep,
-                title: "Stop Converting Video Songs to Audio",
-                subtitle: "Keeps video uploads as video",
-                isOn: Binding(
-                    get: { !convertVideo },
-                    set: { convertVideo = !$0 }
-                )
-            )
-        }
-        rows.row("Prefer Music Only", "music video", "video", "catalogue", "upload") {
-            SettingsToggleLine(
-                glyph: .musicOnly,
-                title: "Prefer Music Only",
-                subtitle: "Prefers catalogue audio over video uploads",
-                isOn: $preferMusicOnly
-            )
-        }
-        rows.row("Offline Playback", "offline", "saved audio", "downloaded", "device only", "airplane mode") {
-            SettingsToggleLine(
-                glyph: .download,
-                title: "Offline Playback",
-                subtitle: "Plays downloaded tracks only",
-                isOn: Binding(
-                    get: { OfflinePlaybackPolicy.isEnabled },
-                    set: { enabled in
-                        OfflinePlaybackPolicy.setEnabled(enabled)
-                        if enabled { controller.offlinePlaybackEnabled() }
-                    }
-                )
-            )
+            ))
         }
     }
 
-    /// What the Crossfade slider says, adaptive to whether Automix is on.
-    ///
-    /// The slider is never disabled by Automix: the two settings answer
-    /// different questions. Automix chooses *when* to blend from each track's
-    /// musical timing; Crossfade sets *how long* the blend lasts when Automix
-    /// is off, or when a track has not been analyzed and Automix falls back.
-    private var crossfadeSubtitle: String {
-        if let bypass = controller.settingsAudioReadout.processingBypass {
-            return "Inactive: \(bypass)"
-        }
-        if automix {
-            if crossfade == 0 {
-                return "Automix times transitions. At 0s, unanalyzed tracks cut gapless."
-            }
-            return "Automix times transitions; this sets the \(crossfade)s fallback blend."
-        }
-        if crossfade == 0 {
-            return "Off: gapless playback. Raise to blend tracks."
-        }
-        return "Blends \(crossfade)s between tracks."
-    }
-
-    /// What the Skip Silence row says, adaptive to the sound mode and to how it
-    /// interacts with the transition settings around it.
-    private var skipSilenceSubtitle: String {
-        if controller.soundMode == "TRANSPARENT" {
-            return "Inactive in Transparent mode. Choose Enhanced."
-        }
-        if controller.soundMode == "DYNAMIC" {
-            return "Inactive in Dynamic mode. Choose Enhanced."
-        }
-        if let bypass = controller.settingsAudioReadout.processingBypass {
-            return "Inactive: \(bypass)"
-        }
-        if skipSilence {
-            return "Trims dead air before transitions."
-        }
-        return "Trims silence gaps before transitions."
-    }
-
-    private var automixSubtitle: String {
-        if let bypass = controller.settingsAudioReadout.processingBypass { return "Inactive: " + bypass }
-        guard automix else { return "Blends transitions automatically when enabled." }
-        if AutomixModelStore.shared.beatAvailable { return "Blends transitions from each track's timing." }
-        return "Uses tempo analysis. Install the beat model under Advanced."
-    }
-
-    func buildAutomixAdvancedRows(_ rows: inout SettingsRows) {
-        rows.row("Automix Performance", "cpu", "threads", "analysis", "budget", "efficient", "balanced", "performance", "battery") {
-            PushLink {
-                AutomixPerformancePage(selection: $automixPerf)
-            } label: {
-                SettingsLine(
-                    glyph: .cpu,
-                    title: "Automix Performance",
-                    subtitle: "Up to \(controller.automixInferenceThreads) inference worker\(controller.automixInferenceThreads == 1 ? "" : "s")"
-                ) {
-                    Text(Self.automixPerfLabel(automixPerf))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        rows.row("Automix Models", "models", "model", "onnx", "beat", "downbeat", "vocal", "install", "download models") {
-            PushLink {
-                AutomixModelsPage()
-            } label: {
-                SettingsLine(
-                    glyph: .models,
-                    title: "Automix Models",
-                    subtitle: Self.automixModelsSubtitle
-                ) {
-                    EmptyView()
-                }
-            }
-        }
-    }
-
-    private static func automixPerfLabel(_ mode: String) -> String {
-        switch mode {
-        case "EFFICIENT": return "Efficient"
-        case "PERFORMANCE": return "Performance"
-        default: return "Balanced"
-        }
-    }
-
-    /// What the Automix Models row says without opening it.
-    ///
-    /// State rather than instruction: "Not installed" is the fact, and the row's
-    /// destination is where the action is — a subtitle that also shouts "tap here"
-    /// is a settings row pretending to be a button.
-    private static var automixModelsSubtitle: String {
+    private var automixModelsValue: String {
         let store = AutomixModelStore.shared
         if store.isUsingPreviousGraph(.beat) || store.isUsingPreviousGraph(.beatCoreML) || store.isUsingPreviousGraph(.vocals) {
-            return "Update available. Using previous version, \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
+            return String(localized: "Update Available")
         }
-        let beat = store.status(of: .beat).isInstalled
-        let vocals = store.status(of: .vocals).isInstalled
-        let accelerated = store.status(of: .beatCoreML).isInstalled
-        switch (beat, vocals) {
-        case (true, true):
-            if accelerated {
-                return "All models installed, Core ML accelerated, \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
-            }
-            return "All models installed, \(AutomixModelStore.bytes(store.totalBytesOnDisk)) on disk"
-        case (true, false):
-            if accelerated {
-                return "Beat model installed with Core ML. Add vocals for clash avoidance."
-            }
-            return "Beat model installed. Add vocals for clash avoidance."
-        case (false, true):
-            return "Vocal model installed. Automix uses tempo analysis."
-        case (false, false):
-            return "Not installed. Automix uses tempo analysis."
+        let installed = [store.status(of: .beat), store.status(of: .vocals)].filter(\.isInstalled).count
+        switch installed {
+        case 0: return String(localized: "Not Installed")
+        case 1: return String(localized: "1 of 2")
+        default: return String(localized: "Installed")
         }
     }
-
-    // MARK: - Appearance
 }

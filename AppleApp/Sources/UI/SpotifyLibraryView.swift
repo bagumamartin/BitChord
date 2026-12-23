@@ -6,8 +6,8 @@ import BitChordShared
 ///
 /// The session is the same `sp_dc` cookie the Canvas feature stores — the
 /// bridge mints the bearer from it, so nothing new is signed into. A tap on a
-/// playlist opens the import sheet with that playlist pre-loaded; the sheet's
-/// own link field still works for one-off pastes.
+/// playlist opens it as a playable page; the page's own menu keeps the import
+/// action, and the list keeps a standalone import button for one-off pastes.
 struct SpotifyLibraryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AuthController.self) private var auth
@@ -17,7 +17,7 @@ struct SpotifyLibraryView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var showImport = false
-    @State private var selectedPlaylist: SpotifyLibraryPlaylist?
+    @State private var selectedPage: SpotifyLibraryPlaylist?
 
     private var hasCookie: Bool {
         PlatformSettings.shared.getSecret(key: "spotify_spdc_token")?.isEmpty == false
@@ -36,14 +36,18 @@ struct SpotifyLibraryView: View {
                             .accessibilityLabel("Done")
                     }
                 }
+                .navigationDestination(item: $selectedPage) { playlist in
+                    SpotifyPlaylistPageView(
+                        playlistId: playlist.id,
+                        initialName: playlist.name,
+                        initialOwner: playlist.owner,
+                        initialImageUrl: playlist.imageUrl
+                    )
+                }
         }
         .task { await load() }
         .sheet(isPresented: $showImport) {
-            if let selected = selectedPlaylist {
-                SpotifyImportSheet(initialPlaylistId: selected.id, initialName: selected.name)
-            } else {
-                SpotifyImportSheet()
-            }
+            SpotifyImportSheet()
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 400)
@@ -53,7 +57,7 @@ struct SpotifyLibraryView: View {
     @ViewBuilder
     private var content: some View {
         List {
-            Button("Import from a link") { selectedPlaylist = nil; showImport = true }
+            Button("Import from a link") { showImport = true }
             if !hasCookie {
                 Section {
                     Text("Connect Spotify to browse your library, Liked Songs and playlists. The sp_dc cookie from an open Spotify web session is all BitChord needs — it stays in the Keychain and is never sent anywhere but Spotify.")
@@ -69,13 +73,13 @@ struct SpotifyLibraryView: View {
                 if let error {
                     Section {
                         Text(error).foregroundStyle(.red)
+                        Button("Retry") { Task { await load() } }
                     }
                 }
                 Section {
                     ForEach(playlists) { playlist in
                         Button {
-                            selectedPlaylist = playlist
-                            showImport = true
+                            selectedPage = playlist
                         } label: {
                             HStack(spacing: 12) {
                                 AsyncImage(url: playlist.imageURL) { phase in
@@ -95,7 +99,7 @@ struct SpotifyLibraryView: View {
                                     }
                                 }
                                 Spacer(minLength: 8)
-                                Image(systemName: "square.and.arrow.down")
+                                Image(systemName: "chevron.forward")
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)
                             }
@@ -103,10 +107,10 @@ struct SpotifyLibraryView: View {
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(playlist.name)
-                        .accessibilityHint(playlist.owner.map { "By \($0). Tap to import." } ?? "Tap to import.")
+                        .accessibilityHint(playlist.owner.map { String(localized: "By \($0). Tap to open.") } ?? String(localized: "Tap to open."))
                     }
                 } header: { Text("Your Spotify library") } footer: {
-                    Text("Tap a playlist to import it — each track is matched to YouTube Music and you pick what to keep.")
+                    Text("Tap a playlist to open it and play. Each track is matched to YouTube Music in the background.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -119,7 +123,7 @@ struct SpotifyLibraryView: View {
     }
 
     private func load() async {
-        guard hasCookie, playlists.isEmpty else { return }
+        guard hasCookie else { return }
         loading = true
         defer { loading = false }
         error = nil
@@ -140,7 +144,7 @@ struct SpotifyLibraryView: View {
 
 // MARK: - Payloads
 
-struct SpotifyLibraryPlaylist: Identifiable {
+struct SpotifyLibraryPlaylist: Identifiable, Hashable {
     let id: String
     let name: String
     let owner: String?

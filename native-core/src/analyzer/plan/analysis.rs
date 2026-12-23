@@ -67,6 +67,13 @@ pub(super) enum Tier {
     Plain,
 }
 
+/// Whether `path` is a stream still being written: a sibling `.grow` marker
+/// with no `.complete` one.
+fn still_downloading(path: &str) -> bool {
+    std::path::Path::new(&format!("{path}.grow")).exists()
+        && !std::path::Path::new(&format!("{path}.complete")).exists()
+}
+
 pub(super) fn analyze(
     path: &str,
     skip_vocals: bool,
@@ -94,8 +101,13 @@ pub(super) fn analyze(
     // shape, and the whole-track pass is the expensive one — measured at 2.8 s
     // of a 4.2 s plan for a pair of four-minute tracks, more than twice both
     // ONNX models together.
+    //
+    // A file still downloading is not decoded whole at all. That pass would run
+    // to wherever the bytes stop, be refused below for coming up short, and be
+    // paid for again on every replan as the file grows. Until it is complete
+    // the head window is what there is to learn from.
     let mut whole: Option<(Vec<f32>, u32)> = None;
-    if duration > 0.0 {
+    if duration > 0.0 && !still_downloading(path) {
         if let Some((mono, rate, _)) = decode(path, 0.0, duration, true) {
             let decoded_seconds = if rate > 0 {
                 mono.len() as f64 / rate as f64
@@ -259,7 +271,7 @@ pub(super) fn analyze(
         } else {
             duration
         };
-        if content_end > head_len.min(vocal_window) + 2.0 {
+        if !still_downloading(path) && content_end > head_len.min(vocal_window) + 2.0 {
             let tail_start = (content_end - vocal_window).max(0.0);
             let tail = (content_end - tail_start).min(vocal_window);
             if tail > 2.0 {
@@ -289,7 +301,7 @@ pub(super) fn analyze(
     // devices and the iPad report it, so a slow track is visible rather than
     // just felt.
     log::info!(
-        "automix analysis time {path}: {} ms",
+        "automix analysis time {} ms {path}",
         analysis_started.elapsed().as_millis()
     );
     analysis

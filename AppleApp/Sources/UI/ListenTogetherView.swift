@@ -33,6 +33,7 @@ import AppKit
 ///   pressed yet.
 struct ListenTogetherView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isPresented) private var isPresented
     @Environment(ToastCenter.self) private var toast
     @Environment(PartyStore.self) private var party
     @Environment(AppModel.self) private var appModel
@@ -98,7 +99,7 @@ struct ListenTogetherView: View {
             serverSection
         }
         .formStyle(.grouped)
-        .navigationTitle("Listen together")
+        .navigationTitle("Listen Together")
         #if os(macOS)
         // A Mac sheet does not swipe away, so the one sheet this screen raises on
         // the Mac needs a visible way out: while a second sheet was stuck over
@@ -106,7 +107,8 @@ struct ListenTogetherView: View {
         // sheet, or pops the page when this screen is pushed from Settings.
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Done") { dismiss() }
+                // Nothing to dismiss when this is a page of the Settings window.
+                if isPresented { Button("Done") { dismiss() } }
             }
         }
         #endif
@@ -200,7 +202,7 @@ struct ListenTogetherView: View {
                             .foregroundStyle(.secondary)
                     }
                 } icon: {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                    Image(systemName: "rectangle.portrait.and.arrow.forward")
                 }
             }
         } footer: {
@@ -217,8 +219,14 @@ struct ListenTogetherView: View {
                 serverMissing: !party.hasServer,
                 busy: party.busy,
                 onCreate: { sheet = .create },
-                onJoin: { sheet = .joinCode }
+                onJoin: { sheet = .joinCode },
+                onSetUp: {
+                    #if os(iOS)
+                    serverEditorPresented = true
+                    #endif
+                }
             )
+            .listRowBackground(Color.clear)
         }
     }
 
@@ -232,7 +240,7 @@ struct ListenTogetherView: View {
                     .tracking(6)
                     .textSelection(.enabled)
                     .padding(.vertical, 8)
-                    .accessibilityLabel("Party code")
+                    .accessibilityLabel("Party Code")
                     .accessibilityValue(party.code)
             }
             .frame(maxWidth: .infinity)
@@ -241,12 +249,12 @@ struct ListenTogetherView: View {
             Button {
                 copyCode()
             } label: {
-                Label("Copy code", systemImage: "doc.on.doc")
+                Label("Copy Code", systemImage: "doc.on.doc")
             }
 
             ShareLink(
                 item: shareText,
-                subject: Text("Listen together"),
+                subject: Text("Listen Together"),
                 message: Text("Listen with me on BitChord, party code \(party.code)")
             ) {
                 Label("Share", systemImage: "square.and.arrow.up")
@@ -260,7 +268,7 @@ struct ListenTogetherView: View {
                 Label("Invite", systemImage: "person.badge.plus")
             }
         } header: {
-            Text("Party code")
+            Text("Party Code")
         } footer: {
             Text(PartyCopy.codeFooter)
         }
@@ -273,7 +281,7 @@ struct ListenTogetherView: View {
     /// server's address is not repeated here beyond what the link needs to carry.
     private var shareText: String {
         guard let link = party.inviteLink else { return party.code }
-        return "\(link)\n\nListen with me on BitChord, party code \(party.code)"
+        return "\(link)\n\n" + String(localized: "Listen with me on BitChord, party code \(party.code)")
     }
 
     private func copyCode() {
@@ -283,13 +291,13 @@ struct ListenTogetherView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(party.code, forType: .string)
         #endif
-        toast.show("Copied \(party.code)")
+        toast.show(String(localized: "Copied \(party.code)"))
     }
 
     // MARK: - What the party is playing
 
     private var nowPlayingSection: some View {
-        Section("Now playing") {
+        Section("Now Playing") {
             PartyNowPlayingRow(
                 title: PartyCopy.nowPlayingTitle(party.state.playback.track),
                 detail: PartyCopy.nowPlayingDetail(
@@ -324,7 +332,7 @@ struct ListenTogetherView: View {
             HStack(spacing: 0) {
                 PartyTransportButton(
                     systemImage: "backward.end.fill",
-                    label: "Previous",
+                    label: String(localized: "Previous"),
                     enabled: party.state.canControl,
                     action: { party.previous() }
                 )
@@ -339,7 +347,7 @@ struct ListenTogetherView: View {
                 )
                 PartyTransportButton(
                     systemImage: "forward.end.fill",
-                    label: "Next",
+                    label: String(localized: "Next"),
                     enabled: party.state.canControl,
                     action: { party.next() }
                 )
@@ -374,7 +382,7 @@ struct ListenTogetherView: View {
                     onPlay: { playNow(track) },
                     onRemove: {
                         party.removeFromPartyQueue(track.videoId)
-                        toast.show("Removed from the queue", kind: .info)
+                        toast.show(String(localized: "Removed from the queue"), kind: .info)
                     }
                 )
             }
@@ -392,11 +400,11 @@ struct ListenTogetherView: View {
     /// Play this now, for everybody.
     private func playNow(_ track: PartyTrack) {
         guard party.state.canControl else {
-            toast.show("Only the host can change the music", kind: .failure)
+            toast.show(String(localized: "Only the host can change the music"), kind: .failure)
             return
         }
         guard party.playInParty(QueueEntry.asPartyTrack(track)) else {
-            toast.show("Only the host can change the music", kind: .failure)
+            toast.show(String(localized: "Only the host can change the music"), kind: .failure)
             return
         }
     }
@@ -427,7 +435,7 @@ struct ListenTogetherView: View {
                     canRemove: party.isHost && !member.isHost,
                     onRemove: {
                         party.kick(member.memberId)
-                        toast.show("Removed \(member.name)", kind: .info)
+                        toast.show(String(localized: "Removed \(member.name)"), kind: .info)
                     }
                 )
             }
@@ -486,7 +494,7 @@ struct ListenTogetherView: View {
             Button(role: .destructive) {
                 Task {
                     await party.leave()
-                    toast.show("Left the party", kind: .info)
+                    toast.show(String(localized: "Left the party"), kind: .info)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -548,7 +556,7 @@ struct ListenTogetherView: View {
             // control left clickable. One sheet, with the editor pushed as a page
             // inside it, cannot do that — and Cancel, Save and the back button all
             // pop the push, so every way out stays responsive.
-            NavigationLink { PartyServerEditor() } label: { serverRowLabel }
+            PushLink { PartyServerEditor() } label: { serverRowLabel }
                 .disabled(party.inParty || party.busy)
             #else
             Button {
@@ -564,7 +572,7 @@ struct ListenTogetherView: View {
             // Locked while in a party, and the footer says so rather than the row
             // simply being dead: a control that is greyed for a reason nobody can see
             // is a control people report as broken.
-            Text(party.inParty ? PartyCopy.serverLockedFooter : PartyCopy.serverFooter)
+            Text(party.inParty ? PartyCopy.serverLockedFooter : party.hasServer ? PartyCopy.serverFooter : PartyCopy.serverMissingFooter)
                 .font(.caption)
         }
     }
@@ -577,7 +585,7 @@ struct ListenTogetherView: View {
                 .frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("Party server")
+                    Text("Party Server").foregroundStyle(Color.primary)
                     if party.busy {
                         ProgressView().controlSize(.mini)
                     }
@@ -602,13 +610,15 @@ struct ListenTogetherView: View {
     /// until a line for it is added, so the casts in `serverStatus` and
     /// `serverStatusTint` are kept together deliberately.
     private var serverStatus: String {
-        if party.busy { return "Checking…" }
-        guard let address = party.configuredServer.nonEmpty else { return PartyCopy.serverUsingDefault }
+        if party.busy { return String(localized: "Checking…") }
+        guard let address = party.configuredServer.nonEmpty else {
+            return party.hasServer ? PartyCopy.serverUsingDefault : String(localized: "Not Set Up")
+        }
         guard let connection = party.server?.connection else { return address }
-        if connection is ServerConnectionCustomOnline { return "\(address) · Connected" }
-        if connection is ServerConnectionCustomFallback { return "\(address) · Unreachable, using the default server" }
-        if connection is ServerConnectionOffline { return "\(address) · Unreachable" }
-        if connection is ServerConnectionChecking { return "\(address) · Checking…" }
+        if connection is ServerConnectionCustomOnline { return String(localized: "\(address) · Connected") }
+        if connection is ServerConnectionCustomFallback { return String(localized: "\(address) · Unreachable, using the default server") }
+        if connection is ServerConnectionOffline { return String(localized: "\(address) · Unreachable") }
+        if connection is ServerConnectionChecking { return String(localized: "\(address) · Checking…") }
         return address
     }
 
@@ -681,15 +691,17 @@ private struct ListenTogetherLanding: View {
     let busy: Bool
     let onCreate: () -> Void
     let onJoin: () -> Void
+    /// Opens the server editor on iOS. The Mac pushes it instead (#28).
+    let onSetUp: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var compact: Bool { horizontalSizeClass == .compact }
-    private var avatarSize: CGFloat { compact ? 92 : 116 }
+    private var avatarSize: CGFloat { compact ? 88 : 96 }
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer().frame(height: compact ? 20 : 30)
+            Spacer().frame(height: 12)
             RoseHaloAvatar(url: avatarUrl, name: accountName, size: avatarSize)
             if let name = accountName.nonEmpty {
                 Spacer().frame(height: 10)
@@ -711,36 +723,60 @@ private struct ListenTogetherLanding: View {
             }
             .accessibilityElement(children: .combine)
             Spacer().frame(height: compact ? 22 : 28)
-            Button(action: onCreate) {
-                Text(busy ? "Working…" : "Create a party")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 30)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .clipShape(Capsule())
-            .disabled(!enabled)
-            Spacer().frame(height: 10)
-            Button(action: onJoin) {
-                Text("Join existing")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 26)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .clipShape(Capsule())
-            .disabled(!enabled)
             if serverMissing {
+                // Without a server there is one thing to do, so it is the one
+                // button, rather than two that cannot be pressed.
+                setUpButton
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .disabled(busy)
+            } else {
+                Button(action: onCreate) {
+                    Text(busy ? "Working…" : "Create Party")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(!enabled)
                 Spacer().frame(height: 10)
-                Text(PartyCopy.landingNoServer)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                Button(action: onJoin) {
+                    Text("Join Party")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(!enabled)
             }
         }
         .padding(.horizontal, compact ? 20 : 32)
         .frame(maxWidth: compact ? CGFloat.infinity : 420)
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var setUpButton: some View {
+        let label = Text("Set Up Server")
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: 30)
+        #if os(macOS)
+        // A form draws its links as plain rows whatever button style they are
+        // given, so the capsule is drawn here.
+        PushLink { PartyServerEditor() } label: {
+            label
+                .foregroundStyle(.white)
+                .padding(.vertical, 3)
+                .background(.tint, in: .capsule)
+                .contentShape(.capsule)
+        }
+        .navigationLinkIndicatorVisibility(.hidden)
+        #else
+        Button(action: onSetUp) { label }
+        #endif
     }
 }
 
@@ -793,7 +829,7 @@ private struct RoseHaloAvatar: View {
                 .overlay { Circle().strokeBorder(.white.opacity(0.35), lineWidth: 2) }
                 .shadow(color: Self.rose.opacity(0.4), radius: 14, y: 5)
         }
-        .frame(width: size * 2, height: size * 2)
+        .frame(width: size * 1.35, height: size * 1.35)
         .scaleEffect(arrived || reduceMotion ? 1 : 0.75)
         .opacity(arrived || reduceMotion ? 1 : 0)
         .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85), value: arrived)
@@ -887,7 +923,7 @@ private struct PartyQueueRow: View {
             Button(action: onPlay) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(track.title.nonEmpty ?? "Unknown")
+                        Text(track.title.nonEmpty ?? String(localized: "Unknown"))
                             .font(.body)
                             .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
                             .lineLimit(1)
@@ -969,7 +1005,7 @@ struct MemberRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(name).lineLimit(1)
-                    if isYou { PartyBadge(text: "You") }
+                    if isYou { PartyBadge(text: String(localized: "You")) }
                 }
                 if !connected {
                     // Their slot is still held, so this is not "they left" — which is
@@ -982,7 +1018,7 @@ struct MemberRow: View {
             }
             Spacer(minLength: 8)
             if isHost {
-                PartyBadge(text: "Host")
+                PartyBadge(text: String(localized: "Host"))
             } else if canRemove {
                 Button("Remove", action: onRemove)
                     .buttonStyle(.borderless)
@@ -995,9 +1031,9 @@ struct MemberRow: View {
 
     private var accessibilityLabel: String {
         var parts = [name]
-        if isYou { parts.append("you") }
-        if isHost { parts.append("host") }
-        if !connected { parts.append("away, their slot is held") }
+        if isYou { parts.append(String(localized: "You")) }
+        if isHost { parts.append(String(localized: "Host")) }
+        if !connected { parts.append(PartyCopy.awaySubtitle) }
         return parts.joined(separator: ", ")
     }
 }
@@ -1098,11 +1134,11 @@ enum PartyCopy {
     // ---- The party itself ------------------------------------------------
 
     /// The shareable code, and the reminder that the alphabet is deliberate.
-    static let codeFooter: String = "Read it out or send it. O and I aren’t used, so an “oh” is always a zero."
+    static let codeFooter: String = String(localized: "Read it out or send it. O and I aren’t used, so an “oh” is always a zero.")
 
     /// What the party is playing, or that it is not playing anything.
     static func nowPlayingTitle(_ track: PartyTrack?) -> String {
-        guard let title = track?.title.nonEmpty else { return "Nothing playing yet" }
+        guard let title = track?.title.nonEmpty else { return String(localized: "Nothing playing yet") }
         return title
     }
 
@@ -1141,17 +1177,17 @@ enum PartyCopy {
         clockSynced: Bool,
         roundTripMs: Int64
     ) -> String {
-        if connection != PartyConnection.live { return "Reconnecting…" }
-        return clockSynced ? "In sync · \(roundTripMs) ms round trip" : "Measuring the clock…"
+        if connection != PartyConnection.live { return String(localized: "Reconnecting…") }
+        return clockSynced ? String(localized: "In sync · \(roundTripMs) ms round trip") : String(localized: "Measuring the clock…")
     }
 
     /// How many are listening, out of how many can be.
     static func listeningHeader(members: Int, maxMembers: Int) -> String {
-        "Listening · \(members) of \(maxMembers)"
+        String(localized: "Listening · \(members) of \(maxMembers)")
     }
 
     static func listeningFooter(maxMembers: Int) -> String {
-        "A party holds \(maxMembers) devices. Anyone in it can control the music."
+        String(localized: "A party holds \(maxMembers) devices. Anyone in it can control the music.")
     }
 
     /// What a member who is not connected is doing.
@@ -1159,53 +1195,53 @@ enum PartyCopy {
     /// Says their slot is held rather than that they have gone, because the second is
     /// a lie: the server keeps the slot, and a list that shrinks on its own is a list
     /// that adds somebody else's device without asking.
-    static let awaySubtitle: String = "Away, their slot is held"
+    static let awaySubtitle: String = String(localized: "Away, their slot is held")
 
     /// The host's own controls.
-    static let partySizeFooter: String = "Only you can change capacity or remove listeners"
-    static let hostOnlyTitle: String = "Only I control the music"
-    static let hostOnlySubtitle: String = "Everyone else listens along and can pause on their own device"
+    static let partySizeFooter: String = String(localized: "Only you can change capacity or remove listeners")
+    static let hostOnlyTitle: String = String(localized: "Only I control the music")
+    static let hostOnlySubtitle: String = String(localized: "Everyone else listens along and can pause on their own device")
 
     /// The transport, and why it might be unavailable.
-    static let transportLockedFooter = "The host has taken control of the music. You can still pause on your own device."
+    static let transportLockedFooter = String(localized: "The host has taken control of the music. You can still pause on your own device.")
     static func transportTitle(isPlaying: Bool) -> String {
-        isPlaying ? "Pause for everyone" : "Play for everyone"
+        isPlaying ? String(localized: "Pause for everyone") : String(localized: "Play for everyone")
     }
 
     /// Up next.
     static func queueHeader(ahead: Int) -> String {
-        ahead > 0 ? "Up next · \(ahead)" : "Up next"
+        ahead > 0 ? String(localized: "Up next · \(ahead)") : String(localized: "Up next")
     }
-    static let queueEmpty: String = "Nothing queued. Anything you play goes here for everyone."
+    static let queueEmpty: String = String(localized: "Nothing queued. Anything you play goes here for everyone.")
 
     /// The log.
-    static let activityFooter: String = "This session only · latest first"
+    static let activityFooter: String = String(localized: "This session only · latest first")
 
     /// Leaving.
-    static let leaveSubtitle: String = "The others carry on listening"
+    static let leaveSubtitle: String = String(localized: "The others carry on listening")
 
     // ---- Not in a party ---------------------------------------------------
 
-    static let landingTitle: String = "Start a party"
-    static let landingSubtitle: String = "Because music sounds better together. Invite friends to listen and add songs in real time, wherever they are."
-    static let landingNoServer: String = "Set a party server first; there isn’t one built in."
+    static let landingTitle: String = String(localized: "Start a Party")
+    static let landingSubtitle: String = String(localized: "Listen with friends, wherever they are. Everyone hears the same song and can add to the queue.")
 
     // ---- The server -------------------------------------------------------
 
-    static let serverUsingDefault: String = "Using default server"
-    static let serverFooter = "Leave this empty to use the default server. If you run your own copy, everyone in the party has to be pointed at the same one."
+    static let serverUsingDefault: String = String(localized: "Default server")
+    static let serverFooter = String(localized: "Everyone in a party uses the same server.")
+    static let serverMissingFooter = String(localized: "This build has no server of its own. Enter the address of one you or a friend runs.")
 
     /// Why the address is locked, which is not obvious from a greyed row.
-    static let serverLockedFooter = "Locked while you are in a party. Leaving a party you had already given the address to would leave this device holding a token for a server it no longer talks to."
+    static let serverLockedFooter = String(localized: "You can change this after you leave the party.")
 
     // ---- The sheets -------------------------------------------------------
 
-    static let createSubtitle = "Pick how you’ll show up"
-    static let createNicknamePlaceholder = "Nickname for this party"
-    static let createSizeSubtitle = "Choose 2–10 listeners"
-    static let joinCodeHint = "Six letters or digits"
-    static let joinPreviewFooter = "People in the party will see your name and profile picture."
-    static let inviteFooter = "Anyone with BitChord can open this link. The party server travels with it, so they do not need to have set one up."
+    static let createSubtitle = String(localized: "Pick how you’ll show up")
+    static let createNicknamePlaceholder = String(localized: "Nickname for this party")
+    static let createSizeSubtitle = String(localized: "Choose 2–10 listeners")
+    static let joinCodeHint = String(localized: "Six letters or digits")
+    static let joinPreviewFooter = String(localized: "People in the party will see your name and profile picture.")
+    static let inviteFooter = String(localized: "Anyone with BitChord can open this link. The party server travels with it, so they do not need to have set one up.")
 
     /// The question the confirm sheet asks.
     ///
@@ -1213,7 +1249,7 @@ enum PartyCopy {
     /// party?" is worse than not naming them.
     static func joinQuestion(hostName: String) -> String {
         let host = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return host.isEmpty ? "Join this party?" : "Join \(host)’s party?"
+        return host.isEmpty ? String(localized: "Join this party?") : String(localized: "Join \(host)’s party?")
     }
 }
 

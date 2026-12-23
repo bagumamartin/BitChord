@@ -91,9 +91,8 @@ enum MusicUnderstandingAnalyzer {
     /// Cache reuse: `filePath` is always the local cached file — either
     /// `loadedSourcePath` (the file the engine opened) or the resolved path
     /// from `StreamFileCache.path(for:)`. The analyzer never re-downloads;
-    /// the direct path is the zero-copy path. See `AnalysisHeadReader` for
-    /// the bounded head-read policy used for preliminary analysis of growing
-    /// files.
+    /// the direct path is the zero-copy path. The native planner bounds its own
+    /// read of a file still downloading to the head window (`plan/analysis.rs`).
     @discardableResult
     static func analyzeAndSeed(
         filePath: String,

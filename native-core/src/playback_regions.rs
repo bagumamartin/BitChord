@@ -182,6 +182,7 @@ pub fn detect(source: &str, complete: bool) -> Result<PlaybackRegions, String> {
     let mut peak = 0f32;
     let mut frames = 0usize;
     loop {
+        crate::pace::tick();
         let data = decoder.read_stereo(4096).map_err(|e| e.to_string())?;
         if data.is_empty() {
             break;

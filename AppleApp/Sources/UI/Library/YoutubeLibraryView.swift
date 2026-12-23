@@ -70,7 +70,7 @@ struct YoutubeLibraryView: View {
                             .padding(.horizontal, inset)
                         #endif
 
-                        ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
+                        RecapLibrarySection(inset: inset)
 
                         // Listening history, newest first, from FEmusic_history.
                         if !historySongs.isEmpty {
@@ -84,7 +84,8 @@ struct YoutubeLibraryView: View {
                                             id: song.videoId, title: song.title, artist: song.artist,
                                             source: "yt:\(song.videoId)", thumbnailUrl: song.thumbnailUrl,
                                             durationText: song.durationText, albumName: song.albumName,
-                                            artworkData: nil, isLocal: false, isExplicit: song.isExplicit
+                                            artworkData: nil, isLocal: false, isExplicit: song.isExplicit,
+                                            feedbackToken: song.feedbackToken
                                         ),
                                         play: {
                                             controller.play(historySongs.prefix(20).map {
@@ -92,7 +93,8 @@ struct YoutubeLibraryView: View {
                                                     id: $0.videoId, title: $0.title, artist: $0.artist,
                                                     source: "yt:\($0.videoId)", thumbnailUrl: $0.thumbnailUrl,
                                                     durationText: $0.durationText, albumName: $0.albumName,
-                                                    artworkData: nil, isLocal: false, isExplicit: $0.isExplicit
+                                                    artworkData: nil, isLocal: false, isExplicit: $0.isExplicit,
+                                                    feedbackToken: $0.feedbackToken
                                                 )
                                             }, at: index)
                                         }
@@ -106,11 +108,11 @@ struct YoutubeLibraryView: View {
                         ForEach(pinnedShelves(shelves)) { shelf in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
-                                    Text(shelf.title).font(.title3.weight(.bold))
+                                    Text(shelf.title.localizedLabel).font(.title3.weight(.bold))
                                     Spacer()
                                     if shelf.items.count > 5 {
                                         PushLink("Show all") {
-                                            LibraryGridView(title: shelf.title, items: shelf.items, isPlaylists: isPlaylistsShelf(shelf))
+                                            LibraryGridView(title: shelf.title.localizedLabel, items: shelf.items, isPlaylists: isPlaylistsShelf(shelf))
                                         }
                                         .font(.callout)
                                     }
@@ -149,6 +151,10 @@ struct YoutubeLibraryView: View {
         }
         #endif
         .task(id: auth.sessionEpoch) { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .historyItemRemoved)) { note in
+            guard let videoId = note.userInfo?["videoId"] as? String else { return }
+            historySongs.removeAll { $0.videoId == videoId }
+        }
     }
 
     private func pinnedShelves(_ shelves: [FeedShelf]) -> [FeedShelf] {

@@ -5,6 +5,19 @@ import BitChordShared
 /// Ordinary files use the OS transfer service, not YouTube's ranged transport.
 /// Task identity and completed results survive process termination. No credentials
 /// are saved in the result journal; URLSession owns the request and resume data.
+///
+/// A background session's proxy configuration is fixed when the session is
+/// created, and the proxy setting can change while the app runs — so a download
+/// whose route names a proxy cannot ride the background session without either
+/// freezing the proxy at first launch or silently bypassing a proxy configured
+/// later. Neither is acceptable: a configured proxy is never bypassed. Instead
+/// `download` asks the route table per URL (`sessionForDownload`): a direct
+/// route keeps the background session exactly as today, and a proxied route
+/// moves the download to a foreground session carrying that proxy — HTTP via
+/// `connectionProxyDictionary`, SOCKS5 via `proxyConfigurations` — one per
+/// endpoint, dropped when the route table changes. The cost is that a proxied
+/// download does not survive process death the way a background one does; a
+/// route that fails closed throws rather than connecting direct.
 final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     static let shared = FileDownloadTransport()
     // Background URLSession follows redirects without consulting the delegate.
@@ -27,6 +40,9 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
     private var backgroundCompletion: (() -> Void)?
     private let configuration: URLSessionConfiguration
     private var session: URLSession!
+    /// Foreground sessions carrying a proxy, one per endpoint, for downloads
+    /// whose route names a proxy. See the type comment for why these exist.
+    private var proxiedSessions: [String: URLSession] = [:]
     private struct Record: Codable { var filename: String?; var failure: String? }
 
     init(directory: URL? = nil, configuration: URLSessionConfiguration? = nil) {
@@ -47,6 +63,7 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
         DiskCache.allowLockedPlayback(root)
         let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
         session = URLSession(configuration: self.configuration, delegate: self, delegateQueue: queue)
+        ProxyTransport.shared.onRoutesChanged { [weak self] in self?.invalidateProxiedSessions() }
     }
     private func file(_ id: String, _ ext: String) -> URL {
         // runID is a UUID in production; tests may use readable IDs.
@@ -62,21 +79,34 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
         return FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path)
     }
     func restore(id: String, progress: @escaping DownloadProgressHandler) async throws -> String? {
-        try await attach(id: id, request: nil, progress: progress)
+        try await attach(id: id, request: nil, target: nil, progress: progress)
     }
     func download(id: String, url: URL, headers: [String: String], allowsCellular: Bool, progress: @escaping DownloadProgressHandler) async throws -> String {
         var request = URLRequest(url: url)
         request.allHTTPHeaderFields = headers
         request.allowsCellularAccess = allowsCellular
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let result = try await attach(id: id, request: request, progress: progress) else { throw URLError(.unknown) }
+        // The route is asked per download, not per session: a proxy that
+        // applies to this URL moves the download off the background session
+        // (see the type comment), and a route that fails closed throws here
+        // rather than connecting direct.
+        let target = try sessionForDownload(url: url)
+        guard let result = try await attach(id: id, request: request, target: target, progress: progress) else { throw URLError(.unknown) }
         return result
     }
-    private func attach(id: String, request: URLRequest?, progress: @escaping DownloadProgressHandler) async throws -> String? {
+    private func attach(id: String, request: URLRequest?, target: URLSession?, progress: @escaping DownloadProgressHandler) async throws -> String? {
         while lock.withLock({ stopping.contains(id) }) { try await Task.sleep(for: .milliseconds(50)) }
-        let active = await session.allTasks
+        // An existing task wins wherever it lives: the background session or
+        // one of the foreground proxied sessions.
+        var existing: URLSessionDownloadTask?
+        for owner in allSessions {
+            let active = await owner.allTasks
+            if let match = active.first(where: { $0.taskDescription == id && $0.state != .completed && $0.state != .canceling }) as? URLSessionDownloadTask {
+                existing = match
+                break
+            }
+        }
         try Task.checkCancellation()
-        let existing = active.first { $0.taskDescription == id && $0.state != .completed && $0.state != .canceling } as? URLSessionDownloadTask
         if request == nil, existing == nil, !hasCompleted(id: id) { return nil }
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -93,7 +123,7 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
                 discarded.remove(id); stopping.remove(id)
                 waiters[id] = continuation; progressHandlers[id] = progress
                 var task = existing
-                if task == nil, let request {
+                if task == nil, let request, let target {
                     let signature = DownloadResumeSignature.make(
                         url: request.url?.absoluteString ?? "",
                         headers: request.allHTTPHeaderFields ?? [:],
@@ -102,8 +132,8 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
                     let digest = Data(SHA256.hash(data: Data(signature.utf8))).base64EncodedString()
                     let sameRequest = (try? String(contentsOf: file(id, "request"), encoding: .utf8)) == digest
                     if sameRequest, let resume = try? Data(contentsOf: file(id, "resume")) {
-                        task = session.downloadTask(withResumeData: resume)
-                    } else { task = session.downloadTask(with: request) }
+                        task = target.downloadTask(withResumeData: resume)
+                    } else { task = target.downloadTask(with: request) }
                     try? digest.write(to: file(id, "request"), atomically: true, encoding: .utf8)
                 }
                 task?.taskDescription = id
@@ -130,17 +160,21 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
         }
         waiter?.resume(throwing: CancellationError())
         Task {
-            let tasks = await session.allTasks
-            let matching = tasks.compactMap { $0 as? URLSessionDownloadTask }.filter { $0.taskDescription == id }
-            if matching.isEmpty { lock.withLock { _ = stopping.remove(id) } }
-            for task in matching {
-                task.cancel { data in
-                    self.lock.withLock {
-                        if !self.discarded.contains(id), let data { try? data.write(to: self.file(id, "resume"), options: .atomic) }
-                        self.stopping.remove(id)
+            var found = false
+            for owner in self.allSessions {
+                let matching = (await owner.allTasks).compactMap { $0 as? URLSessionDownloadTask }.filter { $0.taskDescription == id }
+                if matching.isEmpty { continue }
+                found = true
+                for task in matching {
+                    task.cancel { data in
+                        self.lock.withLock {
+                            if !self.discarded.contains(id), let data { try? data.write(to: self.file(id, "resume"), options: .atomic) }
+                            self.stopping.remove(id)
+                        }
                     }
                 }
             }
+            if !found { self.lock.withLock { _ = self.stopping.remove(id) } }
         }
     }
     func finish(id: String) {
@@ -156,7 +190,7 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
         guard let continuation else { return }
         if let error { continuation.resume(throwing: error) }
         else if let filename = record?.filename { continuation.resume(returning: root.appendingPathComponent(filename).path) }
-        else { continuation.resume(throwing: NSError(domain: "Download", code: 4, userInfo: [NSLocalizedDescriptionKey: record?.failure ?? "Download produced no audio file."])) }
+        else { continuation.resume(throwing: NSError(domain: "Download", code: 4, userInfo: [NSLocalizedDescriptionKey: record?.failure ?? String(localized: "Download produced no audio file.")])) }
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let id = downloadTask.taskDescription else { return }
@@ -226,7 +260,104 @@ final class FileDownloadTransport: NSObject, URLSessionDownloadDelegate, @unchec
         }
         completionHandler(request)
     }
-    func invalidate() { session.invalidateAndCancel() }
+    func invalidate() {
+        let proxied = lock.withLock { () -> [URLSession] in
+            let old = Array(proxiedSessions.values)
+            proxiedSessions.removeAll()
+            return old
+        }
+        session.invalidateAndCancel()
+        for owner in proxied { owner.invalidateAndCancel() }
+    }
+
+    /// Every session that can own a task of this transport: the background (or
+    /// plain foreground) session plus each foreground proxied session.
+    private var allSessions: [URLSession] {
+        lock.lock()
+        defer { lock.unlock() }
+        return [session] + Array(proxiedSessions.values)
+    }
+
+    /// The session a download of [url] must use. A direct route keeps the
+    /// background session; a proxied route moves the download to a foreground
+    /// session carrying that proxy (see the type comment); a route that fails
+    /// closed throws here rather than connecting direct.
+    private func sessionForDownload(url: URL) throws -> URLSession {
+        switch ProxyTransport.shared.route(for: url) {
+        case .direct:
+            return session
+        case .proxy(let proto, let host, let port, let username, let password):
+            return try foregroundProxiedSession(
+                protocol: proto, host: host, port: port,
+                username: username, password: password
+            )
+        case .unsupported(let message), .failClosed(let message):
+            throw NSError(domain: "Download", code: 5, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+
+    /// A foreground session carrying one proxy endpoint, cached per endpoint
+    /// like `ProxyTransport`'s sessions. Foreground because a background
+    /// session's proxy is fixed at creation and the proxy setting can change
+    /// while the app runs — the download must honor the route as it stands
+    /// when it is planned, not as it stood at first launch.
+    private func foregroundProxiedSession(
+        protocol proto: String, host: String, port: Int,
+        username: String, password: String
+    ) throws -> URLSession {
+        // Same key shape as ProxyTransport: protocol, host, port and the
+        // username — the credentials' identity — but not the password, which
+        // is picked up when the route table republishes and the sessions are
+        // invalidated.
+        let key = "\(proto)://\(username)@\(host):\(port)"
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = proxiedSessions[key] { return existing }
+
+        let config = URLSessionConfiguration.default
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.httpMaximumConnectionsPerHost = 2
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 24 * 60 * 60
+        config.waitsForConnectivity = true
+        // A login has to go this way too: URLSession never offers the names in
+        // `connectionProxyDictionary` to a proxy that asks, nor asks the delegate.
+        if proto == "SOCKS5" || !username.isEmpty {
+            guard let proxyConfig = ProxyTransport.proxyConfiguration(
+                protocol: proto, host: host, port: port,
+                username: username, password: password
+            ) else {
+                throw NSError(domain: "Download", code: 5, userInfo: [NSLocalizedDescriptionKey: String(localized: "Proxy endpoint is incomplete")])
+            }
+            config.proxyConfigurations = [proxyConfig]
+        } else {
+            config.connectionProxyDictionary = ProxyTransport.httpProxyDictionary(
+                host: host, port: port, username: username, password: password
+            )
+        }
+        let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
+        let owner = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+        proxiedSessions[key] = owner
+        return owner
+    }
+
+    /// Drops this instance's foreground proxied sessions, so a download
+    /// planned after a route change cannot ride a session opened through the
+    /// old route. In-flight tasks are cancelled with their session — the same
+    /// trade `ProxyTransport.invalidateProxiedSessions()` makes for its own
+    /// sessions: a half-finished file can be fetched again, a request sent
+    /// around a route the user just replaced cannot be taken back.
+    func invalidateProxiedSessions() {
+        let old = lock.withLock { () -> [URLSession] in
+            let old = Array(proxiedSessions.values)
+            proxiedSessions.removeAll()
+            return old
+        }
+        for owner in old { owner.invalidateAndCancel() }
+    }
+
     func handleBackgroundEvents(identifier: String, completion: @escaping () -> Void) {
         guard identifier == Self.sessionIdentifier else { completion(); return }
         lock.withLock { backgroundCompletion = completion }

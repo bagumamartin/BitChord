@@ -99,7 +99,7 @@ struct AudioPipelineSheet: View {
                     railActive: false
                 ) {
                     if isAppleRenderer {
-                        row("Renderer", "Apple AVFoundation (system)")
+                        row("Renderer", String(localized: "Apple AVFoundation (system)"))
                         row("Format", nerd?.codec ?? "—")
                         row("Sample Rate", (nerd?.sampleRate ?? 0) > 0 ? "\(nerd!.sampleRate) Hz" : "—")
                         row("Channels", (nerd?.channels ?? 0) > 0 ? "\(nerd!.channels)" : "—")
@@ -111,6 +111,11 @@ struct AudioPipelineSheet: View {
                         row("Channels", deviceChannels)
                         row("Format", pcmFormat)
                         row("Bit-perfect", bitPerfectStatus)
+                        #if os(macOS)
+                        if controller.dacVolumeActive {
+                            row("Volume", String(localized: "\(String(format: "%.1f dB", controller.dacVolumeDb)) (DAC hardware)"))
+                        }
+                        #endif
                         row("Sample Path", samplePathVerdict)
                     }
                 }
@@ -137,7 +142,7 @@ struct AudioPipelineSheet: View {
                         Text("Playback Diagnostics")
                             .font(.caption.weight(.medium))
                         Spacer()
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .scaledFont(size: 11, weight: .semibold)
                             .foregroundStyle(.white.opacity(0.3))
                     }
@@ -149,7 +154,7 @@ struct AudioPipelineSheet: View {
                 .buttonStyle(.plain)
                 .padding(.top, 24)
 
-                note("Values are read from the engine as it runs. “—” is a figure the system does not report, not one this app chose to hide.")
+                note(String(localized: "Values are read from the engine as it runs. “—” is a figure the system does not report, not one this app chose to hide."))
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -170,6 +175,7 @@ struct AudioPipelineSheet: View {
                 .presentationDragIndicator(.visible)
                 #endif
         }
+        .modifier(ReadsLiveStats())
     }
 
     // MARK: - Stage building blocks
@@ -183,7 +189,7 @@ struct AudioPipelineSheet: View {
     /// bus from Source to Automix.
     private func pipelineStage<Content: View>(
         icon: String,
-        title: String,
+        title: LocalizedStringKey,
         isActive: Bool,
         badges: [StageBadge],
         showsRail: Bool = true,
@@ -345,7 +351,7 @@ struct AudioPipelineSheet: View {
                 badges: [],
                 railActive: false
             ) {
-                row("Status", "Bypassed · Apple's renderer owns the full decode-to-output path")
+                row("Status", String(localized: "Bypassed · Apple's renderer owns the full decode-to-output path"))
             }
         } else {
             nativeDSPStage()
@@ -368,8 +374,8 @@ struct AudioPipelineSheet: View {
         ) {
             dspSubRow("EQ", isOn: eqOn, detail: eqPreset)
             dspSubRow("Loudness", isOn: loudnessOn, detail: loudness)
-            dspSubRow("Dynamic Compressor", isOn: compressorOn, detail: compressorOn ? "Active" : "Off")
-            dspSubRow("Spatial / Clarity", isOn: spatialOn, detail: spatialOn ? "On" : AudioRouteState.shared.spatialDescription)
+            dspSubRow("Dynamic Compressor", isOn: compressorOn, detail: compressorOn ? String(localized: "Active") : String(localized: "Off"))
+            dspSubRow("Spatial / Clarity", isOn: spatialOn, detail: spatialOn ? String(localized: "On") : AudioRouteState.shared.spatialDescription)
             row("PCM Format", pcmFormat)
             row("Output API", "CoreAudio")
         }
@@ -377,7 +383,7 @@ struct AudioPipelineSheet: View {
 
     /// One sub-component row inside the DSP stage, with an accent-tinted dot
     /// when active and a dimmed "Off" pill when bypassed.
-    private func dspSubRow(_ label: String, isOn: Bool, detail: String) -> some View {
+    private func dspSubRow(_ label: LocalizedStringKey, isOn: Bool, detail: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle()
                 .fill(isOn ? Theme.accent : .white.opacity(0.2))
@@ -449,11 +455,11 @@ struct AudioPipelineSheet: View {
             if let gain = nerd?.loudnessGainDb {
                 badges.append(StageBadge(String(format: "%+.1f dB", gain), tinted: true))
             } else {
-                badges.append(StageBadge("Loudness", tinted: true))
+                badges.append(StageBadge(String(localized: "Loudness"), tinted: true))
             }
         }
         if spatial && AudioRouteState.shared.permitsCustomSpatial {
-            badges.append(StageBadge("Spatial", tinted: true))
+            badges.append(StageBadge(String(localized: "Spatial"), tinted: true))
         }
         if pcmFormat != "—" { badges.append(StageBadge(pcmFormat)) }
         return badges
@@ -462,14 +468,14 @@ struct AudioPipelineSheet: View {
     private var outputBadges: [StageBadge] {
         var badges: [StageBadge] = []
         if isAppleRenderer {
-            badges.append(StageBadge("Apple renderer", icon: "sparkles", tinted: true))
+            badges.append(StageBadge(String(localized: "Apple renderer"), icon: "sparkles", tinted: true))
             if let codec = nerd?.codec, !codec.isEmpty { badges.append(StageBadge(codec)) }
             return badges
         }
         if deviceRate != "—" { badges.append(StageBadge(deviceRate, tinted: true)) }
         if deviceChannels != "—" { badges.append(StageBadge("\(deviceChannels) ch")) }
         if pcmFormat != "—" { badges.append(StageBadge(pcmFormat)) }
-        if device.bitPerfectActive { badges.append(StageBadge("Bit-perfect", icon: "checkmark.seal.fill", tinted: true)) }
+        if device.bitPerfectActive { badges.append(StageBadge(String(localized: "Bit-perfect"), icon: "checkmark.seal.fill", tinted: true)) }
         return badges
     }
 
@@ -501,7 +507,7 @@ struct AudioPipelineSheet: View {
             || (spatial && AudioRouteState.shared.permitsCustomSpatial)
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
+    private func row(_ label: LocalizedStringKey, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(label)
                 .font(.callout)
@@ -544,7 +550,10 @@ struct AudioPipelineSheet: View {
     private var claimedQuality: String {
         let metered = NetworkQuality.shared.metered
         let quality = AppSettings.shared.effectiveAudioQuality(metered: metered).name
-        return "\(AudioQualityOption.label(quality, in: AudioQualityOption.stream)) requested on \(metered ? "Mobile Data" : "Wi-Fi")"
+        let name = AudioQualityOption.label(quality, in: AudioQualityOption.stream)
+        return metered
+            ? String(localized: "\(name) requested on mobile data")
+            : String(localized: "\(name) requested on Wi-Fi")
     }
     private var measuredStream: String {
         let values = [codec, bitrate, sourceRate, bitDepth].filter { $0 != "—" }
@@ -553,7 +562,7 @@ struct AudioPipelineSheet: View {
     private var channels: String {
         let n = nerd?.channels ?? 0
         guard n > 0 else { return "—" }
-        return n > 2 ? "\(n) (Surround)" : "\(n)"
+        return n > 2 ? String(localized: "\(n) (Surround)") : "\(n)"
     }
 
     private var decoderName: String { nerd?.decoderImplementation.isEmpty == false ? nerd!.decoderImplementation : "—" }
@@ -572,26 +581,26 @@ struct AudioPipelineSheet: View {
         nativeOutputReady && device.channels > 0 ? "\(device.channels)" : "—"
     }
     private var deviceName: String {
-        nativeOutputReady && !device.name.isEmpty ? device.name : "Not open yet"
+        nativeOutputReady && !device.name.isEmpty ? device.name : String(localized: "Not open yet")
     }
 
     private var ioRate: String {
         let src = nerd?.sampleRate ?? 0
         let out = device.sampleRate
         guard src > 0, out > 0 else { return "—" }
-        return src == out ? "\(out) Hz (no conversion)" : "\(src) → \(out) Hz"
+        return src == out ? String(localized: "\(out) Hz (no conversion)") : "\(src) → \(out) Hz"
     }
 
     private var resamplerType: String {
         let src = nerd?.sampleRate ?? 0
         guard src > 0, device.sampleRate > 0 else { return "—" }
-        return src == device.sampleRate ? "Bypassed" : "libsoxr HQ"
+        return src == device.sampleRate ? String(localized: "Bypassed") : "libsoxr HQ"
     }
 
     private var resamplerQuality: String {
         let src = nerd?.sampleRate ?? 0
         guard src > 0, device.sampleRate > 0 else { return "—" }
-        return src == device.sampleRate ? "Not applicable" : "Band-limited"
+        return src == device.sampleRate ? String(localized: "Not applicable") : String(localized: "Band-limited")
     }
 
     /// Whether the output stage has live figures to show. Under Apple's
@@ -611,15 +620,15 @@ struct AudioPipelineSheet: View {
         // directly rather than letting the generic status imply the native
         // DAC path was considered and declined.
         if isAppleRenderer {
-            return "Bypassed · Apple's renderer owns the output path; native bit-perfect output does not apply."
+            return String(localized: "Bypassed · Apple's renderer owns the output path; native bit-perfect output does not apply.")
         }
         return controller.settingsAudioReadout.bitPerfectStatus(requested: controller.bitPerfectOutput)
     }
 
     private var loudness: String {
-        guard nerd?.activeStages.contains("Normalization") == true else { return "Off / no figure" }
-        guard let gain = nerd?.loudnessGainDb else { return "No figure" }
-        if gain == 0 { return "Unity (0 dB)" }
+        guard nerd?.activeStages.contains("Normalization") == true else { return String(localized: "Off / no figure") }
+        guard let gain = nerd?.loudnessGainDb else { return String(localized: "No figure") }
+        if gain == 0 { return String(localized: "Unity (0 dB)") }
         return String(format: "%+.1f dB", gain)
     }
 
@@ -632,7 +641,7 @@ struct AudioPipelineSheet: View {
     private var eqPreset: String {
         guard equalizerEnabled else { return "Off" }
         let preset = PlatformSettings.shared.getString(key: "equalizer_preset", default: "")
-        return preset.isEmpty ? "Custom" : preset
+        return preset.isEmpty ? String(localized: "Custom") : preset
     }
 
     private var samplePathVerdict: String {
@@ -643,23 +652,23 @@ struct AudioPipelineSheet: View {
             if controller.dolbyRenderer?.isAC4Source == true {
                 return String(localized: "AC-4 source · no Apple decoder exists; this track cannot play through this renderer")
             }
-            return "Apple system renderer · native bit-perfect and DSP are bypassed; system mixing applies"
+            return String(localized: "Apple system renderer · native bit-perfect and DSP are bypassed; system mixing applies")
         }
         guard nativeOutputReady else { return "—" }
         if device.bitPerfectActive {
-            return "Yes (exclusive integer PCM; engine DSP and system mixing bypassed)"
+            return String(localized: "Yes (exclusive integer PCM; engine DSP and system mixing bypassed)")
         }
         if PlatformSettings.shared.getBoolean(key: "bit_perfect_output", default: false) {
-            return "No (\(device.bitPerfectReason))"
+            return String(localized: "No (\(device.bitPerfectReason))")
         }
         let src = nerd?.sampleRate ?? 0
         let resampling = src > 0 && device.sampleRate > 0 && src != device.sampleRate
-        if nerd?.activeStages.isEmpty == false { return "Processing active: \(nerd!.activeStages.joined(separator: ", "))" }
-        if (nerd?.protectionInterventions ?? 0) > 0 { return "Overload protection intervened" }
-        if let gain = nerd?.loudnessGainDb, gain != 0 { return "No (loudness correction active)" }
-        if device.sampleFormat == "PCM_16" { return "No (16-bit quantization at the output)" }
-        if resampling { return "No (resampling \(src) → \(device.sampleRate) Hz)" }
-        return "No conversion in engine; CoreAudio path unverified"
+        if nerd?.activeStages.isEmpty == false { let stages = nerd!.activeStages.joined(separator: ", "); return String(localized: "Processing active: \(stages)") }
+        if (nerd?.protectionInterventions ?? 0) > 0 { return String(localized: "Overload protection intervened") }
+        if let gain = nerd?.loudnessGainDb, gain != 0 { return String(localized: "No (loudness correction active)") }
+        if device.sampleFormat == "PCM_16" { return String(localized: "No (16-bit quantization at the output)") }
+        if resampling { return String(localized: "No (resampling \(src) → \(device.sampleRate) Hz)") }
+        return String(localized: "No conversion in engine; CoreAudio path unverified")
     }
 }
 
@@ -698,11 +707,12 @@ struct PlaybackDiagnosticsSheet: View {
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 380)
         #endif
+        .modifier(ReadsLiveStats())
     }
 
     private var diagnosticsSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            diagnosticRow("Buffered", "\(controller.outputHealth.bufferedFrames) frames")
+            diagnosticRow("Buffered", String(localized: "\(Int(controller.outputHealth.bufferedFrames)) frames"))
             diagnosticRow("Silent callbacks", "\(controller.outputHealth.callbackUnderruns)")
             diagnosticRow("Output rebuilds", "\(controller.outputHealth.outputRebuilds)")
             diagnosticRow("Device xruns", "\(controller.outputHealth.outputXruns)")
@@ -736,7 +746,7 @@ struct PlaybackDiagnosticsSheet: View {
         }
     }
 
-    private func diagnosticRow(_ label: String, _ value: String) -> some View {
+    private func diagnosticRow(_ label: LocalizedStringKey, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(label)
                 .font(.callout)
@@ -774,9 +784,9 @@ struct PlaybackDiagnosticsSheet: View {
                 let details: [String: String] = ["recording_identity": recording, "selected_source": identity]
                 let data = try JSONEncoder().encode(details)
                 try data.write(to: directory.appendingPathComponent("recording.json"), options: .atomic)
-                captureMessage = "Saved capture: \(directory.path)"
+                captureMessage = String(localized: "Saved capture: \(directory.path)")
             } catch {
-                captureMessage = "Capture failed: \(error.localizedDescription)"
+                captureMessage = String(localized: "Capture failed: \(error.localizedDescription)")
             }
             captureRunning = false
         }
@@ -810,7 +820,7 @@ struct AudioOutputRow: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .scaledFont(size: 13, weight: .semibold)
                     .foregroundStyle(.white.opacity(0.35))
             }
@@ -821,9 +831,9 @@ struct AudioOutputRow: View {
 
     private var summary: String {
         let device = controller.outputDevice
-        guard controller.settingsAudioReadout.loaded else { return "Not open for the selected track" }
-        if controller.dolbyRenderer != nil { return "Apple Dolby renderer" }
-        guard device.started else { return "Nothing open yet" }
+        guard controller.settingsAudioReadout.loaded else { return String(localized: "Not open for the selected track") }
+        if controller.dolbyRenderer != nil { return String(localized: "Apple Dolby renderer") }
+        guard device.started else { return String(localized: "Nothing open yet") }
         var parts: [String] = [AudioSettingsReadout.pcmLabel(device.sampleFormat)]
         if device.sampleRate > 0 {
             let khz = Double(device.sampleRate) / 1000
@@ -868,7 +878,7 @@ struct OutputDeviceSheet: View {
                                 Spacer()
                                 Image(systemName: "checkmark")
                                     .foregroundStyle(.tint)
-                                    .accessibilityLabel("Playing")
+                                    .accessibilityLabel(Text(LocalizedStringResource("Playing (music)", defaultValue: "Playing")))
                             }
                             .accessibilityElement(children: .combine)
                         }
@@ -879,19 +889,43 @@ struct OutputDeviceSheet: View {
                 }
                 Section {
                     HStack(spacing: 12) {
-                        Image(systemName: controller.volume == 0 ? "speaker.slash.fill" : "speaker.fill")
+                        Image(systemName: controller.sliderVolume == 0 ? "speaker.slash.fill" : "speaker.fill")
                             .foregroundStyle(.secondary)
                             .frame(width: 24)
                         Slider(value: Binding(
-                            get: { controller.volume },
-                            set: { controller.volume = $0 }
+                            get: { controller.sliderVolume },
+                            set: { controller.sliderVolume = $0 }
                         ), in: 0...1)
+                        .disabled(controller.volumeSliderDisabled)
                         .accessibilityLabel("Volume")
-                        Text("\(Int(controller.volume * 100))%")
+                        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
+                        .help(controller.volumeSliderDisabledReason ?? "")
+                        #if os(macOS)
+                        if controller.dacVolumeActive {
+                            Text(String(format: "%.1f dB", controller.dacVolumeDb))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 62, alignment: .trailing)
+                        } else {
+                            Text("\(Int(controller.sliderVolume * 100))%")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 42, alignment: .trailing)
+                        }
+                        #else
+                        Text("\(Int(controller.sliderVolume * 100))%")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 42, alignment: .trailing)
+                        #endif
                     }
+                    #if os(macOS)
+                    if controller.dacVolumeActive && !controller.dacVolumeHasControl {
+                        Text(controller.volumeSliderDisabledReason ?? "")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    #endif
                 } header: {
                     Text("Volume")
                 }
@@ -965,14 +999,14 @@ struct OutputDeviceSheet: View {
         }
         #else
         let route = MacAudioRoutes.current()
-        let displayName = route.kind == "Built-in" ? "Mac Speaker" : route.name
+        let displayName = route.kind == "Built-in" ? String(localized: "Mac Speaker") : route.name
         return [OutputRouteRowModel(name: displayName, kind: route.kind, symbol: AudioRouteState.shared.routeSymbol)]
         #endif
     }
 
     private var pipelineSummary: String {
-        guard controller.settingsAudioReadout.loaded else { return "Not open for the selected track" }
-        if controller.dolbyRenderer != nil { return "Apple Dolby renderer" }
+        guard controller.settingsAudioReadout.loaded else { return String(localized: "Not open for the selected track") }
+        if controller.dolbyRenderer != nil { return String(localized: "Apple Dolby renderer") }
         guard device.started else { return "—" }
         var parts = [AudioSettingsReadout.pcmLabel(device.sampleFormat)]
         if device.sampleRate > 0 { parts.append("\(device.sampleRate) Hz") }
@@ -1075,3 +1109,14 @@ private struct SystemRoutePickerView: NSViewRepresentable {
     func updateNSView(_ nsView: AVRoutePickerView, context: Context) {}
 }
 #endif
+
+/// Keeps the engine's figures moving while a view that shows them is open.
+private struct ReadsLiveStats: ViewModifier {
+    @Environment(PlaybackController.self) private var controller
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { controller.liveStatsReaders += 1 }
+            .onDisappear { controller.liveStatsReaders = max(0, controller.liveStatsReaders - 1) }
+    }
+}

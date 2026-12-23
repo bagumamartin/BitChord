@@ -17,25 +17,21 @@ struct LyricsProviderSheet: View {
                     providerRow(source)
                 }
             }
-            .navigationTitle("Lyrics source")
+            .navigationTitle("Lyrics Source")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                // The sheet stays up, so the rows show the search as it runs.
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Search Again", systemImage: "arrow.clockwise") { controller.refetchLyrics() }
+                        .labelStyle(.iconOnly)
+                        .disabled(controller.lyricsLoading || controller.current == nil)
+                        .help("Search again for this track")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button {
-                    dismiss()
-                    controller.refetchLyrics()
-                } label: {
-                    Label("Search again for this track", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .padding()
             }
         }
         #if os(macOS)
@@ -63,22 +59,10 @@ struct LyricsProviderSheet: View {
         let isCurrent = controller.lyricsSourceLabel == source.label
             || controller.lyricsProviderChoice == source.name
         let row = HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(source.label)
-                    .foregroundStyle(state == .notFound || state == .blocked ? .secondary : .primary)
-                if state == .blocked {
-                    Text("Provider blocks third-party apps")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if isCurrent && state != .blocked {
-                    Text("In use")
-                        .font(.caption)
-                        .foregroundStyle(.tint)
-                }
-            }
+            Text(source.label)
+                .foregroundStyle(state == .notFound || state == .blocked ? .secondary : .primary)
             Spacer(minLength: 8)
-            stateGlyph(state)
+            status(state, isCurrent: isCurrent)
         }
         .contentShape(Rectangle())
         Group {
@@ -98,28 +82,27 @@ struct LyricsProviderSheet: View {
         }
     }
 
+    /// One tick, on the source in use. The others say only what sets them
+    /// apart: a source with lyrics needs no mark, since its row can be tapped.
     @ViewBuilder
-    private func stateGlyph(_ state: LyricsSourceState) -> some View {
-        switch state {
-        case .fetching:
-            ProgressView().controlSize(.small)
-                .accessibilityLabel("Searching")
-        case .found:
-            Image(systemName: "checkmark.circle.fill")
+    private func status(_ state: LyricsSourceState, isCurrent: Bool) -> some View {
+        if isCurrent, state != .blocked, state != .fetching {
+            Image(systemName: "checkmark")
+                .fontWeight(.semibold)
                 .foregroundStyle(.tint)
-                .accessibilityLabel("Found")
-        case .notFound:
-            Image(systemName: "xmark.circle")
-                .foregroundStyle(.tertiary)
-                .accessibilityLabel("Nothing found")
-        case .blocked:
-            Image(systemName: "hand.raised.circle")
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Provider blocks third-party apps")
-        case .notFetched:
-            Image(systemName: "circle.dotted")
-                .foregroundStyle(.tertiary)
-                .accessibilityLabel("Waiting")
+                .accessibilityLabel("In use")
+        } else {
+            switch state {
+            case .fetching:
+                ProgressView().controlSize(.small).accessibilityLabel("Searching")
+            case .notFound:
+                Text("No Lyrics").font(.subheadline).foregroundStyle(.tertiary)
+            case .blocked:
+                Text("Unavailable").font(.subheadline).foregroundStyle(.tertiary)
+                    .accessibilityHint("This provider blocks third-party apps")
+            case .found, .notFetched:
+                EmptyView()
+            }
         }
     }
 }

@@ -19,6 +19,7 @@ struct SMBLibraryView: View {
     @Environment(PlaybackController.self) private var controller
     @State private var store = SMBStore.shared
     @State private var pickingFolder = false
+    @State private var showingSignIn = false
 
     var body: some View {
         content
@@ -28,8 +29,17 @@ struct SMBLibraryView: View {
             .toolbar {
                 TopBarLeadingItems()
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        pickingFolder = true
+                    Menu {
+                        Button {
+                            showingSignIn = true
+                        } label: {
+                            Label("Connect to Server", systemImage: "server.rack")
+                        }
+                        Button {
+                            pickingFolder = true
+                        } label: {
+                            Label("Choose Folder", systemImage: "folder")
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .scaledFont(size: 15, weight: .medium)
@@ -46,8 +56,17 @@ struct SMBLibraryView: View {
             #else
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        store.chooseShare()
+                    Menu {
+                        Button {
+                            showingSignIn = true
+                        } label: {
+                            Label("Connect to Server", systemImage: "server.rack")
+                        }
+                        Button {
+                            store.chooseShare()
+                        } label: {
+                            Label("Choose Folder", systemImage: "folder")
+                        }
                     } label: {
                         Image(.bchPlus)
                             .resizable()
@@ -66,6 +85,9 @@ struct SMBLibraryView: View {
                     store.addShare(url: url)
                 }
             }
+            .sheet(isPresented: $showingSignIn) {
+                SMBSignInSheet()
+            }
             .refreshable { store.rescanAll() }
     }
 
@@ -75,9 +97,9 @@ struct SMBLibraryView: View {
             EmptyStateView(
                 icon: Image(.bchLibrary),
                 title: "No network shares yet",
-                subtitle: "Mount a share in Finder on a Mac, or connect to a server in the Files app, then add its folder here. BitChord reads it like any local folder — tags, covers, gapless playback and seek included.",
+                subtitle: "Connect to a server directly, mount a share in Finder on a Mac, or connect in the Files app, then add its folder here. BitChord reads it like any local folder — tags, covers, gapless playback and seek included.",
                 buttonTitle: "Add Share"
-            ) { pickShare() }
+            ) { showingSignIn = true }
         } else {
             list
         }
@@ -112,7 +134,7 @@ struct SMBLibraryView: View {
                         Text(share.name)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text(share.folderPath)
+                        Text(shareSubtitle(share))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -134,6 +156,21 @@ struct SMBLibraryView: View {
             }
         } header: {
             Text("Shares")
+        }
+    }
+
+    /// The share's address as a subtitle: the folder path for a mounted
+    /// share, the server and share for a direct connection.
+    private func shareSubtitle(_ share: SMBShare) -> String {
+        switch share.kind {
+        case .mounted:
+            return share.folderPath
+        case .direct(let host, let port, let shareName, let folder, _, _):
+            var s = host
+            if port != 445 { s += ":\(port)" }
+            s += "/\(shareName)"
+            if !folder.isEmpty { s += "/\(folder)" }
+            return s
         }
     }
 
@@ -219,14 +256,6 @@ struct SMBLibraryView: View {
         guard let index = entries.firstIndex(where: { $0.id == song.path }) else { return }
         controller.play(entries, at: index, context: share.name, contextID: "smb:\(share.id)")
     }
-
-    private func pickShare() {
-        #if os(macOS)
-        store.chooseShare()
-        #else
-        pickingFolder = true
-        #endif
-    }
 }
 
 /// One folder's heading: its cover, and its name.
@@ -262,14 +291,33 @@ private struct SMBAlbumHeader: View {
         .task(id: album.coverPath) {
             coverData = nil
             guard let path = album.coverPath else { return }
-            coverData = await Task.detached(priority: .utility) {
-                try? Data(contentsOf: URL(fileURLWithPath: path))
-            }.value
+            if path.hasPrefix("smb://") {
+                // A direct-share cover on iOS: fetch it through the loopback
+                // server, which reads it off the share in bounded chunks.
+                coverData = await loadDirectCover(path)
+            } else {
+                coverData = await Task.detached(priority: .utility) {
+                    try? Data(contentsOf: URL(fileURLWithPath: path))
+                }.value
+            }
         }
     }
 
+    /// Loads a cover from a direct-share `smb://` path through the loopback
+    /// server. Covers are kilobytes; the server caps what it will read.
+    private func loadDirectCover(_ path: String) async -> Data? {
+        #if os(iOS)
+        guard let urlString = await SMBStore.shared.resolveLoopbackURL(for: path),
+              let url = URL(string: urlString)
+        else { return nil }
+        return try? await URLSession.shared.data(from: url).0
+        #else
+        return nil
+        #endif
+    }
+
     private var subtitle: String {
-        let tracks = album.songs.count == 1 ? "1 track" : "\(album.songs.count) tracks"
+        let tracks = album.songs.count == 1 ? String(localized: "1 track") : String(localized: "\(album.songs.count) tracks")
         if let shareName { return "\(shareName) · \(tracks)" }
         return tracks
     }

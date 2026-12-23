@@ -27,11 +27,22 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** One ready AVC/MP4 rendition of the video side, for the adaptive playlist. */
+internal data class VideoRendition(
+    val url: String,
+    val width: Int,
+    val height: Int,
+    val itag: Int?,
+    val codecs: String?,
+    val bitrate: Int?,
+)
 
 /**
  * The video side of a track: one AVC/MP4 rendition the Apple picture player can
@@ -57,6 +68,7 @@ internal data class VideoSide(
     val clientName: String,
     val profileId: String,
     val musicVideoType: String?,
+    val renditions: List<VideoRendition> = emptyList(),
 )
 
 /** Same maintained extraction stack as Android upstream, on the shared Darwin transport. */
@@ -214,6 +226,7 @@ internal object UpstreamPlaybackExtractor {
             videoId, maxKbps, codecPreference,
             authenticated = Innertube.cookie != null,
             liveStation = consumeLiveTap(videoId),
+            accountRefused = accountRefused(videoId),
             cleanVision = ::cleanFirst,
             vendor = ::extractVendorStream,
         )
@@ -225,13 +238,14 @@ internal object UpstreamPlaybackExtractor {
         codecPreference: YtmCodecPreference,
         authenticated: Boolean,
         liveStation: Boolean = false,
+        accountRefused: Boolean = false,
         cleanVision: suspend (String, Int, YtmCodecPreference) -> StreamResolver.ResolvedStream?,
         vendor: suspend (String, Int, YtmCodecPreference) -> StreamResolver.ResolvedStream?,
     ): StreamResolver.ResolvedStream? {
-        if (!authenticated || liveStation) {
+        if (!authenticated || liveStation || accountRefused) {
             cleanVision(videoId, maxKbps, codecPreference)?.let {
                 // A station can turn into a replay. Preserve account quality for files.
-                if (!authenticated || it.mimeType == "application/vnd.apple.mpegurl") return it
+                if (!authenticated || accountRefused || it.mimeType == "application/vnd.apple.mpegurl") return it
             }
         }
         var failure: Throwable? = null
@@ -315,6 +329,15 @@ internal object UpstreamPlaybackExtractor {
         val stoodDown = demotedUntil.load().filterValues { it.elapsedNow() < DEMOTION_WINDOW }.keys
         return perTrack + stoodDown
     }
+
+    /**
+     * Two signed-in profiles refused is the account's links being refused, not
+     * one client's. Every client counts twice (with and without a token), so
+     * walking the rest used up all of a track's attempts on the same answer and
+     * never reached the anonymous client that would have played it.
+     */
+    internal fun accountRefused(videoId: String): Boolean =
+        (excludedProfiles(Innertube.sessionGeneration, videoId) - CleanVisionClient.PROFILE).size >= 2
 
     private fun noteCrossTrackRefusal(generation: Long, profile: String, videoId: String) {
         // One track that keeps being refused is the per-track exclusion's job;
@@ -447,13 +470,15 @@ internal object UpstreamPlaybackExtractor {
         if (sabrBootstrap != null || sabrVideoBootstrap != null) return null
         val mimeType = videoMimeType.orEmpty() + (videoCodecs?.let { "; codecs=\"$it\"" } ?: "")
         if (!isAvcVideo(mimeType, videoCodecs)) return null
+        val codecs = videoCodecs ?: CODECS_REGEX.find(mimeType)?.groupValues?.getOrNull(1)
+        // The extractor selected one rendition; that is all this path can offer.
         return VideoSide(
             url = url,
             width = width,
             height = height,
             itag = videoItag,
             mimeType = mimeType,
-            codecs = videoCodecs ?: CODECS_REGEX.find(mimeType)?.groupValues?.getOrNull(1),
+            codecs = codecs,
             bitrate = videoBitrate,
             headers = headers,
             availableVideoHeights = availableVideoHeights,
@@ -461,6 +486,7 @@ internal object UpstreamPlaybackExtractor {
             clientName = clientName,
             profileId = profileId,
             musicVideoType = mediaMetadata?.musicVideoType,
+            renditions = listOf(VideoRendition(url, width, height, videoItag, codecs, videoBitrate)),
         )
     }
 
@@ -498,44 +524,72 @@ internal object UpstreamPlaybackExtractor {
         val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray ?: return null
         val musicVideoType = root["videoDetails"]?.jsonObject?.get("musicVideoType")?.jsonPrimitive?.contentOrNull
         val heights = mutableSetOf<Int>()
-        var best: VideoSide? = null
         for (element in formats) {
             val format = element.jsonObject
             val mimeType = format["mimeType"]?.jsonPrimitive?.contentOrNull ?: continue
             if (!mimeType.startsWith("video/")) continue
             val height = format["height"]?.jsonPrimitive?.intOrNull
             if (height != null && height > 0) heights += height
-            if (!isAvcVideo(mimeType)) continue
-            val width = format["width"]?.jsonPrimitive?.intOrNull
-            if (width == null || width <= 0 || height == null || height <= 0 || height > MAX_VIDEO_HEIGHT) continue
-            val url = format["url"]?.jsonPrimitive?.contentOrNull ?: continue
-            if (!isReadyMediaUrl(url)) continue
-            val bitrate = format["bitrate"]?.jsonPrimitive?.intOrNull
-            if (best == null || (bitrate ?: 0) > (best.bitrate ?: 0)) {
-                best = VideoSide(
-                    url = url,
-                    width = width,
-                    height = height,
-                    itag = format["itag"]?.jsonPrimitive?.intOrNull,
-                    mimeType = mimeType,
-                    codecs = CODECS_REGEX.find(mimeType)?.groupValues?.getOrNull(1),
-                    bitrate = bitrate,
-                    headers = emptyMap(),
-                    availableVideoHeights = emptyList(),
-                    urlHasNParameter = false,
-                    clientName = VIDEO_CLIENT.clientName,
-                    profileId = VIDEO_PROFILE,
-                    musicVideoType = musicVideoType,
-                )
-            }
         }
-        val chosen = best?.copy(availableVideoHeights = heights.sorted())
+        val renditions = avcRenditions(formats)
+        val best = renditions.maxByOrNull { it.bitrate ?: 0 }
+        val chosen = best?.let { b ->
+            VideoSide(
+                url = b.url,
+                width = b.width,
+                height = b.height,
+                itag = b.itag,
+                mimeType = "video/mp4" + (b.codecs?.let { "; codecs=\"$it\"" } ?: ""),
+                codecs = b.codecs,
+                bitrate = b.bitrate,
+                headers = emptyMap(),
+                availableVideoHeights = heights.sorted(),
+                urlHasNParameter = false,
+                clientName = VIDEO_CLIENT.clientName,
+                profileId = VIDEO_PROFILE,
+                musicVideoType = musicVideoType,
+                renditions = renditions,
+            )
+        }
         if (chosen == null) {
             DebugLog.d("$videoId: no direct AVC/MP4 video side; trying maintained extraction")
         } else {
-            DebugLog.d("$videoId: video side itag=${chosen.itag} ${chosen.width}x${chosen.height} ${(chosen.bitrate ?: 0) / 1000}kbps")
+            DebugLog.d("$videoId: video side itag=${chosen.itag} ${chosen.width}x${chosen.height} ${(chosen.bitrate ?: 0) / 1000}kbps, ${renditions.size} renditions")
         }
         return chosen
+    }
+
+    /**
+     * Every ready AVC/MP4 rendition up to [maxHeight], the best bitrate per
+     * height, shortest first. WebM, AV1, muxed audio/video, throttled (`n`)
+     * URLs and heights above the cap are left out: AVPlayer cannot decode
+     * them or the CDN will not serve them at line rate.
+     */
+    internal fun avcRenditions(formats: List<JsonElement>, maxHeight: Int = MAX_VIDEO_HEIGHT): List<VideoRendition> {
+        val byHeight = mutableMapOf<Int, VideoRendition>()
+        for (element in formats) {
+            val format = element.jsonObject
+            val mimeType = format["mimeType"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!mimeType.startsWith("video/")) continue
+            if (!isAvcVideo(mimeType)) continue
+            val height = format["height"]?.jsonPrimitive?.intOrNull
+            val width = format["width"]?.jsonPrimitive?.intOrNull
+            if (width == null || width <= 0 || height == null || height <= 0 || height > maxHeight) continue
+            val url = format["url"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!isReadyMediaUrl(url)) continue
+            val bitrate = format["bitrate"]?.jsonPrimitive?.intOrNull
+            val rendition = VideoRendition(
+                url = url,
+                width = width,
+                height = height,
+                itag = format["itag"]?.jsonPrimitive?.intOrNull,
+                codecs = CODECS_REGEX.find(mimeType)?.groupValues?.getOrNull(1),
+                bitrate = bitrate,
+            )
+            val current = byHeight[height]
+            if (current == null || (bitrate ?: 0) > (current.bitrate ?: 0)) byHeight[height] = rendition
+        }
+        return byHeight.values.sortedBy { it.height }
     }
 
     /** A media URL that can be fetched as it stands: an allowed host and no `n` left to transform. */

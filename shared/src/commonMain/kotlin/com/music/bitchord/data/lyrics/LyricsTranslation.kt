@@ -84,7 +84,9 @@ object LyricsTranslation {
     private const val MAX_PARALLEL_REQUESTS = 2
     private const val TRANSLATION_AGENT = "BitChord/1.6.1"
 
-    private val markerRegex = Regex("[^]*")
+    // Either character closes a marker: answers in Chinese come back with the
+    // closing one turned into a second opening one.
+    internal val markerRegex = Regex("[\uE000][^\uE000\uE001]*[\uE000\uE001]")
     private val json = Json { ignoreUnknownKeys = true }
 
     private data class TextSlot(

@@ -24,6 +24,13 @@ import BitChordShared
 /// handshake statuses; a `bye` or a terminal refusal stops the reconnect loop,
 /// while an ordinary dropped connection is retried after backoff.
 ///
+/// The socket's session comes from `ProxyTransport.webSocketSession(for:)`, so
+/// the party host follows the same proxy route table as every other request —
+/// HTTP endpoints as an HTTP CONNECT proxy, SOCKS5 endpoints as a SOCKSv5
+/// proxy. A route that fails closed is reported as a dropped connection and
+/// retried after backoff, re-consulting the table each attempt; it is never
+/// dialed direct.
+///
 /// # Why the loop is written with `async` rather than a callback chain
 ///
 /// Because the previous version of it did not work, and the way it failed is worth
@@ -122,7 +129,21 @@ final class PartySocket: NSObject, PartySocketBridgeImpl, @unchecked Sendable {
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-            let session = URLSession(configuration: .default)
+            guard let session = ProxyTransport.shared.webSocketSession(for: url) else {
+                // The route fails closed: a configured proxy that cannot be
+                // used must never become a direct connection. Report the drop
+                // so the portable session shows itself reconnecting, back off,
+                // and ask the route table again — a proxy repaired in settings
+                // heals on the next attempt without the listener rejoining.
+                callback.onFrame(json: nil)
+                let wait = lock.withLock { () -> Duration in
+                    attempt += 1
+                    return backoff()
+                }
+                if isStopped { return }
+                try? await Task.sleep(for: wait)
+                continue
+            }
             let task = session.webSocketTask(with: request)
 
             let abandoned = lock.withLock { () -> Bool in

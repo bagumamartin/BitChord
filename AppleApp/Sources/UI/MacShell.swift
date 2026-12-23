@@ -25,7 +25,7 @@ enum MacInspectorKind: String, Identifiable {
     var id: String { rawValue }
 
     var label: String {
-        self == .lyrics ? "Lyrics" : "Queue"
+        self == .lyrics ? String(localized: "Lyrics") : String(localized: "Queue")
     }
 }
 
@@ -102,7 +102,7 @@ private struct MacCompactNavigationBar: View {
                 Button {
                     appModel.requestedTab = tab
                 } label: {
-                    Label(title, systemImage: symbol)
+                    Label(title.localizedLabel, systemImage: symbol)
                         .labelStyle(.iconOnly)
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
@@ -113,8 +113,8 @@ private struct MacCompactNavigationBar: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .help(title)
-                .accessibilityLabel(title)
+                .help(title.localizedLabel)
+                .accessibilityLabel(title.localizedLabel)
             }
         }
         .padding(.horizontal, 8)
@@ -187,7 +187,7 @@ private struct MacAccountToolbarButton: View {
                         if let image = phase.image, let icon = Self.toolbarIcon(image) {
                             Image(nsImage: icon).renderingMode(.original)
                         } else {
-                            Avatar(url: nil, name: auth.accountName ?? "Account", side: 24, host: .macToolbar)
+                            Avatar(url: nil, name: auth.accountName ?? String(localized: "Account"), side: 24, host: .macToolbar)
                         }
                     }
                     .frame(width: 24, height: 24)
@@ -215,56 +215,8 @@ struct MacWindowAccountToolbar: ViewModifier {
         content
             .environment(\.macAccountSheet, $presentsAccount)
             .sheet(isPresented: $presentsAccount) {
-                AccountProfileSheet().frame(minWidth: 420, minHeight: 520)
+                AccountProfileSheet()
             }
-    }
-}
-
-// MARK: - Window geometry
-
-/// Reports a view's distance from its window's left edge: when it joins the
-/// window and when the window enters or leaves full screen, the only events
-/// that move a titlebar item next to the traffic lights. Toolbar items are
-/// hosted separately, so SwiftUI's own coordinate spaces cannot compare them.
-struct WindowLeadingReader: NSViewRepresentable {
-    var onChange: (CGFloat) -> Void
-
-    func makeNSView(context: Context) -> ReaderView {
-        let view = ReaderView()
-        view.onChange = onChange
-        return view
-    }
-
-    func updateNSView(_ nsView: ReaderView, context: Context) {
-        nsView.onChange = onChange
-    }
-
-    final class ReaderView: NSView {
-        var onChange: ((CGFloat) -> Void)?
-        private var observers: [NSObjectProtocol] = []
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            observers.forEach { NotificationCenter.default.removeObserver($0) }
-            observers = []
-            guard let window else { return }
-            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
-                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    self?.report()
-                })
-            }
-            report()
-        }
-
-        deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
-
-        /// Read after the titlebar has laid out the new arrangement.
-        private func report() {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil else { return }
-                self.onChange?(self.convert(self.bounds, to: nil).minX)
-            }
-        }
     }
 }
 
@@ -348,7 +300,6 @@ struct MacDownloadsButton: View {
         .accessibilityLabel("Downloads")
         .popover(isPresented: $appModel.downloadManagerPresented, arrowEdge: .bottom) {
             DownloadManagerView()
-                .frame(width: 420, height: 520)
         }
     }
 }
@@ -410,7 +361,8 @@ struct MacInspectorPane: View {
                 Color.black
                 MeshBackdrop(
                     seed: controller.current?.id.hashValue ?? 0,
-                    artwork: controller.current?.artworkData
+                    artwork: controller.current?.artworkData,
+                    artworkURL: controller.current?.thumbnailUrl
                 )
             }
             .ignoresSafeArea()
@@ -430,10 +382,9 @@ private struct MacLyricsInspector: View {
 
     var body: some View {
         LyricsPane(
-                lines: controller.displayedLyrics,
-                originalLines: controller.lyrics,
+                lines: controller.lyrics,
                 loading: controller.lyricsLoading,
-                clock: LyricsClock(playing: controller.isPlaying) { [controller] in
+                clock: LyricsClock(playing: controller.isPlaying, rate: controller.playbackRate) { [controller] in
                     controller.livePosition(at: $0)
                 },
                 fontSize: 24,
@@ -446,6 +397,7 @@ private struct MacLyricsInspector: View {
                 translator: controller.lyricsTranslator,
                 trackId: controller.current?.id ?? "",
                 offsetMs: offsetMs,
+                onChangeSource: { showProviderPicker = true },
                 trackTitle: controller.current?.title ?? "",
                 trackArtist: controller.current?.artist ?? "",
                 artworkData: controller.current?.artworkData,

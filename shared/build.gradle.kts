@@ -23,6 +23,12 @@ kotlin {
         target.binaries.framework {
             baseName = "BitChordShared"
             binaryOption("bundleId", "app.bitchord.BitChord.shared")
+            // Every thread keeps pages of its own for every size of object. At
+            // the standard 128 KB that held 75 MB for about 10 MB of objects.
+            binaryOption("fixedBlockPageSize", "16")
+            // One byte a character where that is enough, as it is for the
+            // 3 MB player script and nearly every key and URL.
+            binaryOption("latin1Strings", "true")
             isStatic = true
             xcf.add(this)
         }

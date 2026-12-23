@@ -239,6 +239,38 @@ class StreamResolverRecoveryTest {
         }
     }
 
+    /** Issue 30: every signed-in client refuses past the first megabyte; the anonymous one does not. */
+    @Test fun anAccountWhoseLinksAreAllRefusedStillPlays() = runTest {
+        fixture {
+            Innertube.cookie = "SAPISID=synthetic"
+            fun url(profile: String, id: String) =
+                "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=2000000&id=$id&p=$profile"
+            fun issue(profile: String, id: String) =
+                StreamResolver.ResolvedStream(url(profile, id), 128, "audio/mp4", emptyMap(), clientName = profile)
+                    .also { UpstreamPlaybackExtractor.rememberIssued(it.url, id, profile) }
+            val account = (1..4).flatMap { listOf("CLIENT${it}__nopo", "CLIENT${it}__po") }
+            var asked = 0
+            StreamResolver.extraction = { id, ceiling, codec ->
+                UpstreamPlaybackExtractor.extractWithPaths(
+                    id, ceiling, codec, authenticated = true,
+                    accountRefused = UpstreamPlaybackExtractor.accountRefused(id),
+                    cleanVision = { video, _, _ -> issue(CleanVisionClient.PROFILE, video) },
+                    vendor = { video, _, _ ->
+                        asked++
+                        account.firstOrNull { !UpstreamPlaybackExtractor.isExcludedForTest(video, it) }?.let { issue(it, video) }
+                    },
+                )
+            }
+            StreamResolver.sustainedProbe = { link, _ ->
+                if (link.endsWith(CleanVisionClient.PROFILE)) ProbeResult(206, "audio/mp4", true)
+                else ProbeResult(403, "text/html", false)
+            }
+            repeat(4) { assertEquals(CleanVisionClient.PROFILE, StreamResolver.resolve("song$it")?.clientName) }
+            // Three songs teach it; the fourth pays nothing.
+            assertEquals(6, asked)
+        }
+    }
+
     @Test fun threeDistinctRefusedTracksStandAProfileDownEverywhere() = runTest {
         fixture {
             val profile = "ANDROID_VR"

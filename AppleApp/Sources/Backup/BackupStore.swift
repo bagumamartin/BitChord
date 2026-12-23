@@ -53,7 +53,7 @@ enum BackupStore {
             "versionName": versionName(),
             "months": monthKeys,
         ]
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "app": BackupSnapshotCodec.appTag,
             "version": BackupSnapshotCodec.schemaVersion,
             "kind": BackupSnapshotCodec.kindTag,
@@ -62,6 +62,14 @@ enum BackupStore {
             "prefs": prefs,
             "listening": listeningObject,
         ]
+        // Carry this device's imported baselines so a restore on another
+        // device can resolve chains of restores without double-counting.
+        let imported = ReplayMerge.importedBaselines
+        if !imported.isEmpty,
+           let importedData = try? JSONEncoder().encode(imported),
+           let importedObj = try? JSONSerialization.jsonObject(with: importedData) {
+            obj["imported"] = importedObj
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else {
             return "{}"
         }
@@ -69,9 +77,13 @@ enum BackupStore {
     }
 
     /// A dated filename so successive snapshots do not collide, named after
-    /// the device so a shared folder says whose file is whose.
+    /// the device so a shared folder says whose file is whose. The formatter
+    /// uses a fixed POSIX locale and Gregorian calendar so filenames sort
+    /// identically on every device regardless of region.
     static func suggestedFilename() -> String {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd-HHmm"
         let name = BackupSettingsStore.shared.deviceName
             .replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "-", options: .regularExpression)
@@ -90,7 +102,11 @@ enum BackupStore {
     /// snapshots list can be rebuilt when the page reopens without asking
     /// again. The bookmark is the only persistence of the folder; the app
     /// never keeps a path it could not re-derive.
-    static func rememberFolder(_ url: URL) {
+    @discardableResult
+    static func rememberFolder(_ url: URL) -> Bool {
+        // A picked folder only yields a bookmark while access to it is open.
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
         #if os(macOS)
         let options: URL.BookmarkCreationOptions = [.withSecurityScope]
         #else
@@ -98,10 +114,18 @@ enum BackupStore {
         #endif
         guard let bookmark = try? url.bookmarkData(
             options: options, includingResourceValuesForKeys: nil, relativeTo: nil
-        ) else { return }
+        ) else { return false }
         BackupSettingsStore.shared.folderBookmark = bookmark
+        return true
     }
 
+    /// Resolves the remembered folder bookmark, recreating it when stale.
+    ///
+    /// A stale bookmark (`isDataStale`) means the system wants it refreshed —
+    /// the folder moved or the provider re-synced. If the URL still resolves,
+    /// we start access, save a fresh bookmark, and return the URL rather than
+    /// treating the folder as missing. Only a genuinely unresolvable bookmark
+    /// returns nil.
     static func rememberedFolder() -> URL? {
         guard let bookmark = BackupSettingsStore.shared.folderBookmark else { return nil }
         #if os(macOS)
@@ -114,12 +138,30 @@ enum BackupStore {
             resolvingBookmarkData: bookmark, options: options,
             relativeTo: nil, bookmarkDataIsStale: &isStale
         ) else { return nil }
-        return isStale ? nil : url
+
+        if isStale {
+            // The bookmark is stale but the URL resolved. Re-create it so the
+            // next resolution is clean, then carry on with this URL.
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            #if os(macOS)
+            let createOptions: URL.BookmarkCreationOptions = [.withSecurityScope]
+            #else
+            let createOptions: URL.BookmarkCreationOptions = []
+            #endif
+            if let fresh = try? url.bookmarkData(
+                options: createOptions, includingResourceValuesForKeys: nil, relativeTo: nil
+            ) {
+                BackupSettingsStore.shared.folderBookmark = fresh
+            }
+        }
+        return url
     }
 
     /// Every BitChord snapshot in a picked folder, newest first. Files that
     /// are not BitChord backups are skipped rather than listed as broken.
-    static func listSnapshots(in folder: URL) -> [BackupSnapshotInfo] {
+    /// Reads every file, so call it off the main thread.
+    nonisolated static func listSnapshots(in folder: URL) -> [BackupSnapshotInfo] {
         let access = folder.startAccessingSecurityScopedResource()
         defer { if access { folder.stopAccessingSecurityScopedResource() } }
         guard let urls = try? FileManager.default.contentsOfDirectory(
@@ -160,7 +202,7 @@ enum BackupStore {
         return try? BackupSnapshotCodec.parse(data: data, fileSize: info.sizeBytes)
     }
 
-    private static func sizeOf(_ url: URL) -> Int? {
+    nonisolated private static func sizeOf(_ url: URL) -> Int? {
         (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
     }
 
@@ -169,6 +211,13 @@ enum BackupStore {
     /// Applies a parsed backup, keeping a rollback snapshot of the current
     /// data first. Nothing is applied when the rollback cannot be written — a
     /// restore that cannot be undone is not started.
+    ///
+    /// When the snapshot comes from a different device, the exact imported
+    /// months are recorded as a baseline under that device's id (see
+    /// `ReplayMergeCore`). This is what prevents double-counting: the local
+    /// store now holds a copy of the source's plays, and the baseline lets
+    /// the merge subtract them when the source's own file is also counted.
+    /// A restore of this device's own id clears any existing baseline for it.
     static func restore(_ parsed: ParsedBackup) -> BackupRestoreReport {
         if let refusal = parsed.preview.refusal {
             return BackupRestoreReport(error: refusal)
@@ -176,10 +225,11 @@ enum BackupStore {
         do {
             try captureRollback()
         } catch {
-            let message = "Couldn't keep a rollback snapshot, so nothing was changed. \(error.localizedDescription)"
+            let message = String(localized: "Couldn't keep a rollback snapshot, so nothing was changed. \(error.localizedDescription)")
             BackupSettingsStore.shared.recordError(message)
             return BackupRestoreReport(error: message)
         }
+        let myDeviceId = BackupSettingsStore.shared.deviceId
         switch parsed.kind {
         case .snapshot:
             if let listening = parsed.listeningData {
@@ -187,6 +237,18 @@ enum BackupStore {
             }
             let removed = parsed.prefs.isEmpty ? [] : BitChordBackup.applyPrefs(parsed.prefs)
             let applied = parsed.prefs.count - removed.count
+
+            // Only when listening was replaced: a settings-only file leaves
+            // the store, and what it was restored from, as they were.
+            if parsed.listeningData != nil {
+                ReplayMerge.recordRestore(
+                    sourceDeviceId: parsed.preview.deviceId,
+                    ownDeviceId: myDeviceId,
+                    months: parsed.months,
+                    sourceImported: parsed.imported
+                )
+            }
+
             BackupSettingsStore.shared.recordImport(
                 deviceName: parsed.preview.deviceName,
                 months: parsed.months.count,
@@ -202,6 +264,7 @@ enum BackupStore {
             )
         case .legacy:
             BitChordBackup.importText(parsed.rawText)
+            if !parsed.months.isEmpty { ReplayMerge.replaceAllBaselines([:]) }
             BackupSettingsStore.shared.recordImport(
                 deviceName: parsed.preview.deviceName,
                 months: parsed.months.count,
@@ -232,20 +295,19 @@ enum BackupStore {
     }
 
     /// Writes the current state as a snapshot of this device to the rollback
-    /// slot, atomically — the same write pattern the listening months use.
+    /// slot, atomically. The snapshot includes this device's imported
+    /// baselines, so a rollback restores them along with the listening and
+    /// settings.
     static func captureRollback() throws {
         let dir = backupDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let temporary = dir.appendingPathComponent("rollback.json.tmp")
         let destination = rollbackURL
         guard let data = makeSnapshotText().data(using: .utf8) else {
             throw BackupError.unreadable
         }
-        try data.write(to: temporary, options: .atomic)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try? FileManager.default.removeItem(at: destination)
-        }
-        try FileManager.default.moveItem(at: temporary, to: destination)
+        // Data.write(.atomic) writes to a system temp file and renames — no
+        // remove-then-move window where the only rollback copy could be lost.
+        try data.write(to: destination, options: .atomic)
     }
 
     static var hasRollback: Bool {
@@ -258,18 +320,21 @@ enum BackupStore {
               let data = try? Data(contentsOf: rollbackURL),
               let parsed = try? BackupSnapshotCodec.parse(data: data) else { return nil }
         let p = parsed.preview
-        let when = p.exportedAt.map { BackupSnapshotCodec.dateText($0) } ?? p.exportedAtText ?? "an earlier time"
-        let months = p.monthCount.map { "\($0) months" } ?? "no listening"
-        return "Snapshot of \(p.deviceName) from \(when) · \(months) · \(p.settingsCount) settings"
+        let when = p.exportedAt.map { BackupSnapshotCodec.dateText($0) } ?? p.exportedAtText ?? String(localized: "an earlier time")
+        let months = p.monthCount.map { String(localized: "\($0) months") } ?? String(localized: "no listening")
+        let settings = String(localized: "\(p.settingsCount) settings")
+        return [String(localized: "Snapshot of \(p.deviceName) from \(when)"), months, settings].joined(separator: " · ")
     }
 
     /// Puts the rollback snapshot back and discards it: one level of undo,
-    /// which is what "roll back the last restore" promises.
+    /// which is what "roll back the last restore" promises. The imported
+    /// baselines captured in the rollback snapshot are restored too, so the
+    /// merge returns to its pre-restore state.
     static func applyRollback() -> BackupRestoreReport {
         guard let data = try? Data(contentsOf: rollbackURL),
               let parsed = try? BackupSnapshotCodec.parse(data: data),
               parsed.preview.refusal == nil else {
-            let message = "The rollback snapshot could not be read; nothing was changed."
+            let message = String(localized: "The rollback snapshot could not be read; nothing was changed.")
             BackupSettingsStore.shared.recordError(message)
             return BackupRestoreReport(error: message)
         }
@@ -277,6 +342,12 @@ enum BackupStore {
             ListeningStore.shared.importJSON(listening)
         }
         let removed = parsed.prefs.isEmpty ? [] : BitChordBackup.applyPrefs(parsed.prefs)
+
+        // Restore the imported baselines from the rollback snapshot. The
+        // rollback was captured before the restore, so its `imported` map is
+        // the pre-restore state.
+        ReplayMerge.replaceAllBaselines(parsed.imported)
+
         try? FileManager.default.removeItem(at: rollbackURL)
         BackupSettingsStore.shared.recordRollback()
         return BackupRestoreReport(
@@ -310,10 +381,10 @@ struct BackupSnapshotInfo: Identifiable {
         var parts: [String] = []
         if let exportedAt { parts.append(BackupSnapshotCodec.dateText(exportedAt)) }
         else if let exportedAtText { parts.append(exportedAtText) }
-        if let monthCount { parts.append("\(monthCount) months") }
-        parts.append("\(settingsCount) settings")
+        if let monthCount { parts.append(String(localized: "\(monthCount) months")) }
+        parts.append(String(localized: "\(settingsCount) settings"))
         if let size = BackupSnapshotCodec.sizeText(sizeBytes) { parts.append(size) }
-        if isLegacy { parts.append("legacy") }
+        if isLegacy { parts.append(String(localized: "legacy")) }
         return parts.joined(separator: " · ")
     }
 }
@@ -355,6 +426,11 @@ final class BackupSettingsStore {
         static let lastRollbackAt = "backup.lastRollbackAt"
         static let lastError = "backup.lastError"
         static let folderBookmark = "backup.folderBookmark"
+        static let automaticBackupEnabled = "backup.automaticBackupEnabled"
+        static let lastAutoBackupAt = "backup.lastAutoBackupAt"
+        static let lastAutoBackupResult = "backup.lastAutoBackupResult"
+        static let lastAutoBackupWasError = "backup.lastAutoBackupWasError"
+        static let replayMergeEnabled = "backup.replayMergeEnabled"
     }
 
     /// What this device's snapshots are stamped with. 60 characters, upstream's
@@ -404,6 +480,64 @@ final class BackupSettingsStore {
         set { defaults.set(newValue, forKey: Keys.folderBookmark) }
     }
 
+    // MARK: - Automatic backup
+
+    /// Whether the app writes a snapshot to the remembered folder at most
+    /// daily when it becomes active or backgrounds. Off by default — the
+    /// listener opts in after picking a folder.
+    var automaticBackupEnabled: Bool {
+        get { defaults.bool(forKey: Keys.automaticBackupEnabled) }
+        set { defaults.set(newValue, forKey: Keys.automaticBackupEnabled) }
+    }
+
+    var lastAutoBackupAt: Date? {
+        let value = defaults.double(forKey: Keys.lastAutoBackupAt)
+        return value > 0 ? Date(timeIntervalSince1970: value) : nil
+    }
+
+    /// The outcome of the last automatic run — a success line or the reason
+    /// it failed — shown on the settings page until the next run replaces it.
+    var lastAutoBackupResult: String? {
+        defaults.string(forKey: Keys.lastAutoBackupResult)
+    }
+
+    /// Whether the last automatic run failed. Stored explicitly rather than
+    /// derived from `lastAutoBackupAt == nil`: an error after an earlier
+    /// success must still show as an error, and deriving it from the
+    /// timestamp would hide that.
+    var lastAutoBackupWasError: Bool {
+        defaults.bool(forKey: Keys.lastAutoBackupWasError)
+    }
+
+    func recordAutoBackupSuccess() {
+        defaults.set(Date().timeIntervalSince1970, forKey: Keys.lastAutoBackupAt)
+        defaults.set(
+            String(localized: "Backed up \(BackupSnapshotCodec.dateText(Date()))"),
+            forKey: Keys.lastAutoBackupResult
+        )
+        defaults.set(false, forKey: Keys.lastAutoBackupWasError)
+        defaults.removeObject(forKey: Keys.lastError)
+    }
+
+    func recordAutoBackupResult(_ message: String, isError: Bool) {
+        defaults.set(message, forKey: Keys.lastAutoBackupResult)
+        defaults.set(isError, forKey: Keys.lastAutoBackupWasError)
+        if !isError {
+            defaults.set(Date().timeIntervalSince1970, forKey: Keys.lastAutoBackupAt)
+        }
+    }
+
+    // MARK: - Replay merge
+
+    /// Whether Replay adds other devices' listening from the backup folder
+    /// into its totals. Off returns Replay to local-only figures. Read
+    /// directly from `UserDefaults` by `ReplayMerge` (nonisolated) under the
+    /// same key.
+    var replayMergeEnabled: Bool {
+        get { defaults.bool(forKey: Keys.replayMergeEnabled) }
+        set { defaults.set(newValue, forKey: Keys.replayMergeEnabled) }
+    }
+
     func recordExport() {
         defaults.set(Date().timeIntervalSince1970, forKey: Keys.lastExportAt)
         defaults.removeObject(forKey: Keys.lastError)
@@ -411,9 +545,10 @@ final class BackupSettingsStore {
 
     func recordImport(deviceName: String, months: Int, settings: Int, sourceVersion: String) {
         defaults.set(Date().timeIntervalSince1970, forKey: Keys.lastImportAt)
-        let from = sourceVersion.isEmpty ? deviceName : "\(deviceName) (written by \(sourceVersion))"
+        let from = sourceVersion.isEmpty ? deviceName : String(localized: "\(deviceName) (written by \(sourceVersion))")
         defaults.set(
-            "Last restore: \(BackupSnapshotCodec.dateText(Date())) from \(from) · \(months) months · \(settings) settings",
+            [String(localized: "Last restore: \(BackupSnapshotCodec.dateText(Date())) from \(from)"),
+             String(localized: "\(months) months"), String(localized: "\(settings) settings")].joined(separator: " · "),
             forKey: Keys.lastImportSummary
         )
         defaults.removeObject(forKey: Keys.lastError)
@@ -421,7 +556,7 @@ final class BackupSettingsStore {
 
     func recordRollback() {
         defaults.set(Date().timeIntervalSince1970, forKey: Keys.lastRollbackAt)
-        defaults.set("Rolled back: \(BackupSnapshotCodec.dateText(Date()))", forKey: Keys.lastImportSummary)
+        defaults.set(String(localized: "Rolled back: \(BackupSnapshotCodec.dateText(Date()))"), forKey: Keys.lastImportSummary)
         defaults.removeObject(forKey: Keys.lastError)
     }
 

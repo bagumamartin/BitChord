@@ -116,6 +116,18 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
+            Toggle("Picture in Picture", isOn: Binding(
+                get: { VideoPlayback.shared.pictureInPictureActive },
+                set: { on in
+                    if on { VideoPlayback.shared.startPictureInPicture() }
+                    else { VideoPlayback.shared.returnFromPictureInPicture() }
+                }
+            ))
+            .keyboardShortcut("p", modifiers: [.command, .control])
+            .disabled(!VideoPlayback.shared.canStartPictureInPicture && !VideoPlayback.shared.pictureInPictureActive)
+
+            Divider()
+
             // A check mark rather than a control, as Music does it: the menu
             // states whether shuffle is on, and picking it turns it over.
             Toggle("Shuffle", isOn: Binding(
@@ -129,11 +141,13 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
-            Button("Volume Up") { controller.volume = min(1, controller.volume + 0.05) }
+            Button("Volume Up") { controller.stepSliderVolume(direction: 1) }
                 .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(controller.volumeSliderDisabled)
 
-            Button("Volume Down") { controller.volume = max(0, controller.volume - 0.05) }
+            Button("Volume Down") { controller.stepSliderVolume(direction: -1) }
                 .keyboardShortcut(.downArrow, modifiers: .command)
+                .disabled(controller.volumeSliderDisabled)
         }
 
         // Everything that acts on the song that is playing, reachable from
@@ -148,11 +162,11 @@ struct PlaybackCommands: Commands {
                 // track should do to the listener's queue.
                 Button("Play Next") {
                     controller.playNext(entry)
-                    toast.queueNotice("Playing next: \(entry.title)")
+                    toast.queueNotice(String(localized: "Playing next: \(entry.title)"))
                 }
                 Button("Add to Queue") {
                     controller.addToQueue(entry)
-                    toast.queueNotice("Added to queue: \(entry.title)")
+                    toast.queueNotice(String(localized: "Added to queue: \(entry.title)"))
                 }
                 Button("Start Radio") { controller.playRadio(entry) }
 
@@ -211,7 +225,6 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
-            Button("Replay") { appModel.openReplay() }
             Button("Listen Together") { appModel.listenTogetherPresented = true }
         }
 
@@ -239,21 +252,21 @@ struct PlaybackCommands: Commands {
     /// to know whether repeat is on, not to be told what happens if they press it.
     private var repeatTitle: String {
         switch controller.repeatMode {
-        case .off: "Repeat Off"
-        case .all: "Repeat All"
-        case .one: "Repeat One"
+        case .off: String(localized: "Repeat Off")
+        case .all: String(localized: "Repeat All")
+        case .one: String(localized: "Repeat One")
         }
     }
 
     private func downloadTitle(_ entry: QueueEntry) -> String {
-        if DownloadStore.shared.isDownloaded(entry) { return "Downloaded" }
+        if DownloadStore.shared.isDownloaded(entry) { return String(localized: "Downloaded") }
         if DownloadStore.shared.jobs.contains(where: { job in
             job.entry.source == entry.source && job.entry.id == entry.id
                 && (job.status == .queued || job.status == .running)
         }) {
-            return "Downloading…"
+            return String(localized: "Downloading…")
         }
-        return "Download"
+        return String(localized: "Download")
     }
 
     private func canDownload(_ entry: QueueEntry) -> Bool {

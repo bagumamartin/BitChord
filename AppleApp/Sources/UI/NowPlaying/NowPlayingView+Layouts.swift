@@ -39,6 +39,14 @@ extension NowPlayingView {
     // arrangement — which is the only thing that should differ.
     #if os(iOS)
     var iOSBody: some View {
+        VideoTheaterCover(controller: controller) {
+            iOSPlayerStack
+        }
+    }
+
+    /// The player's own stack; the full-screen video cover and the zoom
+    /// namespace the card shares with it are hosted around it by [iOSBody].
+    private var iOSPlayerStack: some View {
         NavigationStack {
             // The arrangement is the only thing that differs between the
             // shapes, so the arrangement is the only thing decided here. Every
@@ -48,35 +56,39 @@ extension NowPlayingView {
             // translation mode across instead of resetting them.
             GeometryReader { geo in
                 ZStack {
-                    MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData)
-                        .ignoresSafeArea()
-                    if !isIPad && pane == .main && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
-                        ArtworkContinuation(entry: controller.current, seam: geo.size.width)
-                            .ignoresSafeArea(edges: .bottom)
-                    }
-                    if usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height) {
-                        // The lyrics pane gets the fullscreen Canvas backdrop
-                        // when a clip is available; every other surface keeps
-                        // the static blurred cover. CanvasBackdrop falls back
-                        // to FullArtworkBlurBackdrop internally when the canvas
-                        // is missing or disabled.
-                        if pane == .lyrics {
-                            CanvasBackdrop(
-                                entry: controller.current,
-                                canvasURL: controller.canvasBackdropURL,
-                                fallbackURL: controller.canvasFallbackURL,
-                                isPlaying: controller.isPlaying,
-                                blurRadius: canvasBackdropBlur,
-                                enabled: canvasBackdropEnabled
-                            )
+                    // The blur goes up before the cover has moved and comes
+                    // away once it has landed. The backdrop beneath continues
+                    // the cover's lower edge, so it only makes sense with the
+                    // cover at rest over it.
+                    ZStack {
+                        MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData, artworkURL: controller.current?.thumbnailUrl)
                             .ignoresSafeArea()
-                            .transition(.opacity)
-                        } else {
-                            FullArtworkBlurBackdrop(entry: controller.current)
-                                .ignoresSafeArea()
-                                .transition(.opacity)
+                        if !isIPad && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
+                            ArtworkContinuation(entry: controller.current, seam: geo.size.width)
+                                .ignoresSafeArea(edges: .bottom)
                         }
+                        if !isIPad, !videoShowing, !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
+                            readabilityFoot(width: geo.size.width)
+                                .ignoresSafeArea(edges: .bottom)
+                        }
+                        // One blurred cover under every pane, with the lyrics'
+                        // fullscreen canvas over it when there is a clip.
+                        // Always mounted: a removed layer goes at once,
+                        // whatever its transition asks for.
+                        let blurred = usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height)
+                        CanvasBackdrop(
+                            entry: controller.current,
+                            canvasURL: controller.canvasBackdropURL,
+                            fallbackURL: controller.canvasFallbackURL,
+                            isPlaying: controller.isPlaying,
+                            blurRadius: canvasBackdropBlur,
+                            enabled: canvasBackdropEnabled && pane == .lyrics
+                        )
+                        .ignoresSafeArea()
+                        .opacity(blurred ? 1 : 0)
+                        .animation(blurred ? .easeOut(duration: 0.1) : .easeInOut(duration: 0.25).delay(0.2), value: blurred)
                     }
+                    .animation(.easeInOut(duration: 0.28), value: pane)
 
                     // One decision, then one of two arrangements. The
                     // cross-fade is bound to `pane` rather than to the shape,
@@ -90,17 +102,35 @@ extension NowPlayingView {
                                 .transition(.opacity)
                         }
                     }
-                    .padding(.top, isIPad ? 16 : (pane == .main ? 0 : 14))
+                    // The portrait phone's panes bring their own space at the
+                    // top. Moving the whole stage for them shifted the cover's
+                    // start and end points as it set off.
+                    .padding(.top, isIPad ? 16 : (pane != .main && showsTwoColumns(size: geo.size) ? 14 : 0))
                     #if os(iOS)
                     .overlay(alignment: .top) {
-                        if !isIPad, pane == .main, fullBleedOn, !videoShowing,
+                        if !isIPad, fullBleedOn, !videoShowing,
                            geo.safeAreaInsets.top > 0,
                            !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
                             HeroCrown(entry: controller.current, width: geo.size.width, inset: geo.safeAreaInsets.top)
+                                .opacity(pane == .main ? 1 : 0)
+                                .animation(
+                                    pane == .main ? .easeInOut(duration: 0.2).delay(0.15) : .easeOut(duration: 0.1),
+                                    value: pane == .main
+                                )
                         }
                     }
                     #endif
                     .animation(isIPad ? .easeInOut(duration: 0.22) : nil, value: pane)
+                    // A phone turning to landscape with the inline video on the
+                    // main pane opens the full-screen player; turning back
+                    // closes it when the rotation opened it.
+                    .onChange(of: geo.size) { _, size in
+                        VideoTheaterHost.shared.geometryChanged(
+                            landscape: PlayerLayout.takesLandscapeShape(width: size.width, height: size.height),
+                            videoInline: VideoPlayback.shared.presents && pane == .main,
+                            compact: !isIPad
+                        )
+                    }
                 }
             }
             // Keep the grabber outside the scrollable panes.
@@ -115,16 +145,6 @@ extension NowPlayingView {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 24)
-                    .onEnded { value in
-                        guard value.translation.height > 100,
-                              abs(value.translation.width) < 80,
-                              value.startLocation.y < (isIPad ? 120 : 48)
-                        else { return }
-                        dismiss()
-                    }
-            )
             .toolbar(.hidden, for: .navigationBar)
             .toolbarTitleDisplayMode(.inline)
             // While the queue pane is up the keyboard overlays the player
@@ -167,6 +187,7 @@ extension NowPlayingView {
             if (pane != .lyrics || lyricsControlsOpen || keepsLyricsPlaybackDeckVisible),
                queuePlaybackDeckVisible {
                 deck
+                    .playerChrome()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -201,10 +222,14 @@ extension NowPlayingView {
                 GeometryReader { geo in
                     artworkStage(
                         side: max(80, min(geo.size.width, geo.size.height)),
-                        collapsed: false
+                        collapsed: false,
+                        controlsEnabled: pane == .main
                     )
+                    // Cover, video and the mix between them share one centre.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
                 playerActionRow
+                    .playerChrome()
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, gutter)
@@ -225,6 +250,7 @@ extension NowPlayingView {
                 }
             }
             .frame(maxWidth: .infinity)
+            .playerChrome()
             .animation(.easeInOut(duration: 0.2), value: pane)
         }
         .frame(maxWidth: PlayerLayout.landscapeMaxWidth)
@@ -250,7 +276,7 @@ extension NowPlayingView {
 
                 GeometryReader { geo in
                     let side = min(geo.size.width, geo.size.height)
-                    artworkStage(side: max(180, side), collapsed: false)
+                    artworkStage(side: max(180, side), collapsed: false, controlsEnabled: pane == .main)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
                 .frame(maxHeight: min(size.height * artworkHeightFraction, artworkMaximum))
@@ -291,6 +317,7 @@ extension NowPlayingView {
                     #endif
                 }
                 .frame(maxWidth: leftColumnMaximum - 40)
+                .playerChrome()
 
                 Spacer(minLength: 0)
             }
@@ -317,22 +344,17 @@ extension NowPlayingView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.bottom, 72)
                 .padding(.trailing, gutter)
+                .playerChrome()
                 .transition(.opacity)
             }
         }
         .frame(maxWidth: maximumWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) {
-            if pane == .lyrics {
-                lyricsToolsButton
-                    .padding(.trailing, gutter)
-                    .padding(.top, 18)
-            }
-        }
         .overlay(alignment: .bottomTrailing) {
             landscapePaneSwitcher
                 .padding(.trailing, gutter)
                 .padding(.bottom, 12)
+                .playerChrome()
         }
         .animation(.easeInOut(duration: 0.2), value: pane)
     }
@@ -344,64 +366,11 @@ extension NowPlayingView {
         // tapping the highlighted pane returns to the main player, so the
         // switcher can always reach the neither-selected state.
         HStack(spacing: 18) {
-            actionGlyph(.bchLyrics, selected: pane == .lyrics, label: "Lyrics") {
+            actionGlyph(.bchLyrics, selected: pane == .lyrics, label: String(localized: "Lyrics")) {
                 Haptics.play(.expand)
                 pane = pane == .lyrics ? .main : .lyrics
             }
-            actionGlyph(.bchQueue, selected: pane == .queue, label: "Up Next") {
-                Haptics.play(.expand)
-                pane = pane == .queue ? .main : .queue
-            }
+            queueActionGlyph
         }
-    }
-
-    var lyricsToolsButton: some View {
-        Button {
-            showLyricsTools = true
-        } label: {
-            Image(systemName: "wand.and.stars")
-                .scaledFont(size: 16, weight: .semibold)
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: 42, height: 42)
-                .chromeGlass(in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Lyrics options")
-    }
-
-    var lyricsToolsSheet: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Button("Change Lyrics Source", systemImage: "text.magnifyingglass") {
-                        lyricsToolDestination = .source
-                        showLyricsTools = false
-                    }
-                    Button("Adjust Lyrics Timing", systemImage: "slider.horizontal.2.square") {
-                        lyricsToolDestination = .timing
-                        showLyricsTools = false
-                    }
-                }
-                if controller.canvasBackdropURL != nil {
-                    Section("Backdrop") {
-                        Toggle("Animated Backdrop", isOn: $canvasBackdropEnabled)
-                        LabeledContent("Backdrop Blur", value: "\(Int(canvasBackdropBlur)) pt")
-                        Slider(value: $canvasBackdropBlur, in: 0...60, step: 5) {
-                            Text("Backdrop Blur")
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Lyrics Options")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { showLyricsTools = false }
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 350, minHeight: 280)
-        #endif
     }
 }

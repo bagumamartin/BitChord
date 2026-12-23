@@ -24,6 +24,10 @@ extension PlaybackController {
         let deadline = ContinuousClock.now.advanced(by: .seconds(max(0, seconds)))
         sleepDeadline = deadline; sleepSecondsRemaining = Int(seconds.rounded(.up))
         let engine = self.engine
+        // Upstream fades over the last 30 seconds (SleepTimer.FADE_OUT_DURATION_MS).
+        // A timer shorter than that fades over its whole duration instead.
+        let totalSeconds = max(0, seconds)
+        let fadeSeconds = min(30.0, totalSeconds)
         sleepTask = Task.detached(priority: .userInitiated) { [weak self, engine] in
             var displayedSeconds = -1
             while !Task.isCancelled {
@@ -36,16 +40,24 @@ extension PlaybackController {
                     try? engine.setSleepGain(gain: 1)
                     await MainActor.run { [weak self] in
                         guard let self, self.sleepDeadline == deadline else { return }
+                        #if os(macOS)
+                        self.restoreDacAfterSleepFade()
+                        #endif
                         self.sleepDeadline = nil; self.sleepSecondsRemaining = nil; self.sleepTask = nil
-                        self.pausePlayback(releaseAudioSession: true)
+                        self.pausePlayback(releaseAudioSession: true, cause: .sleepTimer)
                         self.debugLog.record("sleep deadline expired; output paused and gain restored")
                     }
                     return
                 }
-                try? engine.setSleepGain(gain: Float(min(1, remaining / 6)))
+                let fade = fadeSeconds > 0 ? Float(min(1, remaining / fadeSeconds)) : 1
+                try? engine.setSleepGain(gain: fade)
                 await MainActor.run { [weak self] in
+                    // A cancelled timer's last tick must not fade again.
                     guard let self, self.sleepDeadline == deadline else { return }
-                    self.dolbyRenderer?.volume = self.targetOutputGain * Float(min(1, remaining / 6))
+                    #if os(macOS)
+                    self.applyDacSleepFade(fade)
+                    #endif
+                    self.dolbyRenderer?.volume = self.targetOutputGain * fade
                 }
                 let whole = Int(remaining.rounded(.up))
                 if whole != displayedSeconds {
@@ -73,6 +85,9 @@ extension PlaybackController {
         sleepDeadline = nil; sleepSecondsRemaining = nil
         sleepAfterTrack = false
         try? engine.setSleepGain(gain: 1)
+        #if os(macOS)
+        restoreDacAfterSleepFade()
+        #endif
         dolbyRenderer?.volume = targetOutputGain
         try? engine.holdTrackEnd(hold: false)
         syncEngineQueueNext()
@@ -149,6 +164,18 @@ extension PlaybackController {
         engine.setSkipMixEnabled(enabled: enabled)
     }
 
+    /// Asks for the session every five seconds, for two minutes: Last.fm
+    /// answers only once the listener has pressed Allow in the browser, and
+    /// nothing tells the app when that was.
+    nonisolated private static func completeLastFm(token: String, attemptsLeft: Int) {
+        guard attemptsLeft > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            ScrobbleBridge.shared.lastFmComplete(token: token, callback: AuthAdapter { ok, _ in
+                if !ok { completeLastFm(token: token, attemptsLeft: attemptsLeft - 1) }
+            })
+        }
+    }
+
     func authoriseLastFm() {
         ScrobbleBridge.shared.lastFmAuthUrl(callback: AuthAdapter { ok, message in
             guard ok, let message else { return }
@@ -159,9 +186,7 @@ extension PlaybackController {
             #else
             UIApplication.shared.open(url)
             #endif
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                ScrobbleBridge.shared.lastFmComplete(token: parts[1], callback: AuthAdapter { _, _ in })
-            }
+            Self.completeLastFm(token: parts[1], attemptsLeft: 24)
         })
     }
 

@@ -81,9 +81,9 @@ enum SignInNavigation {
         var summary: String {
             switch self {
             case .notAWebPage:
-                return "That link opens another app. It is blocked, so your sign-in keeps its place here."
+                return String(localized: "That link opens another app. It is blocked, so your sign-in keeps its place here.")
             case .unusable:
-                return "That link could not be read, so it is blocked."
+                return String(localized: "That link could not be read, so it is blocked.")
             }
         }
     }
@@ -140,7 +140,7 @@ enum SignInNavigation {
     /// way to see where they went is the "flicker and nothing happened" failure
     /// [Refusal.summary] exists to avoid.
     static func offSignInHostAdvice(host: String?) -> String {
-        guard let host, !host.isEmpty else { return "This page is not part of Google's sign-in." }
-        return "**\(host)** is not part of Google's sign-in. Go back to keep signing in."
+        guard let host, !host.isEmpty else { return String(localized: "This page is not part of Google's sign-in.") }
+        return String(localized: "**\(host)** is not part of Google's sign-in. Go back to keep signing in.")
     }
 }

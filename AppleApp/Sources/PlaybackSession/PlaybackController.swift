@@ -10,6 +10,40 @@ import AVFoundation
 import AppKit
 #endif
 
+/// What each song on screen is doing in the player, observed one song at a
+/// time: when the song changes, only the row left and the row reached redraw.
+@MainActor
+final class PlayingMarks {
+    enum Role { case idle, paused, buffering, playing }
+
+    @Observable
+    final class Mark {
+        fileprivate(set) var role = Role.idle
+    }
+
+    private var marks: [String: Mark] = [:]
+    private var playingId: String?
+    private var playingRole = Role.idle
+
+    func role(_ id: String?) -> Role {
+        guard let id, !id.isEmpty else { return .idle }
+        if let mark = marks[id] { return mark.role }
+        let mark = Mark()
+        if id == playingId { mark.role = playingRole }
+        marks[id] = mark
+        return mark.role
+    }
+
+    fileprivate func follow(_ id: String?, _ state: PlaybackState) {
+        let role: Role = id == nil ? .idle : state == .playing ? .playing : state == .buffering ? .buffering : .paused
+        guard id != playingId || role != playingRole else { return }
+        if id != playingId, let playingId { marks[playingId]?.role = .idle }
+        playingId = id
+        playingRole = role
+        if let id { marks[id]?.role = role }
+    }
+}
+
 extension QueueEntry {
     static func from(_ song: Song) -> QueueEntry {
         QueueEntry(
@@ -29,8 +63,11 @@ extension QueueEntry {
         )
     }
 
+    /// A downloaded file plays as the song it was downloaded from; any other
+    /// file is known only by its path and tags.
+    @MainActor
     static func from(_ track: LocalTrack) -> QueueEntry {
-        QueueEntry(
+        DownloadStore.shared.identified(QueueEntry(
             id: track.path,
             title: track.title.isEmpty ? URL(fileURLWithPath: track.path).deletingPathExtension().lastPathComponent : track.title,
             artist: track.artist,
@@ -40,7 +77,7 @@ extension QueueEntry {
             albumName: track.album.isEmpty ? nil : track.album,
             artworkData: track.artwork,
             isLocal: true
-        )
+        ))
     }
 
     func asSongJSON(videoIDOverride: String? = nil) -> SongJSON {
@@ -117,8 +154,11 @@ final class PlaybackController {
 
     let engine = PlayerEngine()
 
-    var state: PlaybackState = .stopped
-    var current: QueueEntry?
+    var state: PlaybackState = .stopped { didSet { marks.follow(current?.id, state) } }
+    var current: QueueEntry? { didSet { marks.follow(current?.id, state) } }
+    /// Which row or card is the song in the player. Lists read this rather than
+    /// `current`, which would redraw every one of them on each change.
+    @ObservationIgnored let marks = PlayingMarks()
     /// Shelf or collection that started this queue, for the player caption.
     var playbackContext: String?
     /// Stable identity for the collection behind the queue, used by its hero control.
@@ -143,7 +183,15 @@ final class PlaybackController {
             maintainContextWindow()
         }
     }
-    var position: Double = 0
+    var position: Double = 0 {
+        didSet {
+            let second = position.isFinite ? position.rounded(.down) : 0
+            if second != positionSecond { positionSecond = second }
+        }
+    }
+    /// `position` in whole seconds, for the small progress lines: reading it
+    /// redraws them once a second instead of four times.
+    private(set) var positionSecond: Double = 0
     var duration: Double = 0
     var lastError: String?
     var recoveringEntryID: String?
@@ -194,7 +242,11 @@ final class PlaybackController {
     /// Where the volume slider sits, 0…1 — a position, not an amplitude. See
     /// `outputGain(forVolume:)` for what the output is multiplied by.
     var volume: Double = 0.9 {
-        didSet { applyOutputGain() }
+        didSet {
+            // While casting, the slider is the receiver's.
+            if CastManager.shared.isCasting { CastManager.shared.setVolume(volume); return }
+            applyOutputGain()
+        }
     }
 
     /// The amplitude a slider position stands for.
@@ -314,6 +366,10 @@ final class PlaybackController {
     var repeatAllStashSeed: String?
     @ObservationIgnored var autoplayRefresh = AutoplayRefreshState()
     @ObservationIgnored var queueEditRevision: UInt64 = 0
+    /// Open views that show the engine's moving figures.
+    @ObservationIgnored var liveStatsReaders = 0
+    @ObservationIgnored private var listeningTicks = 0
+    @ObservationIgnored private var listeningTickId: String?
     /// Multi-selection state for the queue UI. Owned here so scrolling never
     /// disposes the selection.
     @ObservationIgnored let queueSelection = QueueSelectionState()
@@ -324,7 +380,13 @@ final class PlaybackController {
     #if DEBUG
     @ObservationIgnored var recommendationFetchOverride: ((String, @escaping (String?, String?) -> Void) -> Void)?
     #endif
-    var lyrics: [LyricLineDto] = []
+    var lyrics: [LyricLineDto] = [] {
+        didSet {
+            // Another provider's words, or another track's. Re-timing the same
+            // words keeps the translation made from them.
+            if lyrics.map(\.text) != oldValue.map(\.text) { lyricsTranslator.reset() }
+        }
+    }
     /// Empty when lyrics came from the file itself (EmbeddedLyrics).
     var lyricsSourceLabel: String?
     var lyricsLoading = false
@@ -388,9 +450,28 @@ final class PlaybackController {
     @ObservationIgnored var bestPartFetchTask: Task<Void, Never>? = nil
     @ObservationIgnored var bestPartFetchGeneration: UInt64 = 0
     var nerd: NerdStatsRec?
+    #if os(macOS)
+    // DAC hardware volume while exclusive bit-perfect output owns the device.
+    // Mirrored from DacVolumeController (a plain class) into observable
+    // properties; see PlaybackController+DacVolume.swift.
+    @ObservationIgnored var dacVolumeController: DacVolumeController?
+    @ObservationIgnored var dacVolumeDeviceName: String = ""
+    var dacVolumeActive = false
+    var dacVolumeLevel: Float = 0
+    var dacVolumeDb: Double = 0
+    var dacVolumeHasControl = false
+    var dacVolumeMuted = false
+    #endif
+    /// The Discord audio-quality line last sent with the presence, so a
+    /// mid-track quality change re-pushes only when the visible line actually
+    /// changes — the periodic stats sampler must not spam the gateway.
+    @ObservationIgnored var lastDiscordQualityLine: String? = nil
     /// True while a lossless/module lookup is still running for the playing track
     /// (upstream `NerdStats.racingLossless`).
     var racingLossless = false
+    /// The track whose better copy has just taken over, for as long as the
+    /// player says so.
+    var justUpgradedId: String?
     /// Automix analysis tier for stats-for-nerds: `beatmatched`, `dj`, or `plain`.
     var analysisTier: String?
     /// The planner's own words for why the next transition is what it is.
@@ -404,6 +485,10 @@ final class PlaybackController {
     var smartTransitionWindow: TransitionWindow?
     /// True during a real Automix (not a plain equal-power fallback).
     var smartMixInProgress = false
+    /// The running blend, or the next planned one, for the mix view. Kept up
+    /// to date only while the view asks for it (`setMixViewWanted`).
+    var mixView: MixTransitionView?
+    @ObservationIgnored let mixViewSession = MixViewSession()
     /// Where in *this* track the last planned transition cued it, in seconds.
     ///
     /// Published so the mix-in point is visible while the track plays rather
@@ -416,6 +501,10 @@ final class PlaybackController {
     var sleepTask: Task<Void, Never>?
     var sleepSecondsRemaining: Int?
     var sleepAfterTrack = false
+    /// The track a receiver was last heard starting, and how many in a row it
+    /// has refused. See `PlaybackController+Cast.swift`.
+    @ObservationIgnored var receiverAnnouncedId: String?
+    @ObservationIgnored var castFailures = 0
     var autoplayEnabled = PlatformSettings.shared.getBoolean(key: "autoplay", default: true)
     var automixEnabled = PlatformSettings.shared.getBoolean(key: "smart_fade_enabled", default: true)
     var automixOnSkipEnabled = PlatformSettings.shared.getBoolean(key: "automix_on_skip", default: false)
@@ -446,6 +535,12 @@ final class PlaybackController {
     /// catalogue figure per track (upstream's clamp); tracks without one play
     /// at unity and the readout says so.
     var soundMode = PlatformSettings.shared.getString(key: "sound_mode", default: "TRANSPARENT")
+    /// Plays every sound mode at the loudness Transparent would have, so
+    /// switching between them compares the sound and not the level. For this
+    /// session only: it is a way to choose a mode, not a mode.
+    var matchesSoundModeLoudness = false {
+        didSet { try? engine.setLoudnessMatch(enabled: matchesSoundModeLoudness) }
+    }
     var clarityPreset = PlatformSettings.shared.getString(key: "clarity_preset", default: "REFERENCE")
     var clarityWet = Double(PlatformSettings.shared.getFloat(key: "clarity_wet", default: 1))
     var loudnessMode = PlatformSettings.shared.getString(key: "loudness_mode", default: PlatformSettings.shared.getBoolean(key: "loudness_normalization", default: true) ? "TRACK" : "OFF")
@@ -493,7 +588,7 @@ final class PlaybackController {
             let seconds = sleepSecondsRemaining ?? Int(remaining.rounded())
             return String(format: "%d:%02d", seconds / 60, seconds % 60)
         }
-        return sleepAfterTrack ? "After this song" : nil
+        return sleepAfterTrack ? String(localized: "After this song") : nil
     }
 
     /// Last resolve/upgrade/source decisions, for a UI "Debug log" action.
@@ -509,7 +604,7 @@ final class PlaybackController {
 
     /// Id the engine currently has loaded — nil after a cold restore until Play.
     var dolbyRenderer: AppleDolbyRenderer?
-    var playbackPosition: Double { dolbyRenderer?.position ?? engine.positionSeconds() }
+    var playbackPosition: Double { CastManager.shared.position ?? dolbyRenderer?.position ?? engine.positionSeconds() }
     @ObservationIgnored var durationRepairTask: Task<Void, Never>?
     var engineLoadedId: String?
     /// Cached once per selection; history polling does not scan download assets.
@@ -525,6 +620,10 @@ final class PlaybackController {
     /// path) is also wrong — it forgoes the cue and the arm — so the path is
     /// remembered instead.
     var regionTasks: [String: Task<Void, Never>] = [:]
+    /// The song after the next one, while its file is fetched and studied, and
+    /// the one that was, whose transition can then be planned at once.
+    var aheadID: String?
+    var studiedAheadID: String?
     var resolvedVideoIds: [String: String] = [:]
     var preparedRegionSources: Set<String> = []
     /// The last detected edges per source, for C's no-tail instrumentation.
@@ -559,7 +658,7 @@ final class PlaybackController {
     /// skipped to. A resume position belongs to a track, so it is stored with
     /// one.
     var restoredStart: (entryId: String, position: Double)?
-    private var lastPersistAt = Date.distantPast
+    var lastPersistAt = Date.distantPast
 
     private var positionTimer: Timer?
     var started = false
@@ -587,6 +686,13 @@ final class PlaybackController {
     private var routeObservers: [NSObjectProtocol] = []
     /// Tracks if playback was interrupted by phone calls, Siri, or other exclusive audio.
     var wasInterrupted = false
+    /// Why playback is paused, if it is. The listener's own pause blocks a
+    /// Bluetooth auto-resume; a pause the system caused (device disconnect,
+    /// interruption) does not. See `BluetoothResumePolicy`.
+    var pauseCause: BluetoothResumePolicy.PauseCause = .none
+    /// When a Bluetooth auto-resume last fired, to debounce duplicate route
+    /// notifications so one connection resumes at most once.
+    private var lastBluetoothResumeAt: Date = .distantPast
 
     init() {
         NativeStreamVerifier.install()
@@ -598,9 +704,15 @@ final class PlaybackController {
         pitchSemitones = configuredPitch.isFinite ? min(max(configuredPitch, -12), 12) : 0
         let configuredSing = PlatformSettings.shared.getFloat(key: "sing_level", default: 0)
         singLevel = configuredSing.isFinite ? min(max(configuredSing, 0), 1) : 0
+        karaokeVocals = Self.storedKaraokeLevel(key: "karaoke_vocals", default: 0.2)
+        karaokeDrums = Self.storedKaraokeLevel(key: "karaoke_drums", default: 1.0)
+        karaokeBass = Self.storedKaraokeLevel(key: "karaoke_bass", default: 1.0)
+        karaokeOther = Self.storedKaraokeLevel(key: "karaoke_other", default: 1.0)
+        KaraokeDevice.shared.install()
         engine.registerCallback(callback: EngineCallbacks(controller: self))
         startAnalysisGovernor()
         ConnectManager.shared.attach(controller: self)
+        CastManager.shared.attach(controller: self)
         // `didSet` does not run for the initial value: without this the engine
         // plays at its own default of full gain until something moves the slider.
         applyOutputGain()
@@ -618,7 +730,12 @@ final class PlaybackController {
             onOldDeviceUnavailable: { [weak self] in
                 Task { @MainActor in
                     guard let self, self.isPlaying || self.isBuffering || self.wasInterrupted else { return }
-                    self.pausePlayback()
+                    self.pausePlayback(cause: .routeDisconnect)
+                }
+            },
+            onBluetoothDeviceAvailable: { [weak self] in
+                Task { @MainActor in
+                    self?.handleBluetoothConnected()
                 }
             }
         )
@@ -714,6 +831,7 @@ final class PlaybackController {
             // A physical/remote Pause during a Siri interruption still cancels
             // the pending resume, even though the engine is already paused.
             self.wasInterrupted = false
+            self.pauseCause = .user
             self.resumeGeneration &+= 1
             guard self.isPlaying || self.isBuffering else { return }
             self.pausePlayback()
@@ -814,16 +932,23 @@ final class PlaybackController {
                     self.started = false
                     self.positionTimer?.invalidate()
                     self.positionTimer = nil
-                    self.lastError = "Audio engine failed to start: \(error)"
+                    self.lastError = String(localized: "Audio engine failed to start: \(error)")
                 }
                 throw error
             }
         }
+        defer { positionTimer?.tolerance = 0.03 }
         positionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 for event in drainTechnicalEvents() { self.debugLog.record(event) }
-                self.pollWidgetCommands()
+                #if os(macOS)
+                // Runs before the casting guard so DAC volume also leaves when
+                // a cast session starts mid-bit-perfect.
+                self.updateDacVolumeActivity()
+                #endif
+                // A receiver keeps its own clock; the engine here is stopped.
+                guard !CastManager.shared.isCasting else { return }
                 self.pollStreamRecovery()
                 if self.racingLossless && !QualityUpgrade.isRacing(self.current?.id) {
                     self.racingLossless = false
@@ -833,11 +958,16 @@ final class PlaybackController {
                 // engine evidence as playback changes; do not display that stale snapshot.
                 if self.dolbyRenderer == nil {
                     let latest = self.engine.nerdStats()
-                    if self.nerd != latest { self.nerd = latest }
+                    // Buffer depth and gain move on every tick, and whoever
+                    // shows the quality would redraw with them.
+                    if self.liveStatsReaders > 0 ? self.nerd != latest : !latest.soundsLike(self.nerd) {
+                        self.nerd = latest
+                        self.republishPresenceIfQualityChanged()
+                    }
                 }
                 self.position = self.playbackPosition
                 self.positionSampledAt = Date()
-                self.nowPlaying.update(position: self.position)
+                self.nowPlaying.follow(position: self.position, rate: self.playbackRate)
                 if let sample = self.pendingPlaybackLatency,
                    sample.entryID == self.current?.id,
                    let resolvedAt = sample.resolvedAt,
@@ -864,12 +994,19 @@ final class PlaybackController {
                 self.tickSleep()
                 self.tickScrobble()
                 self.tickHistory()
-                self.tickListening()
+                self.listeningTicks += 1
+                if self.listeningTicks >= 4 || self.current?.id != self.listeningTickId {
+                    self.listeningTicks = 0
+                    self.listeningTickId = self.current?.id
+                    self.tickListening()
+                }
                 self.bestPartPositionDidUpdate()
                 self.feedAnalysisGovernor()
                 if Date().timeIntervalSince(self.lastPersistAt) >= 4 {
                     self.lastPersistAt = Date()
-                    self.persistSession()
+                    // Every change of the queue saves itself; only the place in
+                    // the song moves on its own.
+                    self.persistPosition()
                 }
             }
         }
@@ -903,7 +1040,42 @@ final class PlaybackController {
     func audioActivationFailed(_ error: Error) {
         nowPlaying.audioSessionUnavailable()
         if isPlaying || isBuffering { pausePlayback(releaseAudioSession: true) }
-        lastError = "Audio session could not activate: \(error)"
+        lastError = String(localized: "Audio session could not activate: \(error)")
+    }
+
+    /// A Bluetooth output newly became the active route. Resumes playback when
+    /// the setting is on and the policy allows it — the listener did not pause
+    /// it themselves, no interruption or other app holds audio, and no party
+    /// or Connect session is active.
+    ///
+    /// iOS limit: a suspended or terminated app gets no route notification, so
+    /// this only fires while BitChord is open or in the background.
+    private func handleBluetoothConnected() {
+        guard !CastManager.shared.isCasting else { return }
+        // Debounce: one connection resumes at most once, even when the system
+        // delivers duplicate route notifications for the same device.
+        let now = Date()
+        guard now.timeIntervalSince(lastBluetoothResumeAt) > 2 else { return }
+        lastBluetoothResumeAt = now
+
+        let otherAudio = AudioSessionManager.isOtherAudioPlaying
+        let party = PartyStore.shared
+        let connect = ConnectManager.shared
+        let shouldResume = BluetoothResumePolicy.shouldResume(
+            settingEnabled: PlatformSettings.shared.getBoolean(key: "autoplay_on_bluetooth", default: false),
+            pauseCause: pauseCause,
+            // A restored track not opened yet counts, as upstream's does. A
+            // track still loading, finished or failed does not: the toggle
+            // below would pause the first and restart the others.
+            hasPausedTrack: current != nil && state == .paused,
+            isInterrupted: wasInterrupted,
+            isOtherAudioPlaying: otherAudio,
+            isPartyGuest: party.inParty && !party.isHost,
+            isConnectSessionActive: connect.connectedDevice != nil
+        )
+        guard shouldResume else { return }
+        debugLog.record("bluetooth connected; resuming playback")
+        togglePlayPause()
     }
 
     /// The output route moved under us — AirPods put down, a device connected,
@@ -1046,10 +1218,6 @@ final class PlaybackController {
 
     // ---- Queue operations ---------------------------------------------------
 
-    /// Song entries the video toggle replaced with their music-video upload,
-    /// keyed by that upload's id, so turning the toggle off can put each back.
-    @ObservationIgnored var songVersions: [String: QueueEntry] = [:]
-
     /// Told when *the listener* uses this device's controls, so a party can stop
     /// trying to undo the press for a moment.
     ///
@@ -1079,6 +1247,23 @@ final class PlaybackController {
     var pitchSemitones: Float = 0.0
     /// Sing vocal reduction level, 0.0 (off) … 1.0 (full). 0 = passthrough.
     var singLevel: Float = 0.0
+    /// Karaoke stem separation. The switch is session-only (it starts off at
+    /// every launch, as upstream); the four levels persist. While on, Automix
+    /// does not run — the listener's Automix preference is kept and comes
+    /// back when Karaoke goes off.
+    var karaokeEnabled = false
+    var karaokeVocals: Float = 0.2
+    var karaokeDrums: Float = 1.0
+    var karaokeBass: Float = 1.0
+    var karaokeOther: Float = 1.0
+    /// What the engine says Karaoke is doing, and the measured speed of the
+    /// first full window (audio seconds per compute second, 0 = unmeasured).
+    var karaokeStatus: KaraokeStatus = .off
+    var karaokeSpeed: Double = 0
+    /// A plain explanation when Karaoke could not run (too slow, no memory).
+    var karaokeExplanation: String?
+    @ObservationIgnored var karaokePollTask: Task<Void, Never>?
+    @ObservationIgnored var karaokeConfiguredPath = ""
 
     var resolvedOrigin: [String: ResolvedSource.Origin] = [:]
 
@@ -1104,3 +1289,13 @@ protocol LyricsChoiceStore {
     func remember(_ source: String, for trackId: String)
 }
 
+private extension NerdStatsRec {
+    /// The same format through the same stages, whatever the meters say.
+    func soundsLike(_ other: NerdStatsRec?) -> Bool {
+        guard let other else { return false }
+        return codec == other.codec && sampleRate == other.sampleRate && bitDepth == other.bitDepth
+            && channels == other.channels && kbps == other.kbps && activeStages == other.activeStages
+            && decoderImplementation == other.decoderImplementation && decodedLayout == other.decodedLayout
+            && loudnessOrigin == other.loudnessOrigin
+    }
+}

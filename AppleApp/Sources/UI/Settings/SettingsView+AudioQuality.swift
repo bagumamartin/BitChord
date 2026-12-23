@@ -1,127 +1,222 @@
 import SwiftUI
 import BitChordShared
-import UniformTypeIdentifiers
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
 
-// Audio quality and downloads: stream and download quality, output precision.
+// Audio: what is streamed, how it sounds, and how it leaves the device.
 extension SettingsView {
-    var audioPreferences: AudioSettingsPreferences {
-        AudioSettingsPreferences(wifiQuality: $wifiQuality, cellQuality: $cellQuality,
-            ytmCodecPreference: $ytmCodecPreference,
-            outputPcm: $outputPcm, matchSourceRate: $matchSourceRate, bitPerfect: $bitPerfect,
-            preferUsbDac: $preferUsbDac, loudness: $loudness, loudnessMode: $loudnessModeSelection,
-            loudnessOffOnSpeaker: $loudnessOffOnSpeaker, spatial: $spatial, dolbyAtmos: $dolbyAtmos)
-    }
+    func buildAudioRows(_ rows: inout SettingsRows) {
+        let readout = controller.settingsAudioReadout
 
-    func buildAudioQualityRows(_ rows: inout SettingsRows) {
-        if rows.query.isEmpty {
-            for page in AudioSettingsPage.allCases where page != .technical {
-                rows.row(page.title) {
-                    audioLink(page: page)
-                }
+        rows.group("Quality", footer: "Highest Available plays lossless when a source has it.")
+        rows.row("Wi-Fi Streaming", "wifi", "quality", "lossless", "flac", "hi-res", "bitrate", "data saver") {
+            SettingsPicker("Wi-Fi Streaming", selection: $wifiQuality) {
+                AudioQualityOption.choices(AudioQualityOption.stream)
             }
-        } else {
-            for item in AudioSettingsItem.allCases where item != .sources {
-                rows.row(item.title, keywords: item.keywords + [item.page.title]) {
-                    audioLink(page: item == .technical ? .technical : item.page, focus: item == .technical ? nil : item)
-                }
+        }
+        rows.row("Cellular Streaming", "hotspot", "mobile data", "metered", "quality", "lossless", "flac", "bitrate", "data saver") {
+            SettingsPicker(MeteredNetwork.streaming, selection: $cellQuality) {
+                AudioQualityOption.choices(AudioQualityOption.stream)
             }
+        }
+        rows.row("YouTube Music Codec", "opus", "aac", "ytm", "format") {
+            SettingsPicker("YouTube Music Codec", selection: $ytmCodecPreference) {
+                Text("Automatic").tag("AUTO")
+                Text("Opus").tag("OPUS")
+                Text("AAC").tag("AAC")
+            }
+        }
+        rows.row("Apply to Current Song", "refresh", "reload", "current track", "quality", when: canReapplyQuality) {
+            Button(qualityAppliedTo == controller.current?.id ? "Applied to Current Song" : "Apply to Current Song") {
+                controller.applySavedQualityToCurrentTrack()
+                qualityAppliedTo = controller.current?.id
+            }
+            .disabled(qualityAppliedTo == controller.current?.id)
+        }
+
+        rows.group("Sound", footer: soundFooter(readout))
+        rows.row("Sound Mode", "transparent", "enhanced", "dynamic", "clarity", "compressor", "match loudness", "compare", "exciter") {
+            SettingsLink("Sound Mode", value: SoundModePage.name(controller.soundMode)) { SoundModePage() }
+        }
+        rows.row("Equalizer", "eq", "bands", "bass", "treble", "tone", "balance") {
+            SettingsLink("Equalizer") { EqualizerView() }
+        }
+        rows.row("Loudness Normalization", "volume", "level", "replaygain", "track", "album", "normalize") {
+            SettingsPicker("Loudness Normalization", selection: normalization) {
+                Text("Off").tag("OFF")
+                Text("By Track").tag("TRACK")
+                Text("By Album").tag("ALBUM")
+            }
+        }
+        #if os(iOS)
+        rows.row("Normalize on Built-In Speaker", "speaker", "loudness", when: loudness) {
+            Toggle("Normalize on Built-In Speaker", isOn: Binding(
+                get: { !loudnessOffOnSpeaker }, set: { loudnessOffOnSpeaker = !$0 }
+            ))
+        }
+        #endif
+        rows.row("Spatial Effect", "spatial audio", "head tracking", "widening", "stereo", "airpods") {
+            SettingsToggle("Spatial Effect", detail: "Widens stereo and follows your head", isOn: $spatial)
+                .disabled(controller.soundMode != "ENHANCED")
+        }
+        rows.row("Dolby Atmos", "surround", "immersive") {
+            SettingsToggle(
+                "Dolby Atmos",
+                detail: AppleDolbyRenderer.available ? nil : "Not supported on this device",
+                isOn: AppleDolbyRenderer.available ? $dolbyAtmos : .constant(false)
+            )
+            .disabled(!AppleDolbyRenderer.available)
+        }
+
+        #if os(macOS)
+        rows.group("Output", footer: bitPerfect ? "Bit-perfect output bypasses volume, effects and transitions." : nil)
+        #else
+        rows.group("Output")
+        #endif
+        rows.row("Match Sample Rate", "hz", "resampling", "source sample rate", "clock") {
+            SettingsToggle("Match Sample Rate", detail: "Plays each song at its own rate when the output allows it", isOn: $matchSourceRate)
+        }
+        rows.row("Prefer USB Audio", "usb", "dac", "headphone amp") {
+            Toggle("Prefer USB Audio", isOn: $preferUsbDac)
+        }
+        #if os(macOS)
+        rows.row("Bit-Perfect Output", "exclusive", "hog", "lossless", "dac", "bypass") {
+            SettingsToggle("Bit-Perfect Output", detail: "Takes exclusive control of the output", isOn: $bitPerfect)
+        }
+        rows.row("Output Precision", "bit depth", "pcm 16", "float 32", "precision") {
+            SettingsPicker("Output Precision", selection: $outputPcm) {
+                Text("16-Bit").tag("PCM_16")
+                Text("32-Bit Float").tag("FLOAT_32")
+            }
+        }
+        #endif
+        rows.row("Audio Pipeline", "current output", "decoder", "format", "sample rate", "diagnostics", "processing", "technical") {
+            Button("Show Audio Pipeline…") { showingPipeline = true }
         }
     }
 
-    private func audioLink(page: AudioSettingsPage, focus: AudioSettingsItem? = nil) -> some View {
-        PushLink {
-            AudioSettingsPageView(page: page, preferences: audioPreferences, focus: focus)
-        } label: {
-            SettingsLine(glyph: page.glyph,
-                title: focus?.title ?? page.title, subtitle: focus == nil ? page.detail : page.title) { EmptyView() }
-        }
-    }
-
-    // MARK: - Downloads
-
-    func buildDownloadRows(_ rows: inout SettingsRows) {
-        qualityRow(
-            &rows,
-            glyph: .download,
-            title: "Download Quality",
-            subtitle: "\(AudioQualityOption.label(downloadQuality, in: AudioQualityOption.download)) per track",
-            selection: $downloadQuality,
-            options: AudioQualityOption.download,
-            keywords: ["download", "bitrate", "lossless", "flac", "offline", "saved", "quality", "transcode"]
+    /// Off, by track or by album: one question, stored as a switch and a mode.
+    private var normalization: Binding<String> {
+        Binding(
+            get: { loudness ? loudnessModeSelection : "OFF" },
+            set: { mode in
+                if mode != "OFF" { loudnessModeSelection = mode }
+                loudness = mode != "OFF"
+            }
         )
-        rows.row("Download over Wi-Fi Only", "wifi", "wi-fi", "wifi only", "wi-fi only", "cellular",
-                 "mobile data", "blocking", "download", "offline") {
-            SettingsSubToggle(
-                title: "Download over Wi-Fi Only",
-                isOn: $wifiOnlyDownloads,
-                badge: (wifiOnlyDownloads && metered) ? "Blocking" : nil
-            )
-        }
-        rows.row("Export Compatible Downloads", "export", "music folder", "shared", "visible", "download") {
-            SettingsToggleLine(
-                glyph: .sharedFolder,
-                title: "Export Compatible Downloads",
-                subtitle: exportDownloads
-                    ? "Visible to other music apps"
-                    : "Keeps downloads visible to other apps",
-                isOn: $exportDownloads
-            )
-        }
     }
 
-    // MARK: - Playback
+    /// A streamed song can be fetched again at the quality just chosen. A
+    /// local file, or anything while offline, has only the copy it has.
+    private var canReapplyQuality: Bool {
+        guard let current = controller.current, !current.isLocal else { return false }
+        return !offlineOnly && controller.resolvedOrigin[current.id] != .local
+    }
 
-    /// One audio-quality row: a menu on the Mac, a drill-down on iOS.
-    ///
-    /// Registers itself with the group like any other row, so the keywords follow
-    /// the row rather than living in a per-section table.
-    private func qualityRow(
-        _ rows: inout SettingsRows,
-        glyph: SettingsGlyph.Kind,
-        title: String,
-        subtitle: String? = nil,
-        badge: String? = nil,
-        selection: Binding<String>,
-        options: [AudioQualityOption],
-        keywords: [String]
-    ) {
-        rows.row(title, keywords: keywords) {
-            #if os(macOS)
-            Picker(selection: selection) {
-                ForEach(options) { option in
-                    Text(option.title).tag(option.id)
-                }
-            } label: {
-                SettingsLine(glyph: glyph, title: title, subtitle: subtitle, badge: badge) {
-                    EmptyView()
-                }
-            }
-            .pickerStyle(.menu)
-            #else
-            PushLink {
-                QualityPickerPage(title: title, selection: selection, options: options)
-            } label: {
-                SettingsLine(glyph: glyph, title: title, subtitle: subtitle, badge: badge) {
-                    Text(AudioQualityOption.label(selection.wrappedValue, in: options))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            #endif
-        }
+    /// Why something in the group is dimmed or silent, when something is.
+    private func soundFooter(_ readout: AudioSettingsReadout) -> LocalizedStringKey? {
+        if readout.appleRenderer { return "Sound effects don’t apply to the Dolby Atmos song playing now." }
+        if readout.processingBypass != nil { return "Sound effects are off while output is bit-perfect." }
+        if controller.soundMode != "ENHANCED" { return "The equalizer and spatial effect need the Enhanced sound mode." }
+        return nil
     }
 }
 
-extension AudioSettingsPage {
-    var glyph: SettingsGlyph.Kind {
-        switch self {
-        case .source: return .sources
-        case .processing: return .equalizer
-        case .output, .technical: return .precision
+/// The sound modes, each with what it does, and the controls Enhanced adds.
+struct SoundModePage: View {
+    @Environment(PlaybackController.self) private var controller
+
+    static func name(_ mode: String) -> String {
+        switch mode {
+        case "ENHANCED": return String(localized: "Enhanced")
+        case "DYNAMIC": return String(localized: "Dynamic")
+        default: return String(localized: "Transparent")
         }
+    }
+
+    private static let modes: [(id: String, title: LocalizedStringKey, detail: LocalizedStringKey)] = [
+        ("TRANSPARENT", "Transparent", "The recording as it was made"),
+        ("ENHANCED", "Enhanced", "Adds clarity, and allows the equalizer and spatial effect"),
+        ("DYNAMIC", "Dynamic", "Louder and fuller, with evened-out peaks"),
+    ]
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Self.modes, id: \.id) { mode in
+                    SettingsChoice(title: mode.title, detail: mode.detail, selected: controller.soundMode == mode.id) {
+                        withAnimation { controller.updateSoundMode(mode.id) }
+                    }
+                }
+            }
+            if controller.soundMode == "ENHANCED" {
+                Section("Clarity") {
+                    SettingsPicker("Tuned For", selection: Binding(
+                        get: { controller.clarityPreset }, set: { controller.updateClarity(preset: $0) }
+                    )) {
+                        Text("Reference").tag("REFERENCE")
+                        Text("Speakers").tag("SPEAKER")
+                        Text("Headphones").tag("HEADPHONE")
+                        Text("External DAC").tag("DAC")
+                    }
+                    SettingsSlider(
+                        title: "Amount",
+                        valueText: controller.clarityWet == 0 ? String(localized: "Off") : "\(Int((controller.clarityWet * 100).rounded()))%",
+                        value: Binding(
+                            get: { Double(controller.clarityWet) },
+                            set: { controller.updateClarity(wet: .init($0)) }
+                        ),
+                        range: 0...1, step: 0.05
+                    )
+                }
+            }
+            Section {
+                Toggle("Match Loudness", isOn: Binding(
+                    get: { controller.matchesSoundModeLoudness },
+                    set: { controller.matchesSoundModeLoudness = $0 }
+                ))
+            } footer: {
+                Text("Plays every mode equally loud so you can compare them fairly. Turns off when you quit BitChord.")
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(controller.settingsAudioReadout.processingBypass != nil)
+        .navigationTitle("Sound Mode")
+    }
+}
+
+struct AudioQualityOption: Identifiable {
+    let id: String
+    let title: String
+
+    static let stream: [AudioQualityOption] = [
+        .init(id: "LOW", title: String(localized: "Low")),
+        .init(id: "MEDIUM", title: String(localized: "Medium")),
+        .init(id: "HIGH", title: String(localized: "High")),
+        .init(id: "LOSSLESS", title: String(localized: "Highest Available")),
+    ]
+
+    static let download: [AudioQualityOption] = [
+        .init(id: "STANDARD", title: String(localized: "Standard")),
+        .init(id: "HIGH", title: String(localized: "High")),
+        .init(id: "LOSSLESS", title: String(localized: "Highest Available")),
+    ]
+
+    static func label(_ id: String, in options: [AudioQualityOption]) -> String {
+        options.first { $0.id == id }?.title ?? id.capitalized
+    }
+
+    static func choices(_ options: [AudioQualityOption]) -> some View {
+        ForEach(options) { Text($0.title).tag($0.id) }
+    }
+}
+
+@MainActor extension PlaybackController {
+    var settingsAudioReadout: AudioSettingsReadout {
+        let loaded = current != nil && current?.id == engineLoadedId
+        let device = outputDevice
+        return AudioSettingsReadout(loaded: loaded, appleRenderer: dolbyRenderer != nil,
+            outputStarted: device.started, sourceRate: loaded ? nerd?.sampleRate ?? 0 : 0,
+            outputRate: device.sampleRate, outputFormat: device.sampleFormat,
+            bitPerfectActive: device.bitPerfectActive, bitPerfectReason: device.bitPerfectReason,
+            activeStages: loaded ? nerd?.activeStages ?? [] : [])
     }
 }

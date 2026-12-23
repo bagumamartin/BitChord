@@ -28,6 +28,7 @@ CATALOG = "AppleApp/Resources/Localization/Localizable.xcstrings"
 LOCALES = {
     "de": "de", "es": "es", "fr": "fr", "he": "he", "hi": "hi", "id": "id",
     "it": "it", "ja": "ja", "pl": "pl", "pt": "pt-BR", "ru": "ru", "th": "th",
+    "ko": "ko", "sv": "sv", "fa": "fa",
     "tr": "tr", "vi": "vi", "zh": "zh-Hans", "zh-rTW": "zh-Hant",
     "zh-rHK": "zh-HK", "b+zh+Hant": "zh-Hant",
 }
@@ -104,7 +105,7 @@ def main():
             carried[locale] += 1
 
     with open(CATALOG, "w", encoding="utf-8") as handle:
-        json.dump(catalog, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        json.dump(catalog, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
     total = len(strings)
     for locale, count in sorted(carried.items()):

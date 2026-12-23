@@ -37,59 +37,31 @@ struct WebDavSettingsSheet: View {
     var body: some View {
         Form {
             Section {
-                TextField("https://cloud.example.com/dav", text: $url)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    // A URL keyboard, because the thing being typed is a URL and an
-                    // address bar's keyboard is the one built for it. macOS has no
-                    // equivalent and no need: its field is already free text with the
-                    // clipboard and spellcheck behaving.
-                    .keyboardType(.URL)
-                    #endif
-                    .autocorrectionDisabled()
-                TextField("Username", text: $username)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                SecureField(passwordHint, text: $password)
-            } header: {
-                Text("Share")
-            } footer: {
-                Text(footer)
+                SettingsField("Address", text: $url, prompt: "https://cloud.example.com/dav", kind: .url)
+                SettingsField("Username", text: $username, prompt: String(localized: "Optional"))
+                SettingsField("Password", text: $password,
+                              prompt: WebDavStore.shared.hasPassword ? String(localized: "Saved") : String(localized: "Optional"),
+                              kind: .secret)
             }
 
             Section {
                 Button {
                     Task { await test() }
                 } label: {
-                    if testing {
-                        ProgressView().controlSize(.small)
-                    } else {
+                    HStack {
                         Text("Test Connection")
+                        Spacer()
+                        if testing { ProgressView().controlSize(.small) }
                     }
                 }
                 .disabled(testing || url.trimmingCharacters(in: .whitespaces).isEmpty)
             } footer: {
-                // The line that answers "did that work", in the place a listener is
-                // already looking. A green tick somewhere else on the screen is a
-                // green tick nobody sees.
-                if testing {
-                    Text("Checking…")
-                        .foregroundStyle(.secondary)
-                } else if let problem {
+                if let problem {
                     Text(problem).foregroundStyle(.red)
                 } else if tested {
-                    Label("That works.", systemImage: "checkmark.circle")
+                    Label("Connected", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 }
-            }
-
-            Section {
-                Button("Save") {
-                    save()
-                }
-                .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
             if WebDavStore.shared.isConfigured {
@@ -98,42 +70,28 @@ struct WebDavSettingsSheet: View {
                         WebDavStore.shared.forget()
                         dismiss()
                     }
-                } footer: {
-                    Text("Forgets the address, the account and the password. Nothing on the server is touched.")
                 }
             }
         }
         .formStyle(.grouped)
+        .tint(Color.accentColor)
         .navigationTitle("WebDAV")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            #if os(iOS)
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
             }
-            #else
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Close") { dismiss() }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { save() }
+                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            #endif
         }
         // Anything typed invalidates the last answer. Testing a share and then
         // changing the address must not leave a green tick next to the new one.
         .onChange(of: url) { _, _ in tested = false; problem = nil }
         .onChange(of: username) { _, _ in tested = false; problem = nil }
-    }
-
-    private var passwordHint: String {
-        WebDavStore.shared.hasPassword ? "Password (unchanged)" : "Password"
-    }
-
-    private var footer: String {
-        if WebDavStore.shared.hasPassword {
-            return "Your password is in the Keychain and is never shown. Leave the field empty to keep it."
-        }
-        return "Leave the password empty for a share that does not need one. It is stored in the Keychain, and never in a backup."
     }
 
     private func test() async {
@@ -167,7 +125,7 @@ struct WebDavSettingsSheet: View {
         // trimmed — so the field is re-read rather than left showing what was typed.
         // Otherwise the screen and the settings disagree until it is reopened.
         url = WebDavStore.shared.url
-        toast.show("Saved. Your library is in Library → WebDAV.", kind: .success)
+        toast.show(String(localized: "WebDAV is now in your library"), kind: .success)
         dismiss()
     }
 }

@@ -20,13 +20,12 @@ extension NowPlayingView {
         // when it overflows (the artist a beat behind a crawling title), and
         // the star and the menu beside them as two 34pt glyph discs.
         let current = controller.current
-        let scrolls = pane == .main
         let artistColor = Color.white.opacity(0.55)
         return HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Marquee(enabled: scrolls, onOverflowChange: { titleCrawls = $0 }) {
-                        Text(current?.title ?? "Nothing playing")
+                    Marquee(onOverflowChange: { titleCrawls = $0 }) {
+                        Text(current?.title ?? String(localized: "Nothing playing"))
                             .font(.system(size: 20, weight: .bold))
                             .tracking(-0.2)
                             .foregroundStyle(.white)
@@ -37,7 +36,7 @@ extension NowPlayingView {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard let albumId = current?.albumId else { return }
-                        appModel.openPage(browseId: albumId, title: current?.albumName ?? "Album")
+                        appModel.openPage(browseId: albumId, title: current?.albumName ?? String(localized: "Album"))
                     }
                     .accessibilityAddTraits(current?.albumId != nil ? .isButton : [])
                     // Explicit badge trails the title, matching Apple Music and
@@ -53,9 +52,8 @@ extension NowPlayingView {
                     artistId: current?.artistId,
                     font: .system(size: 20, weight: .medium),
                     color: artistColor,
-                    marquee: (scrolls, titleCrawls ? 0.6 : 0)
+                    marquee: (true, titleCrawls ? 0.6 : 0)
                 )
-                .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .id(current?.id)
@@ -66,7 +64,7 @@ extension NowPlayingView {
                 GlassCircleButton(
                     system: controller.isLiked ? "star.fill" : "star",
                     selected: controller.isLiked,
-                    label: controller.isLiked ? "Remove from Liked" : "Like"
+                    label: controller.isLiked ? String(localized: "Remove from Liked") : String(localized: "Like")
                 ) {
                     Haptics.play(.tap)
                     controller.toggleLike()
@@ -110,7 +108,7 @@ extension NowPlayingView {
             GeometryReader { geometry in
                 let edgeInset = actionRowEdgeInset(width: geometry.size.width)
                 HStack {
-                    actionGlyph(.bchLyrics, selected: pane == .lyrics, label: "Lyrics") {
+                    actionGlyph(.bchLyrics, selected: pane == .lyrics, label: String(localized: "Lyrics")) {
                         Haptics.play(.expand)
                         pane = pane == .lyrics ? .main : .lyrics
                     }
@@ -161,8 +159,8 @@ extension NowPlayingView {
         if error.localizedCaseInsensitiveContains("offline playback is on") { return error }
         if error.localizedCaseInsensitiveContains("waiting for the network")
             || error.localizedCaseInsensitiveContains("notconnected")
-            || error.localizedCaseInsensitiveContains("network") { return "Waiting for a connection." }
-        return "Playback couldn't continue."
+            || error.localizedCaseInsensitiveContains("network") { return String(localized: "Waiting for a connection.") }
+        return String(localized: "Playback couldn't continue.")
     }
 
     /// Where the action row's two 44pt glyph buttons start in from either edge.
@@ -198,65 +196,15 @@ extension NowPlayingView {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The Up Next glyph, carrying the queue-state badges upstream draws on
-    /// it: a repeat mark in the upper corner while shuffle or repeat is on,
-    /// and an infinity mark in the lower corner while AutoPlay is on. Both
-    /// stay hidden while the queue pane itself is open — the modes pill right
-    /// beside the glyph already shows the same state, and a badge on the button
-    /// that opens the pane would only repeat what the pane is about to show.
+    /// The Up Next glyph with a mark for every queue mode that is on. They go
+    /// while the queue is open: the modes pill beside the glyph says the same.
     var queueActionGlyph: some View {
         let queueOpen = pane == .queue
-        let repeatActive = controller.shuffleEnabled || controller.repeatMode != .off
-        let autoplayActive = controller.autoplayEnabled
-        return actionGlyph(.bchQueue, selected: queueOpen, label: "Up Next") {
+        return actionGlyph(.bchQueue, selected: queueOpen, label: String(localized: "Up Next")) {
             Haptics.play(.expand)
             pane = queueOpen ? .main : .queue
         }
-        .overlay(alignment: .topTrailing) {
-            if repeatActive && !queueOpen {
-                queueStateBadge(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
-                    .offset(x: 2, y: -2)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if autoplayActive && !queueOpen {
-                queueStateBadge(systemName: "infinity")
-                    .offset(x: 2, y: 2)
-            }
-        }
-        .accessibilityValue(queueStateAccessibilityValue(
-            repeatActive: repeatActive && !queueOpen,
-            autoplayActive: autoplayActive && !queueOpen
-        ))
-    }
-
-    /// One small disc badge on the queue glyph's corner: a filled circle in
-    /// the accent colour with a mini glyph, scaled in with a spring so the
-    /// badge pops rather than snaps. Reduce Motion skips the animation.
-    @ViewBuilder
-    private func queueStateBadge(systemName: String) -> some View {
-        let badge = Image(systemName: systemName)
-            .scaledFont(size: 8, weight: .bold)
-            .foregroundStyle(.white)
-            .frame(width: 14, height: 14)
-            .background(Circle().fill(Theme.accent))
-            .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
-        if motionReduced {
-            badge
-        } else {
-            badge
-                .transition(.scale(scale: 0.5).combined(with: .opacity))
-                .animation(.spring(response: 0.3, dampingFraction: 0.7), value: systemName)
-        }
-    }
-
-    private func queueStateAccessibilityValue(repeatActive: Bool, autoplayActive: Bool) -> String {
-        var parts: [String] = []
-        if repeatActive {
-            parts.append(controller.shuffleEnabled ? "Shuffle on" : repeatLabel)
-        }
-        if autoplayActive { parts.append("AutoPlay on") }
-        return parts.isEmpty ? "No queue modes active" : parts.joined(separator: ", ")
+        .modifier(QueueStateMarks(outset: 0, shown: !queueOpen))
     }
 
     private var outputPartyPill: some View {
@@ -317,6 +265,7 @@ extension NowPlayingView {
 #endif
 
             if pane == .main {
+                let loading = videoRequested && VideoPlayback.shared.isLoading
                 Button {
                     let enabled = !videoRequested
                     Haptics.play(enabled ? .toggleOn : .toggleOff)
@@ -326,20 +275,40 @@ extension NowPlayingView {
                         showMusicVideos = enabled
                     }
                 } label: {
-                    Image(systemName: videoRequested ? "play.rectangle.fill" : "play.rectangle")
-                        .scaledFont(size: 22, weight: .regular)
-                        .foregroundStyle(videoRequested ? Theme.accent : .white.opacity(0.75))
-                        .frame(width: outputPartyButtonWidth, height: 44)
-                        .background(videoRequested ? .white.opacity(0.14) : .clear)
-                        .contentShape(Rectangle())
+                    ZStack {
+                        Image(systemName: videoRequested ? "play.rectangle.fill" : "play.rectangle")
+                            .scaledFont(size: 22, weight: .regular)
+                            .foregroundStyle(videoRequested ? Theme.accent : .white.opacity(0.75))
+                        if loading {
+                            VideoLoadingRing()
+                        }
+                    }
+                    .frame(width: outputPartyButtonWidth, height: 44)
+                    .background(videoRequested ? .white.opacity(0.14) : .clear)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("player.musicVideos")
-                .accessibilityLabel("Music Videos")
-                .accessibilityValue(videoRequested ? "On" : "Off")
+                .accessibilityLabel(String(localized: "Music Videos"))
+                .accessibilityValue(
+                    loading
+                        ? String(localized: "Loading")
+                        : (videoRequested ? String(localized: "On") : String(localized: "Off"))
+                )
                 .accessibilityAddTraits(videoRequested ? .isSelected : [])
-                .help(videoRequested ? "Music videos on" : "Music videos off")
+                .help(
+                    videoRequested
+                        ? String(localized: "Music videos on")
+                        : String(localized: "Music videos off")
+                )
 
+                pillDivider
+            }
+
+            if pane == .lyrics {
+                lyricsPillButton("stopwatch", label: String(localized: "Lyrics Timing")) { showLyricsOffset = true }
+                pillDivider
+                lyricsPillButton("text.badge.checkmark", label: String(localized: "Lyrics Source")) { showLyricsSources = true }
                 pillDivider
             }
 
@@ -365,11 +334,28 @@ extension NowPlayingView {
         .accessibilityElement(children: .contain)
     }
 
+    private func lyricsPillButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.play(.tap)
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .scaledFont(size: 21, weight: .regular)
+                .foregroundStyle(.white.opacity(0.75))
+                .frame(width: outputPartyButtonWidth, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(controller.current == nil)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
     private var outputPartyButtonWidth: CGFloat {
 #if os(iOS)
-        pane == .main ? 52 : 64
+        52
 #else
-        64
+        pane == .lyrics ? 52 : 64
 #endif
     }
 
@@ -450,6 +436,27 @@ extension NowPlayingView {
         Rectangle().fill(.white.opacity(0.20)).frame(width: 1, height: 44)
     }
 
+    /// A small progress ring around the video glyph while a music video is
+    /// being found, so the switch never looks dead. Static under Reduce Motion.
+    private struct VideoLoadingRing: View {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var angle = 0.0
+
+        var body: some View {
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(Theme.accent, lineWidth: 1.5)
+                .frame(width: 30, height: 30)
+                .rotationEffect(.degrees(angle))
+                .onAppear {
+                    guard !reduceMotion else { return }
+                    withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                        angle = 360
+                    }
+                }
+        }
+    }
+
     var outputCaption: String {
         // The live route as AudioRouteState last refreshed it — refresh runs on
         // every route-change notification (PlaybackController's route
@@ -463,7 +470,7 @@ extension NowPlayingView {
            !lowered.contains("default output") {
             return routeName
         }
-        if party.inParty { return party.state.you?.name ?? "Playing together" }
-        return "Default Device"
+        if party.inParty { return party.state.you?.name ?? String(localized: "Playing together") }
+        return String(localized: "Default Device")
     }
 }

@@ -11,153 +11,185 @@ import AVFAudio
 import AppKit
 #endif
 
-// The Mac player: the window body, its toolbar, and the edge balance
-// between Back and AirPlay.
+// The Mac player: the window's whole area, under the traffic lights.
 extension NowPlayingView {
-    // ---- macOS: window-root player -----------------------------------------
     #if os(macOS)
+    /// The titlebar's height. The toolbar is not there while the player is, and
+    /// in full screen nothing is, but the row keeps its place.
+    private static var bar: CGFloat { 52 }
+
     var macOSBody: some View {
         // The same arrangement decision iOS makes, and for the same reason: the
         // two shapes are one set of slots arranged differently, so a Mac window
         // that is not wide enough gets the portrait player rather than a
         // two-column layout whose columns cannot hold what they are given.
         GeometryReader { geo in
+            let wide = PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height)
             ZStack {
-                MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData)
+                macBackdrop(size: geo.size)
+                    .modifier(MacPlayerShell())
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-                if usesBlurredArtworkBackdrop(width: geo.size.width, height: geo.size.height) {
-                    if pane == .lyrics {
-                        CanvasBackdrop(
-                            entry: controller.current,
-                            canvasURL: controller.canvasBackdropURL,
-                            fallbackURL: controller.canvasFallbackURL,
-                            isPlaying: controller.isPlaying,
-                            blurRadius: canvasBackdropBlur,
-                            enabled: canvasBackdropEnabled
-                        )
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                    } else {
-                        FullArtworkBlurBackdrop(entry: controller.current)
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                            .transition(.opacity)
-                    }
+                // Anywhere without a control of its own is a place to drag.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                Group {
+                    if wide { twoColumnPlayer(size: geo.size) } else { portraitPlayer }
                 }
+                .padding(.top, max(0, Self.bar - geo.safeAreaInsets.top))
 
-                if PlayerLayout.takesLandscapeShape(
-                    width: geo.size.width, height: geo.size.height
-                ) {
-                    twoColumnPlayer(size: geo.size)
-                } else {
-                    portraitPlayer
+                // The full-screen video player fills the window as an overlay,
+                // not a sheet: the window stays in place.
+                if VideoTheaterHost.shared.presented {
+                    VideoTheaterView(controller: controller)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                        .zIndex(10)
                 }
             }
+            .animation(.easeInOut(duration: 0.25), value: VideoTheaterHost.shared.presented)
+            .overlay(alignment: .top) {
+                if !VideoTheaterHost.shared.presented {
+                    macBar
+                        .playerChrome()
+                        .ignoresSafeArea()
+                }
+            }
+            .gesture(macPull(wide: wide, width: geo.size.width))
+            .background {
+                MacPlayerSwipe(
+                    takes: { point, size in
+                        macTakesPull(at: point, wide: wide, width: size.width)
+                    },
+                    close: { appModel.nowPlayingPresented = false }
+                )
+            }
         }
-        .toolbar { macPlayerToolbar }
-        .toolbar(removing: .title)
-        .toolbar(removing: .sidebarToggle)
-        .toolbarBackground(.hidden, for: .windowToolbar)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .navigationTitle("")
         .environment(\.colorScheme, .dark)
     }
 
-    @ToolbarContentBuilder
-    var macPlayerToolbar: some ToolbarContent {
-        // Back by the traffic lights, and full screen beside it as its own
-        // button; volume and AirPlay at the far end. The player spans the
-        // whole window's toolbar (RootView collapses the sidebar while it is
-        // up), so the flexible space reaches the trailing edge.
-        if #available(macOS 26.0, *) {
-            ToolbarItem(placement: .navigation) {
-                macBackButton
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .background(WindowLeadingReader { closeLeading in
-                        trailingInset = max(0, closeLeading - Self.systemTitlebarMargin)
-                    })
+    @ViewBuilder
+    private func macBackdrop(size: CGSize) -> some View {
+        ZStack {
+            MeshBackdrop(seed: controller.current?.id.hashValue ?? 0, artwork: controller.current?.artworkData, artworkURL: controller.current?.thumbnailUrl)
+            if needsReadabilityScrim(width: size.width),
+               !PlayerLayout.takesLandscapeShape(width: size.width, height: size.height) {
+                readabilityFoot(width: size.width)
             }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .navigation) {
-                MacFullScreenButton()
-                    .buttonStyle(.plain)
-                    .frame(width: 32, height: 32)
-                    .glassEffect(.regular.interactive(), in: Circle())
+            if usesBlurredArtworkBackdrop(width: size.width, height: size.height) {
+                if pane == .lyrics {
+                    CanvasBackdrop(
+                        entry: controller.current,
+                        canvasURL: controller.canvasBackdropURL,
+                        fallbackURL: controller.canvasFallbackURL,
+                        isPlaying: controller.isPlaying,
+                        blurRadius: canvasBackdropBlur,
+                        enabled: canvasBackdropEnabled
+                    )
+                    .transition(.opacity)
+                } else {
+                    FullArtworkBlurBackdrop(entry: controller.current)
+                        .transition(.opacity)
+                }
             }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.flexible, placement: .primaryAction)
-        } else {
-            ToolbarItem(placement: .navigation) { macBackButton }
-            ToolbarItem(placement: .navigation) { MacFullScreenButton() }
-        }
-
-        if !controller.hideVolumeBar {
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarVolumeSlider(volume: Binding(
-                    get: { controller.volume },
-                    set: { controller.volume = $0 }
-                ))
-                .help("Volume")
-            }
-        }
-
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ToolbarItem(placement: .primaryAction) {
-                AirPlayRouteButton()
-                    .frame(width: 22, height: 22)
-                    .frame(width: 32, height: 32)
-                    .glassEffect(.regular, in: Circle())
-                    .help("AirPlay")
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            MacWindowControls()
-        } else {
-            ToolbarItem(placement: .primaryAction) {
-                AirPlayRouteButton()
-                    .frame(width: 22, height: 22)
-                    .frame(width: 32, height: 32)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .help("AirPlay")
-            }
-            MacWindowControls()
         }
     }
 
-    /// The window's own titlebar margin, read from the system: the red
-    /// traffic light's inset from the left edge, which the toolbar also keeps
-    /// after its last item. Full screen hides the traffic lights, so the value
-    /// read in a window is kept for it.
-    @MainActor private static var cachedTitlebarMargin: CGFloat?
+    // ---- Pulling the player down --------------------------------------------
 
-    @MainActor private static var systemTitlebarMargin: CGFloat {
-        if let button = MacFullScreenButton.playerWindow?.standardWindowButton(.closeButton),
-           !button.isHidden, button.window?.styleMask.contains(.fullScreen) == false {
-            let margin = button.convert(button.bounds, to: nil).minX
-            cachedTitlebarMargin = margin
-            return margin
-        }
-        return cachedTitlebarMargin ?? 0
+    /// The lyrics and the queue keep their own drags and scrolling.
+    private func macTakesPull(at point: CGPoint, wide: Bool, width: CGFloat) -> Bool {
+        guard !VideoTheaterHost.shared.presented, !mixViewOpen else { return false }
+        return pane == .main || (wide && point.x < width * 0.45)
     }
 
-    private var macBackButton: some View {
-        Button {
-            appModel.nowPlayingPresented = false
-        } label: {
-            Image(systemName: "chevron.left")
-                // Size the label so the whole visible button receives clicks.
+    private func macPull(wide: Bool, width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { drag in
+                let morph = MacPlayerMorph.shared
+                if pulls == nil {
+                    let down = drag.translation.height > abs(drag.translation.width)
+                    pulls = down && macTakesPull(at: drag.startLocation, wide: wide, width: width) && morph.beginPull()
+                }
+                if pulls == true { morph.pull(drag.translation.height) }
+            }
+            .onEnded { drag in
+                let pulled = pulls == true
+                pulls = nil
+                if pulled, MacPlayerMorph.shared.endPull(speed: drag.velocity.height) {
+                    appModel.nowPlayingPresented = false
+                }
+            }
+    }
+
+    // ---- The row beside the traffic lights ----------------------------------
+
+    private var macBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                appModel.nowPlayingPresented = false
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 14, weight: .semibold))
+                    // Settles a chevron's weight, which sits low in its box.
+                    .offset(y: 1)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .modifier(MacBarGlass(shape: Circle()))
+            .keyboardShortcut(.cancelAction)
+            .help("Close Player")
+            .accessibilityLabel("Close Player")
+
+            MacFullScreenButton()
+                .buttonStyle(.plain)
                 .frame(width: 32, height: 32)
                 .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .keyboardShortcut(.cancelAction)
-        .labelStyle(.iconOnly)
-        .help("Back to Library")
-        .accessibilityLabel("Back to Library")
-    }
+                .modifier(MacBarGlass(shape: Circle()))
 
+            Spacer(minLength: 12)
+
+            if !controller.hideVolumeBar {
+                ToolbarVolumeSlider(volume: Binding(
+                    get: { controller.sliderVolume },
+                    set: { controller.sliderVolume = $0 }
+                ))
+                .disabled(controller.volumeSliderDisabled)
+                .help(controller.volumeSliderDisabledReason ?? String(localized: "Volume"))
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .modifier(MacBarGlass(shape: Capsule()))
+            }
+
+            OutputPickerButton()
+                .buttonStyle(.plain)
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+                .modifier(MacBarGlass(shape: Circle()))
+        }
+        .foregroundStyle(.white)
+        .padding(.leading, macFullScreen ? 16 : 92)
+        .padding(.trailing, 16)
+        .frame(height: Self.bar)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in macFullScreen = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in macFullScreen = false }
+        .onAppear { macFullScreen = MacFullScreenButton.playerWindow?.styleMask.contains(.fullScreen) ?? false }
+    }
     #endif
 }
+
+#if os(macOS)
+private struct MacBarGlass<S: Shape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+#endif

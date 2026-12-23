@@ -7,14 +7,14 @@ use crate::api::{
     to_track_source,
 };
 use crate::callback::{CallbackHolder, EngineCallback, SharedEvents};
-use crate::mixer::{Command, TrackInfo};
+use crate::mixer::{Command, MixStateCell, TrackInfo};
 use crate::output::{
     acquire_output_exclusive, choose_format, is_lossless_pcm_codec, open_output_stream,
     pick_output_device, release_output_exclusive, OutputControl, OutputHold,
 };
 use crate::records::{
     AudioSourceFormatRec, AutomixTier, DecodedRegion, EngineError, LoadRequest,
-    MelSpectrogramResult, NerdStatsRec, OutputDeviceRec, OutputHealthRec, OutputPcmMode,
+    MelSpectrogramResult, MixStateRec, NerdStatsRec, OutputDeviceRec, OutputHealthRec, OutputPcmMode,
     QueuedTrackRec, TrackInfoRec, TransitionPlanRec, VerifiedAudioSourceRec,
 };
 use crate::{ClarityTuning, LoudnessMeasurement, LoudnessMode, PlaybackRegions, SoundMode};
@@ -66,6 +66,8 @@ pub struct PlayerEngine {
     /// pretend otherwise; the panel reads it, nothing writes it in a loop.
     pub(super) device_name: Arc<Mutex<String>>,
     pub(super) nerd: Arc<Mutex<crate::mixer::NerdSnapshot>>,
+    /// The running blend, published by the mixer thread for `mix_state`.
+    pub(super) mix_cell: Arc<MixStateCell>,
     /// Requested PCM word length (0 = PCM_16, 1 = FLOAT_32). Read when a
     /// stream is (re)built; changing it rebuilds the unit.
     pub(super) pcm_mode: Arc<AtomicU32>,
@@ -143,6 +145,7 @@ impl PlayerEngine {
             requested_channels: Arc::new(AtomicU32::new(0)),
             device_name: Arc::new(Mutex::new(String::new())),
             nerd: Arc::new(Mutex::new(crate::mixer::NerdSnapshot::default())),
+            mix_cell: Arc::new(MixStateCell::new()),
             pcm_mode: Arc::new(AtomicU32::new(if cfg!(target_os = "ios") { 1 } else { 0 })),
             active_pcm_mode: Arc::new(AtomicU32::new(if cfg!(target_os = "ios") { 1 } else { 0 })),
             bit_perfect_depth: Arc::new(AtomicU32::new(0)),
@@ -248,6 +251,7 @@ impl PlayerEngine {
         let mixer_flush = self.flush_ring.clone();
         let mixer_bail = self.bail_flush.clone();
         let nerd = self.nerd.clone();
+        let mix_cell = self.mix_cell.clone();
         let _ = self
             .commands
             .send(Command::ObserveUnderruns(self.callback_underruns.clone()));
@@ -268,6 +272,7 @@ impl PlayerEngine {
                     mixer_flush,
                     mixer_bail,
                     nerd,
+                    mix_cell,
                 )
             })
             .map_err(|e| EngineError::StreamInit(e.to_string()))?;
@@ -403,7 +408,17 @@ impl PlayerEngine {
     /// Opts in to the macOS exclusive integer-output path. It becomes active
     /// only after `prepare_track_output` verifies the actual track and route.
     pub fn set_bit_perfect_enabled(&self, enabled: bool) -> Result<(), EngineError> {
-        self.bit_perfect_enabled.store(enabled, Ordering::Relaxed);
+        let was_enabled = self.bit_perfect_enabled.swap(enabled, Ordering::Relaxed);
+        // Every track load states the setting again. When it is already off
+        // there is no exclusive output to give back, and rebuilding the shared
+        // one would cut the sound a quarter second into each song.
+        if !enabled
+            && !was_enabled
+            && self.bit_perfect_depth.load(Ordering::Relaxed) == 0
+            && self.active_bit_perfect_depth.load(Ordering::Relaxed) == 0
+        {
+            return Ok(());
+        }
         if enabled {
             *self.bit_perfect_reason.lock().unwrap() =
                 "Waiting for a supported lossless stereo track".into();
@@ -599,6 +614,22 @@ impl PlayerEngine {
             command: Box::new(Command::QueueNext {
                 request: to_track_source(request),
             }),
+        })
+    }
+
+    /// A reading of the running queue-advance blend, for the scrubber's beat
+    /// pulse and the mix view. `None` when no blend is running — a
+    /// same-track source swap is not a queue advance, and neither is a
+    /// transition still arming.
+    ///
+    /// Cheap enough for the main thread ten times a second: a copy of the
+    /// snapshot the mixer publishes each loop pass, plus a read-only lookup
+    /// in the analysis cache. No command round-trip, no decoding, no lock the
+    /// audio thread ever waits on.
+    pub fn mix_state(&self) -> Option<MixStateRec> {
+        let snap = self.mix_cell.snapshot();
+        crate::mixer::mixview::assemble_mix_state(&snap, |source, position| {
+            crate::analyzer::cached_beat_at(source, position)
         })
     }
 
@@ -871,6 +902,40 @@ impl PlayerEngine {
         }))
     }
 
+    /// Karaoke stem separation: on/off and the four stem levels, 1 as
+    /// recorded and 0 gone. While enabled each stereo voice cuts its decoded
+    /// audio against shares prepared on one background thread; mono and
+    /// bit-perfect outputs are left untouched. The Sing level above remains
+    /// the fallback for devices that cannot run the model.
+    pub fn set_karaoke(
+        &self,
+        enabled: bool,
+        vocals: f32,
+        drums: f32,
+        bass: f32,
+        other: f32,
+    ) -> Result<(), EngineError> {
+        let clamp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        // The model's stem order is drums, bass, other, vocals.
+        self.send(Command::SetKaraoke {
+            enabled,
+            levels: [clamp(drums), clamp(bass), clamp(other), clamp(vocals)],
+        })
+    }
+
+    /// What Karaoke is doing (off / preparing / singing / not on this output /
+    /// failed), plus the measured speed of the first full window in audio
+    /// seconds per compute second — 0 when no full window has been measured.
+    pub fn karaoke_status(&self) -> crate::records::KaraokeStatusRec {
+        crate::karaoke::hub().status()
+    }
+
     /// Push a vocal-probability curve computed offline (e.g. by the
     /// open-unmix model on a background thread), one entry per
     /// `sing::CURVE_HOP_FRAMES` (1024) frames at the device rate. Empty
@@ -985,6 +1050,9 @@ impl PlayerEngine {
     pub fn set_sound_mode(&self, mode: SoundMode) -> Result<(), EngineError> {
         self.send(Command::SetSoundMode(mode))
     }
+    pub fn set_loudness_match(&self, enabled: bool) -> Result<(), EngineError> {
+        self.send(Command::SetLoudnessMatch(enabled))
+    }
     pub fn set_clarity_tuning(&self, tuning: ClarityTuning) -> Result<(), EngineError> {
         self.send(Command::SetClarityTuning(tuning))
     }
@@ -1012,6 +1080,12 @@ impl PlayerEngine {
     /// upper bound, the governor can only clamp below it.
     pub fn set_automix_thread_cap(&self, threads: Option<u32>) {
         *self.automix_thread_cap.lock().unwrap() = threads;
+    }
+
+    /// Paces analysis for the background, where the system limits an app's
+    /// average CPU. Applies to work already running.
+    pub fn set_analysis_paced(&self, paced: bool) {
+        crate::analyzer::set_paced(paced);
     }
 
     /// Set the fixed effect phrase length (0 = adaptive, 8 or 16 bars).
@@ -1167,6 +1241,9 @@ impl PlayerEngine {
         allow_effects: bool,
     ) -> TransitionPlanRec {
         let tier = *self.automix_tier.lock().unwrap();
+        // Planned at leisure while the song has minutes to go.
+        let (position, length) = (self.position_ms.load(Ordering::Relaxed), self.duration_ms.load(Ordering::Relaxed));
+        crate::pace::hurry(length > 0 && length.saturating_sub(position) < 60_000);
         let phrase_bars = *self.automix_phrase_bars.lock().unwrap();
         let loopmix_enabled = *self.automix_loopmix_enabled.lock().unwrap();
         let thread_cap = *self.automix_thread_cap.lock().unwrap();
@@ -1222,7 +1299,8 @@ mod tests {
             engine.events.clone(), engine.shutdown.clone(), engine.flush_ring.clone(), engine.bail_flush.clone(), engine.nerd.clone());
         let (sent, received) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            crate::mixer::run_mixer(rx, producer, args.0, args.1, args.2, 48000, args.3, args.4, args.5, args.6, args.7);
+            crate::mixer::run_mixer(rx, producer, args.0, args.1, args.2, 48000, args.3, args.4, args.5, args.6, args.7,
+                Arc::new(crate::mixer::MixStateCell::new()));
             sent.send(()).unwrap();
         });
         drop(engine);

@@ -5,15 +5,14 @@ import UIKit
 import AppKit
 #endif
 
-/// A horizontal picker for the app's alternate icons. Shows each icon's
-/// preview tile with its name below; the active icon gets an accent ring.
+/// The app's icons side by side, each with its name; the one in use is ringed.
 /// On iOS the system switches the home-screen icon via `setAlternateIconName`.
 /// On macOS the dock icon is swapped directly and the choice is persisted in
 /// `UserDefaults` so `applySavedMacIcon()` can restore it on launch.
 struct AppIconPicker: View {
     struct IconOption: Identifiable {
         let id: String
-        let name: String
+        let name: LocalizedStringKey
         let iconName: String?
         let previewAsset: String
         /// The Dock image on macOS: `applicationIconImage` displays an image
@@ -26,9 +25,9 @@ struct AppIconPicker: View {
 
     private static let options: [IconOption] = [
         IconOption(id: "default", name: "Default", iconName: nil, previewAsset: "AppIconPreviewDefaultPreview", dockAsset: nil),
-        IconOption(id: "monochrome", name: "Monochrome", iconName: "AppIconMonochrome", previewAsset: "AppIconMonochromePreview", dockAsset: "AppIconMonochromeDock"),
-        IconOption(id: "glassDark", name: "Liquid Glass Dark", iconName: "AppIconGlassDark", previewAsset: "AppIconGlassDarkPreview", dockAsset: "AppIconGlassDarkDock"),
-        IconOption(id: "glassClear", name: "Liquid Glass Clear", iconName: "AppIconGlassClear", previewAsset: "AppIconGlassClearPreview", dockAsset: "AppIconGlassClearDock"),
+        IconOption(id: "monochrome", name: "Mono", iconName: "AppIconMonochrome", previewAsset: "AppIconMonochromePreview", dockAsset: "AppIconMonochromeDock"),
+        IconOption(id: "glassDark", name: "Midnight", iconName: "AppIconGlassDark", previewAsset: "AppIconGlassDarkPreview", dockAsset: "AppIconGlassDarkDock"),
+        IconOption(id: "glassClear", name: "Graphite", iconName: "AppIconGlassClear", previewAsset: "AppIconGlassClearPreview", dockAsset: "AppIconGlassClearDock"),
     ]
 
     #if os(macOS)
@@ -38,45 +37,48 @@ struct AppIconPicker: View {
     @State private var selectedId: String = AppIconPicker.currentSelectionId()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("App icon", systemImage: "square.grid.2x2")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
-                    ForEach(Self.options) { option in
-                        Button {
-                            select(option)
-                        } label: {
-                            VStack(spacing: 6) {
-                                Image(option.previewAsset)
-                                    .resizable()
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .frame(width: 64, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .strokeBorder(
-                                                selectedId == option.id ? Color.accentColor : Color.primary.opacity(0.12),
-                                                lineWidth: selectedId == option.id ? 2 : 1
-                                            )
-                                    }
-                                Text(option.name)
-                                    .font(.caption)
-                                    .foregroundStyle(selectedId == option.id ? Color.accentColor : Color.primary)
-                                    .lineLimit(1)
-                            }
-                            .frame(width: 80)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 4)
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Self.options) { option in
+                Button { select(option) } label: { tile(option) }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityAddTraits(selectedId == option.id ? .isSelected : [])
             }
         }
+        .padding(.vertical, 8)
         .onAppear {
             selectedId = Self.currentSelectionId()
         }
+    }
+
+    private func tile(_ option: IconOption) -> some View {
+        let selected = selectedId == option.id
+        return VStack(spacing: 8) {
+            Image(option.previewAsset)
+                .resizable()
+                .aspectRatio(1, contentMode: .fit)
+                .frame(width: 60, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13.5, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                }
+                // The ring stands clear of the icon, so it reads as a mark
+                // around it and never as part of the artwork.
+                .padding(4)
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 17.5, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                }
+            Text(option.name)
+                .font(.footnote)
+                .fontWeight(selected ? .semibold : .regular)
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
     }
 
     private func select(_ option: IconOption) {

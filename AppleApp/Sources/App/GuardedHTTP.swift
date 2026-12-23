@@ -12,6 +12,14 @@ final class GuardedHTTP: NSObject, @unchecked Sendable {
     static let shared = GuardedHTTP()
 
     func data(for request: URLRequest) async throws -> Data {
+        let (data, http) = try await response(to: request)
+        guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    /// The first answer that isn't a redirect, whatever its status. Its `url` is
+    /// where the redirects led.
+    func response(to request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         guard let endpoint = request.url, ["http", "https"].contains(endpoint.scheme ?? ""),
               endpoint.user == nil, endpoint.password == nil else { throw URLError(.unsupportedURL) }
         var current = request
@@ -20,9 +28,8 @@ final class GuardedHTTP: NSObject, @unchecked Sendable {
             else { throw URLError(.badServerResponse) }
             let (data, response) = try await session.data(for: current)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            if (200..<300).contains(http.statusCode) { return data }
-            guard [301, 302, 303, 307, 308].contains(http.statusCode),
-                  ["GET", "HEAD"].contains(current.httpMethod ?? "GET"),
+            guard [301, 302, 303, 307, 308].contains(http.statusCode) else { return (data, http) }
+            guard ["GET", "HEAD"].contains(current.httpMethod ?? "GET"),
                   let location = http.value(forHTTPHeaderField: "Location"),
                   let to = URL(string: location, relativeTo: from)?.absoluteURL
             else { throw URLError(.badServerResponse) }

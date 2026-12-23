@@ -117,15 +117,14 @@ class ProxyRouterGenerationTest {
         reset()
     }
 
-    @Test fun globalProxyUrlFailsClosedForUnsupportedSocks5() {
+    @Test fun globalProxyUrlHandsSocks5ToTheDecoderWithProxySideDns() {
         reset()
-        // SOCKS5 is unsupported on the Apple transports and the decoder's ureq
-        // agent is built without SOCKS support, so the route fails closed
-        // rather than emitting a URL the agent cannot honour or null.
-        ProxyRouter.setGlobal(httpProxy().copy(protocol = ProxyProtocol.SOCKS5))
+        ProxyRouter.setGlobal(
+            httpProxy().copy(protocol = ProxyProtocol.SOCKS5, username = "me", password = "p@ss:1")
+        )
         val url = SourceResolverBridge.globalProxyUrl()
         assertNotNull(url)
-        assertTrue(url.startsWith("://"), "a fail-closed answer is not a usable proxy URL: $url")
+        assertTrue(url.startsWith("socks5h://me:p%40ss%3A1@"), url)
         reset()
     }
 

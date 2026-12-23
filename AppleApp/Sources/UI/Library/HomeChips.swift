@@ -169,9 +169,7 @@ struct HomeChipBar: View {
                         selected: chip == state.selected
                     ) {
                         #if os(iOS)
-                        let generator = UISelectionFeedbackGenerator()
-                        generator.prepare()
-                        generator.selectionChanged()
+                        Haptics.play(.select)
                         #endif
                         state.select(chip == state.selected ? nil : chip)
                     }
@@ -200,7 +198,7 @@ private struct HomeChipItem: View {
 
     var body: some View {
         Button(action: onTap) {
-            Text(title)
+            Text(title.localizedLabel)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
                 .padding(.horizontal, 14)
@@ -254,7 +252,7 @@ struct HomeChipContent: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 20)
             } else {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
                     ForEach(shelves) { shelf in
                         ShelfCarousel(shelf: shelf, preferTrack: true, inset: 24)
                     }

@@ -36,9 +36,10 @@ struct NowPlayingView: View {
     // from unexpectedly dropping a listener into lyrics.
     @State var pane: PlayerPane = PlayerPane.restored
     #if os(macOS)
-    /// The trailing spacer that puts AirPlay as far from the right edge as
-    /// Back is from the left.
-    @State var trailingInset: CGFloat = 0
+    /// A drag that began on the player itself, not on a list beside it.
+    @State var pulls: Bool?
+    /// No traffic lights to leave room for.
+    @State var macFullScreen = false
     #endif
     @State var lyricsControlsOpen = true
     @State var queueControlsOpen = true
@@ -80,12 +81,19 @@ struct NowPlayingView: View {
     @State var showPipeline = false
     @State var showLyricsOffset = false
     @State var showLyricsSources = false
-    enum LyricsToolDestination { case source, timing }
-    @State var showLyricsTools = false
-    @State var lyricsToolDestination: LyricsToolDestination?
     @State var showSing = false
     @State var showSpeedPitch = false
     @State var showMorePopover = false
+    /// The Automix mix view, opened from the "Mixing" label under the scrubber
+    /// or "Automix overview" in the more menu; mounted by the overlay line in
+    /// `body` below.
+    @State var mixViewOpen = false
+    /// A visual mix is drawn over the sleeve and the video card.
+    @State var pictureMixing = false
+    /// The music video has a frame up, so the stage has its shape.
+    @State var pictureUp = false
+    /// The video's card, which outlasts the video by its way back to the cover.
+    @State var cardMounted = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.
@@ -128,10 +136,18 @@ struct NowPlayingView: View {
             iOSBody
             #endif
         }
+        // The player itself is one surface for as long as it is open: the
+        // switch, the network policy and the clock hooks keep working with
+        // the sleeve showing and no thumbnail mounted. The card and the
+        // theater do not register separately; the pill and mini-player
+        // thumbnails keep their own registration, they are surfaces of
+        // their own while the player is closed.
+        .modifier(VideoSurfaceRegistration(isPlayer: true))
         #if os(iOS)
         .statusBarHidden(hideStatusBarInPlayer)
         #endif
         .modifier(KeepAwakeModifier(enabled: keepScreenOn))
+        .overlay { MixViewOverlay(isPresented: $mixViewOpen).playerChrome() }
         .sheet(isPresented: $showPipeline) {
             NavigationStack {
                 AudioPipelineSheet()
@@ -172,17 +188,6 @@ struct NowPlayingView: View {
         // it works while Now Playing covers the root on iPhone.
         .sheet(isPresented: $showListenTogether) {
             NavigationStack { ListenTogetherView() }
-        }
-        .sheet(isPresented: $showLyricsTools, onDismiss: {
-            let destination = lyricsToolDestination
-            lyricsToolDestination = nil
-            switch destination {
-            case .source: showLyricsSources = true
-            case .timing: showLyricsOffset = true
-            case nil: break
-            }
-        }) {
-            lyricsToolsSheet
         }
         .sheet(isPresented: $showLyricsOffset) {
             LyricsOffsetSheet()
@@ -261,11 +266,13 @@ struct NowPlayingView: View {
 
     var videoRequested: Bool { showMusicVideos || VideoPlayback.shared.hasShelfRequest }
 
-    /// A music video is on screen. The phone's backdrop is then the blurred
-    /// sleeve, as on Mac and iPad: the cover continued under the hero fought
-    /// the video for contrast.
+    /// The picture owns the artwork's place — from the tap, while it loads,
+    /// and while it shows. The phone's backdrop is then the blurred sleeve, as
+    /// on Mac and iPad: the cover continued under the hero fought the video
+    /// for contrast. It changes with the cover's shape, when the first frame is
+    /// up, so a search that finds nothing changes nothing.
     var videoShowing: Bool {
-        VideoPlayback.shared.showsVideo
+        VideoPlayback.shared.presents && pictureUp
     }
 
     /// A regular-width window: an iPad, or a Max phone on its side. The player
@@ -297,7 +304,10 @@ struct NowPlayingView: View {
     }
 
     var queuePlaybackDeckVisible: Bool {
-        QueuePlaybackDeckPolicy.isVisible(
+        // A mix in progress keeps the deck up on the queue pane too: the
+        // listener is watching the blend and must not lose the transport to
+        // the queue's own collapse. portraitPlayer reads this same var.
+        controller.smartMixInProgress || QueuePlaybackDeckPolicy.isVisible(
             queueOpen: pane == .queue,
             controlsOpen: queueControlsOpen,
             selectionActive: controller.queueSelection.active,
@@ -320,9 +330,12 @@ struct NowPlayingView: View {
             }
         }
         ToolbarItem(placement: .primaryAction) {
-            AirPlayRouteButton()
-                .frame(width: 22, height: 22)
-                .help("AirPlay")
+            HStack(spacing: 8) {
+                OutputPickerButton()
+                AirPlayRouteButton()
+                    .frame(width: 22, height: 22)
+                    .help("AirPlay")
+            }
         }
     }
     #endif
@@ -354,7 +367,8 @@ struct NowPlayingView: View {
             rate: Int(stats?.sampleRate ?? 0), source: controller.playbackSourceName,
             dsd: DsdTrackFormat.label(codec: codec, sourcePath: entry.source),
             lossless: QualityUpgrade.Format.isLosslessCodec(codec),
-            searching: controller.racingLossless && controller.upgradeFor == entry.id
+            searching: controller.racingLossless && controller.upgradeFor == entry.id,
+            upgraded: controller.justUpgradedId == entry.id
         )
     }
 
@@ -364,15 +378,15 @@ struct NowPlayingView: View {
         guard !hideSongStatus, let current = controller.current else { return nil }
         if controller.resolvedOrigin[current.id] == .substitute,
            let source = controller.playbackSourceName {
-            return "Playing from \(source)"
+            return String(localized: "Playing from \(source)")
         }
         if let context = controller.playbackContext, !context.isEmpty {
-            return "Playing from \(context)"
+            return String(localized: "Playing from \(context)")
         }
-        if current.isLocal { return "Playing from Local files" }
-        if current.source.hasPrefix("yt:") { return "Playing from YouTube" }
+        if current.isLocal { return String(localized: "Playing from Local files") }
+        if current.source.hasPrefix("yt:") { return String(localized: "Playing from \("YouTube")") }
         guard !current.source.isEmpty else { return nil }
-        return "Playing from \(current.source)"
+        return String(localized: "Playing from \(current.source)")
     }
 
     // ---- Shared pieces ------------------------------------------------------

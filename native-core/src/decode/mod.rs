@@ -22,7 +22,7 @@
 mod apple_aac;
 mod codec;
 pub(crate) mod dsd;
-mod growing_file;
+pub(crate) mod growing_file;
 mod http_source;
 pub use http_source::set_http_proxy;
 mod opus;

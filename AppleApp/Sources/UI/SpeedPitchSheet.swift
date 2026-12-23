@@ -106,7 +106,7 @@ struct SpeedPitchSheet: View {
                 .padding(.bottom, 12)
 
             HStack(spacing: 20) {
-                stepButton("minus", label: "Slower", disabled: speed <= 0.5) {
+                stepButton("minus", label: String(localized: "Slower"), disabled: speed <= 0.5) {
                     applySpeed(speed - 0.05)
                 }
                 Slider(
@@ -119,7 +119,7 @@ struct SpeedPitchSheet: View {
                 )
                 .accessibilityLabel("Playback speed")
                 .accessibilityValue(String(format: "%.2fx", speed))
-                stepButton("plus", label: "Faster", disabled: speed >= 2.0) {
+                stepButton("plus", label: String(localized: "Faster"), disabled: speed >= 2.0) {
                     applySpeed(speed + 0.05)
                 }
             }
@@ -144,7 +144,7 @@ struct SpeedPitchSheet: View {
                 .padding(.bottom, 12)
 
             HStack(spacing: 20) {
-                stepButton("minus", label: "Down one semitone", disabled: pitch <= -12) {
+                stepButton("minus", label: String(localized: "Down one semitone"), disabled: pitch <= -12) {
                     applyPitch(pitch - 1)
                 }
                 Slider(
@@ -157,7 +157,7 @@ struct SpeedPitchSheet: View {
                 )
                 .accessibilityLabel("Pitch shift")
                 .accessibilityValue(formatPitch(pitch))
-                stepButton("plus", label: "Up one semitone", disabled: pitch >= 12) {
+                stepButton("plus", label: String(localized: "Up one semitone"), disabled: pitch >= 12) {
                     applyPitch(pitch + 1)
                 }
             }

@@ -27,7 +27,8 @@ enum AnalysisGovernorTests {
         try testUserTierUpperBoundRespected()
         try testSummaryLine()
         try testNextTrackAnalysedNotUrgent()
-        try testHeadReadLimits()
+        try testBackgroundIsPaced()
+        try testAdaptsDuringPlayback()
         print("analysis governor tests passed")
     }
 
@@ -51,8 +52,6 @@ enum AnalysisGovernorTests {
             isCharging: isCharging,
             isVideoActive: isVideoActive,
             bufferedFrames: bufferedFrames,
-            isNetworkMetered: false,
-            isNetworkConnected: true,
             secondsUntilNextTransition: secondsUntilNextTransition,
             isNextTrackAnalysed: isNextTrackAnalysed,
             userThreadUpperBound: userThreadUpperBound
@@ -230,20 +229,39 @@ enum AnalysisGovernorTests {
         try expect(!budget.reason.contains("urgent"), "no urgent suffix when analysed")
     }
 
-    /// Bounded head-read limits: 4 MiB unknown size, 16 MiB known size.
-    private static func testHeadReadLimits() throws {
-        try expect(
-            AnalysisHeadReader.unknownSizeLimit == 4 * 1024 * 1024,
-            "unknown-size head read is 4 MiB"
-        )
-        try expect(
-            AnalysisHeadReader.knownSizeLimit == 16 * 1024 * 1024,
-            "known-size head read is 16 MiB"
-        )
+    /// iOS kills an app over its background CPU limit, so nothing, urgency
+    /// included, lifts the budget there.
+    private static func testBackgroundIsPaced() throws {
+        for seconds in [nil, 5.0] {
+            var signals = snapshot(secondsUntilNextTransition: seconds)
+            signals.isInBackground = true
+            let budget = AnalysisResourcePolicy.budget(for: signals)
+            try expect(budget.isPaced && budget.inferenceThreads == 1 && budget.maxConcurrentJobs == 1,
+                       "background is one paced thread, got: \(budget.summaryLine)")
+        }
+        try expect(!AnalysisResourcePolicy.budget(for: snapshot()).isPaced, "the foreground is not paced")
+    }
 
-        // A non-existent path has no .grow marker, so it reads as known-size.
-        let limit = AnalysisHeadReader.headReadLimit(forPath: "/nonexistent/track.m4a")
-        try expect(limit == AnalysisHeadReader.knownSizeLimit, "non-growing file gets known-size limit")
+    /// The live governor under what playback really does: a buffer level that
+    /// changes on every 0.25 s tick. The budget has to move while those ticks
+    /// keep coming, not once they stop.
+    private static func testAdaptsDuringPlayback() throws {
+        let governor = AnalysisResourceGovernor.shared
+        governor.start()
+        governor.noteVideoActive(true)
+        for tick in 0..<14 {
+            governor.noteBufferHealth(bufferedFrames: 40_000 + UInt64(tick))
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        try expect(governor.snapshot.isVideoActive, "a signal change is picked up while ticks keep arriving")
+        try expect(governor.budget.inferenceThreads <= 2, "video lowers the budget mid-song, got: \(governor.budget.summaryLine)")
+
+        // A tier changed in Settings reaches the running governor.
+        governor.noteVideoActive(false)
+        governor.noteUserThreadUpperBound(1)
+        Thread.sleep(forTimeInterval: 2.5)
+        try expect(governor.budget.inferenceThreads == 1, "the user's tier caps a running governor")
+        governor.stop()
     }
 }
 

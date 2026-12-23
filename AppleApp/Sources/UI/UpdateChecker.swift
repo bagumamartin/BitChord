@@ -27,9 +27,9 @@ import UIKit
     var comparableVersion: String { currentIdentity.version }
     var buildChannel: String {
         #if DEBUG
-        return "Development build"
+        return String(localized: "Development build")
         #else
-        return "Release build"
+        return String(localized: "Release build")
         #endif
     }
     var revision: String? {
@@ -39,15 +39,15 @@ import UIKit
     }
     var comparison: ReleaseIdentity.Comparison? { latest?.identity.compared(to: currentIdentity) }
     var status: String {
-        if checking { return "Checking the \(channel.label) channel for updates…" }
+        if checking { return String(localized: "Checking the \(channel.label) channel for updates…") }
         if let problem { return problem }
-        guard let latest else { return "The \(channel.label) channel has not been checked yet." }
+        guard let latest else { return String(localized: "The \(channel.label) channel has not been checked yet.") }
         switch comparison {
-        case .newer: return "Update available · \(latest.identity.label)"
-        case .same: return "You have the latest build on the \(channel.label) channel."
-        case .older: return "Your installed build is ahead of the \(channel.label) channel (\(latest.identity.label))."
-        case .unknownBuild: return "The \(channel.label) channel's version is \(latest.version). Its build number is not reported, so an exact build comparison is unavailable."
-        case nil: return "The \(channel.label) channel's version could not be compared with this build."
+        case .newer: return String(localized: "Update available · \(latest.identity.label)")
+        case .same: return String(localized: "You have the latest build on the \(channel.label) channel.")
+        case .older: return String(localized: "Your installed build is ahead of the \(channel.label) channel (\(latest.identity.label)).")
+        case .unknownBuild: return String(localized: "The \(channel.label) channel's version is \(latest.version). Its build number is not reported, so an exact build comparison is unavailable.")
+        case nil: return String(localized: "The \(channel.label) channel's version could not be compared with this build.")
         }
     }
     func pollOnce() async {
@@ -61,7 +61,7 @@ import UIKit
         problem = nil
         defer { checking = false }
         guard let release = await fetchLatest() else {
-            problem = "Couldn’t check GitHub. The last known release may be out of date; try again."
+            problem = String(localized: "Couldn’t check GitHub. The last known release may be out of date; try again.")
             return nil
         }
         latest = release
@@ -223,107 +223,67 @@ struct UpdateSheet: View {
 struct ReleaseInstallationView: View {
     let release: AppReleaseUpdate
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if release.identity.compared(to: UpdateChecker.shared.currentIdentity) == .older {
-                Text("This published installer is older than your installed build. Keep the installed build unless you intentionally want to return to this release.")
-                Link("View older release", destination: release.releaseUrl)
+        if release.identity.compared(to: UpdateChecker.shared.currentIdentity) == .older {
+            Text("This release is older than the BitChord you have.")
+                .foregroundStyle(.secondary)
+            Link("Open Release Page", destination: release.releaseUrl)
+        } else {
+            #if os(macOS)
+            Button("Install Update…") { MacUpdateManager.shared.checkNow() }
+            #else
+            IOSSourceInstaller(ipa: release.download?.url)
+            #endif
+            if let download = release.download, let url = download.url {
+                Link(download.name.lowercased().hasSuffix(".ipa") ? "Download IPA" : "Download DMG", destination: url)
             } else {
-                #if os(macOS)
-                Text("Use BitChord’s Mac updater to download, verify and replace the app. It uses the project’s signed update feed.")
-                Button("Open Mac Updater") { MacUpdateManager.shared.checkNow() }.buttonStyle(.borderedProminent)
-                Text("For a first installation or manual recovery, download the DMG, open it and move BitChord into Applications, replacing the existing app.").font(.footnote).foregroundStyle(.secondary)
-                #else
-                IOSSourceInstaller(ipa: release.download?.url)
-                #endif
-                if let download = release.download, let url = download.url {
-                    Link(destination: url) { Text(download.name.lowercased().hasSuffix(".ipa") ? "Download iOS IPA" : "Download Mac DMG") }
-                    Text(download.name).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                } else {
-                    Text("No unambiguous installer for this platform is attached. Check the release page.").font(.footnote)
-                }
-                if let artifact = release.artifact {
-                    Text("Requires \(artifact.minimumOS)").font(.footnote)
-                    Text("SHA-256: \(artifact.sha256)").font(.caption.monospaced()).textSelection(.enabled)
-                }
-                Link("Release notes and all files", destination: release.releaseUrl)
+                Text("This release has no installer for this device.")
+                    .foregroundStyle(.secondary)
             }
+            if let artifact = release.artifact {
+                LabeledContent("Requires", value: artifact.minimumOS)
+                DisclosureGroup("SHA-256") {
+                    Text(artifact.sha256).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+            Link("Open Release Page", destination: release.releaseUrl)
         }
     }
 }
 
 #if os(iOS)
-enum IOSUpdateLink {
-    static func url(ipa: URL?, signer: String) -> URL? {
-        guard signer == "ESign Reborn" || signer == "ESign",
-              let ipa, ipa.scheme == "https", ipa.host == "github.com",
-              ipa.path.hasPrefix("/bagumamartin/BitChord/releases/download/"),
-              ipa.pathExtension == "ipa", ipa.user == nil, ipa.password == nil,
-              let encoded = ipa.absoluteString.addingPercentEncoding(
-                withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-              ) else { return nil }
-        let scheme = signer == "ESign Reborn" ? "esignreborn" : "esign"
-        return URL(string: scheme + "://install?url=" + encoded)
-    }
-
-}
-
 struct IOSSourceInstaller: View {
     let ipa: URL?
-    private static let source = "https://bagumamartin.github.io/BitChord/source.json"
-    @AppStorage("bitchord.signer") private var signer = "ESign Reborn"
+    @AppStorage(SignerApp.key) private var signerName = SignerApp.esignReborn.rawValue
     @State private var copied = false
     @Environment(\.openURL) private var openURL
     @State private var failed = false
 
-    private var prefix: String? {
-        switch signer {
-        case "ESign": "esign://addsource?url="
-        case "AltStore Classic": "altstore://source?url="
-        case "SideStore": "sidestore://source?url="
-        case "Feather": "feather://source/"
-        default: nil
-        }
-    }
+    private var signer: SignerApp { SignerApp(rawValue: signerName) ?? .other }
 
     var body: some View {
-        Picker("Signing app", selection: $signer) {
-            ForEach(["ESign Reborn", "ESign", "AltStore Classic", "SideStore", "Feather", "Other"], id: \.self) {
-                Text($0)
-            }
+        SettingsPicker("Signing App", selection: $signerName) {
+            ForEach(SignerApp.allCases) { Text($0.rawValue).tag($0.rawValue) }
         }
-        .onChange(of: signer) { failed = false }
-        if let installURL = IOSUpdateLink.url(ipa: ipa, signer: signer) {
-            Button("Open IPA in " + signer) {
+        .onChange(of: signerName) { failed = false }
+        if let installURL = signer.install(ipa) {
+            Button("Install with \(signerName)") {
                 openURL(installURL) { accepted in failed = !accepted }
             }
-            .buttonStyle(.borderedProminent)
-            Text("Confirm the GitHub download, then sign and install with the same team and bundle ID. Keep your existing app installed.")
-                .font(.footnote)
         }
-        DisclosureGroup("Subscribe for updates") {
-            Text("Already subscribed? Refresh your sources and install BitChord over this copy with the same signing team and bundle ID. Deleting the app removes local data.")
-                .font(.footnote)
-            if let prefix, let url = URL(string: prefix + Self.source) {
-                Button("Add source to " + signer) {
-                    openURL(url) { accepted in failed = !accepted }
-                }
-                .buttonStyle(.borderedProminent)
+        if let url = signer.addSource {
+            Button("Add Source to \(signerName)") {
+                openURL(url) { accepted in failed = !accepted }
             }
-
-            Button(copied ? "Source URL copied" : "Copy source URL") {
-                UIPasteboard.general.string = Self.source
-                copied = true
-            }
-            .buttonStyle(.bordered)
-            if signer == "ESign Reborn" {
-                Text("In Reborn, open AppStore and paste the URL when adding a source. You only need to add it once.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+        }
+        Button(copied ? "Source Address Copied" : "Copy Source Address") {
+            UIPasteboard.general.string = SignerApp.source
+            copied = true
         }
         if failed {
-            Text("Couldn’t open the signer. Add the source manually or download the IPA below.").font(.footnote)
+            Text("\(signerName) didn’t open. Copy the source address and add it there.")
+                .foregroundStyle(.secondary)
         }
-        Link("Installation guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)
+        Link("Installation Guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)
     }
 }
 #endif

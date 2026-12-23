@@ -45,10 +45,34 @@ struct BitChordApp: App {
     #endif
 
     init() {
+        #if os(macOS)
+        // AppKit mirrors windows only when the whole system is set to a
+        // right-to-left language. One picked for this app alone, in System
+        // Settings, changes the words and leaves the layout, so ask for it.
+        // It reads saved preferences only, not registered defaults.
+        let language = Locale.Language(identifier: Bundle.main.preferredLocalizations.first ?? "en")
+        for key in ["AppleTextDirection", "NSForceRightToLeftWritingDirection"] {
+            if language.characterDirection == .rightToLeft {
+                UserDefaults.standard.set(true, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        #endif
+        // Before the first page is asked for.
+        InnertubeLocaleSync.syncFromSettings()
+        // Before the system performs a widget or Control Center button here.
+        TransportIntentHandler.perform = { await AppServices.shared.perform($0) }
         // Music videos are a per-session choice: the owner wants every session
         // to start with the artwork, and the pill's toggle to turn the picture
         // on for this session only.
         UserDefaults.standard.set(false, forKey: "show_music_videos")
+        #if os(iOS)
+        // Before launching finishes: the system only delivers a background
+        // task whose handler was registered in time.
+        DownloadSync.registerBackgroundTask()
+        AppRenewal.register()
+        #endif
     }
 
     @ViewBuilder
@@ -111,24 +135,13 @@ struct BitChordApp: App {
                     MacAppDelegate.controller = controller
                     AppIconPicker.applySavedMacIcon()
                     #endif
-                    CipherUnlockWiring.install()
-                    ApplePoTokenWiring.install()
-                    PlaybackCodecCapabilities.shared.setAppleDolbyAvailable(value: AppleDolbyRenderer.available)
-                    SecretStoreWiring.install()
-                    // Wire the stored global proxy into the routing table
-                    // before any network call is planned.
-                    AppSettings.shared.wireProxyRouter()
-                    // Push the global proxy to the native decoder's ureq
-                    // agent, so the Rust streaming reader honours the same
-                    // proxy as every other network path.
-                    setHttpProxy(proxyUrl: SourceResolverBridge.shared.globalProxyUrl())
+                    AppServices.shared.wire()
                     // Listens queued before the app was killed go out now rather
                     // than waiting for the next play to trigger a flush. Placed
                     // after the secret store install: the flush reads the
                     // scrobble accounts back off the Keychain to know which
                     // queued rows are still deliverable.
                     ScrobbleRetry.shared.flushAsync()
-                    ModuleEngineWiring.install()
                     PartySocket.register()
                     // Update checks are launch-level behavior rather than an About
                     // screen side effect. On iPhone and iPad this raises the update
@@ -189,6 +202,9 @@ struct BitChordApp: App {
                         }
                         LocalLibrary.shared.restore()
                         DownloadStore.shared.refresh()
+                        // The automatic-download check: due runs go out now
+                        // rather than waiting for the next foreground.
+                        DownloadSync.shared.handleLaunch()
                         Task.detached(priority: .utility) {
                             let cache = StreamFileCache.shared
                             await cache.trim()
@@ -213,8 +229,18 @@ struct BitChordApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     appModel.scenePhase = phase
+                    // A daily backup goes out on the way in or out of the app,
+                    // and listening history picks up what other devices have saved.
+                    AutoBackupEngine.scheduleIfDue()
+                    if phase == .active { ReplayMerge.cache.refreshIfStale() }
                     LoadingMonitor.shared.setActive(phase == .active)
+                    #if os(iOS)
+                    AnalysisResourceGovernor.shared.noteInBackground(phase == .background)
+                    #endif
                     if phase == .background {
+                        // A sync run stops at its next checkpoint; jobs already
+                        // queued are durable and resume on their own.
+                        DownloadSync.shared.handleBackground()
                         // No GPU work back here: a Music Understanding inference
                         // caught mid-flight aborts with
                         // BackgroundExecutionNotPermitted and sprays Metal/E5RT
@@ -222,6 +248,7 @@ struct BitChordApp: App {
                         // and serves Automix from its disk cache instead.
                         MusicUnderstandingAnalyzer.noteBackground()
                         controller.persistSession()
+                        ListeningStore.shared.writeNow(wait: true)
                         // Keep the offer current as the app goes away. The
                         // playhead is written at save time, so this is about the
                         // track and the paused/running state.
@@ -247,7 +274,15 @@ struct BitChordApp: App {
                         // failed to send, or queued while the app was away, go
                         // out as soon as there is a living process to send them.
                         ScrobbleRetry.shared.flushAsync()
+                        // And a chance to catch the downloaded playlists up,
+                        // when the last successful check is stale enough.
+                        DownloadSync.shared.handleForeground()
                     }
+                }
+                // A heart tap anywhere in the app — the player, a menu, a
+                // row — starts DownloadSync's settled look at Liked Music.
+                .onChange(of: LikeStore.shared.epoch) { _, _ in
+                    DownloadSync.shared.ratingChanged()
                 }
                 #if os(macOS)
                 // Bare Space / ← / → live here rather than in the menu: see
@@ -449,21 +484,10 @@ final class AppModel {
     var playerPath: [BrowseDestination] = []
     var playlistPicker: PlaylistPickerRequest?
     var downloadManagerPresented = false
-    var replayPresented = false
     /// The two import flows, reachable from the Mac's File menu from any page:
     /// the command switches to Playlists and asks the page to open its sheet.
     var spotifyImportPresented = false
     var playlistFileImportPresented = false
-    /// Which Replay story to open when the sheet arrives. Set alongside
-    /// `replayPresented` by library heroes — a tapped card opens Replay at
-    /// its chart, the empty-state banner at the intro — and consumed by
-    /// `ReplayView` on appear. Nil means the main Replay page.
-    var replayInitialPage: ReplayStoryPage?
-    /// Open Replay, optionally at one story page. Upstream's `onOpenReplay`.
-    func openReplay(at page: ReplayStoryPage? = nil) {
-        replayInitialPage = page
-        replayPresented = true
-    }
     /// The first-run Automix models offer. Set by ``offerAutomixModelsIfNeeded()``
     /// and consumed by `RootView`.
     var automixModelsPresented = false

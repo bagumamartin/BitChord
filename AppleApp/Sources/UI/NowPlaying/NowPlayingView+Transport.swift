@@ -19,16 +19,27 @@ extension NowPlayingView {
     /// caption ("YouTube · Opus") in the timestamp row, centred between the two
     /// times, instead of on a line of its own above the deck.
     func positionControls(showsStatus: Bool) -> some View {
+        // One beat clock for the bar and the "Mixing" label, so they breathe
+        // on the same beat.
+        MixPulseScope { pulse in
+            positionControlsContent(showsStatus: showsStatus, pulse: pulse)
+        }
+    }
+
+    private func positionControlsContent(showsStatus: Bool, pulse: MixPulse) -> some View {
         VStack(spacing: 6) {
             if isLiveBroadcast {
                 Capsule().fill(.white.opacity(0.26)).frame(height: 2)
                     .accessibilityHidden(true)
             } else {
                 ThinSlider(
-                    value: controller.position,
+                    // Whole seconds are about a point of the bar.
+                    value: controller.positionSecond,
                     maximum: controller.duration,
-                    mixing: controller.smartMixInProgress,
-                    transitionWindow: controller.smartTransitionWindow.flatMap { w in
+                    // A scrub always shows the finger: no blend look, and the
+                    // transition window hidden while scrubbing.
+                    mixing: controller.smartMixInProgress && !lyricsScrubbing,
+                    transitionWindow: lyricsScrubbing ? nil : controller.smartTransitionWindow.flatMap { w in
                         w.end > w.start ? w.start...w.end : nil
                     },
                     bestPartFraction: controller.bestPartMs.flatMap { ms in
@@ -40,46 +51,72 @@ extension NowPlayingView {
                     onDraggingChanged: { dragging in
                         lyricsScrubbing = dragging
                         if !dragging { lyricsControlActivity += 1 }
-                    }
+                    },
+                    mixPulse: pulse
                 )
                 .tint(.white)
             }
 
-            HStack(spacing: 8) {
-                // Equal-width time columns keep the caption on the true centre.
-                Text(Self.timestamp(controller.position))
-                    .frame(minWidth: 48, alignment: .leading)
-                Spacer(minLength: 0)
-                if controller.smartMixInProgress && controller.isPlaying {
-                    Text("Mixing…")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .accessibilityLabel("Mixing transition in progress")
+            // Times stay at the ends; the centre slot is pinned to the row's
+            // true centre whatever the widths of the times — the gap between
+            // them changes by a digit's worth every time a minute rolls over.
+            ZStack {
+                HStack(spacing: 8) {
+                    Text(Self.timestamp(controller.positionSecond))
+                        .frame(minWidth: 48, alignment: .leading)
                     Spacer(minLength: 0)
-                } else if showsStatus, showsPlaybackStatusLine, let badge = qualityBadge {
-                    Button { showPipeline = true } label: {
-                        QualityCaption(badge: badge, reducedMotion: motionReduced)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(badge.title)
-                    .accessibilityHint("Shows the audio pipeline")
-                    Spacer(minLength: 0)
-                }
-                if isLiveBroadcast {
-                    HStack(spacing: 4) {
-                        Circle().fill(.red).frame(width: 6, height: 6)
-                        Text("LIVE").bold()
-                    }
-                    .frame(minWidth: 48, alignment: .trailing)
-                } else {
-                    Text(trailingTimeLabel)
+                    if isLiveBroadcast {
+                        HStack(spacing: 4) {
+                            Circle().fill(.red).frame(width: 6, height: 6)
+                            Text("LIVE").bold()
+                        }
                         .frame(minWidth: 48, alignment: .trailing)
+                    } else {
+                        Text(trailingTimeLabel)
+                            .frame(minWidth: 48, alignment: .trailing)
+                    }
+                }
+                ZStack {
+                    // The quality badge, fading out with 1-cover; it keeps
+                    // opening the audio pipeline.
+                    if showsStatus, showsPlaybackStatusLine, let badge = qualityBadge {
+                        Button { showPipeline = true } label: {
+                            QualityCaption(badge: badge, reducedMotion: motionReduced)
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(pulse.blending ? 0 : 1)
+                        .animation(.easeInOut(duration: 0.7), value: pulse.blending)
+                        .accessibilityHidden(pulse.blending)
+                        .accessibilityLabel([badge.title, badge.activity].compactMap { $0 }.joined(separator: ", "))
+                        .accessibilityHint("Shows the audio pipeline")
+                    }
+                    // "Mixing", in the badge's place, breathing on the same
+                    // beat; tapping it opens the mix view.
+                    if pulse.labelShown {
+                        MixingLabel(pulse: pulse) { mixViewOpen = true }
+                    }
                 }
             }
             .font(.caption.monospacedDigit().weight(.medium))
             .foregroundStyle(.white.opacity(0.7))
             .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+        }
+        // While a blend runs the controls stay shown on the lyrics and queue
+        // panes, as upstream keeps the deck through a mix: the lyrics
+        // auto-hide timer is restarted before it can fire, and the queue deck
+        // is held open.
+        .task(id: controller.smartMixInProgress) {
+            guard controller.smartMixInProgress else { return }
+            queueControlsOpen = true
+            while controller.smartMixInProgress && !Task.isCancelled {
+                lyricsControlActivity += 1
+                queueControlsOpen = true
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                } catch {
+                    return
+                }
+            }
         }
     }
 
@@ -99,7 +136,7 @@ extension NowPlayingView {
         if showTotalDuration {
             return Self.timestamp(controller.duration)
         }
-        return "-\(Self.timestamp(max(0, controller.duration - controller.position)))"
+        return "-\(Self.timestamp(max(0, controller.duration - controller.positionSecond)))"
     }
 
     /// The iOS volume row: upstream `VolumeRow` in the hairline capsule style
@@ -112,14 +149,14 @@ extension NowPlayingView {
     /// the speakers' own rather than their 16pt frames'.
     func volumeRow(hugsGlyphs: Bool) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: controller.volume == 0 ? "speaker.slash.fill" : "speaker.fill")
+            Image(systemName: controller.sliderVolume == 0 ? "speaker.slash.fill" : "speaker.fill")
                 .scaledFont(size: 12, weight: .semibold)
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(width: 16, height: 16, alignment: hugsGlyphs ? .leading : .center)
                 .playerGlyph()
             GeometryReader { geo in
                 let w = max(geo.size.width, 1)
-                let x = w * min(max(controller.volume, 0), 1)
+                let x = w * min(max(controller.sliderVolume, 0), 1)
                 ZStack(alignment: .leading) {
                     let trackHeight: CGFloat = volumeDragging ? 10 : 6
                     Capsule()
@@ -140,25 +177,28 @@ extension NowPlayingView {
                     DragGesture(minimumDistance: 0)
                         .onChanged { g in
                             volumeDragging = true
-                            controller.volume = min(max(0, g.location.x / w), 1)
+                            controller.sliderVolume = min(max(0, g.location.x / w), 1)
                         }
                         .onEnded { _ in volumeDragging = false }
                 )
             }
             .frame(height: 14)
+            .disabled(controller.volumeSliderDisabled)
             Image(systemName: "speaker.wave.3.fill")
                 .scaledFont(size: 12, weight: .semibold)
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(width: 16, height: 16, alignment: hugsGlyphs ? .trailing : .center)
                 .playerGlyph()
         }
+        .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel("Volume")
-        .accessibilityValue("\(Int(controller.volume * 100)) percent")
+        .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
+        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: controller.volume = min(1, controller.volume + 0.1)
-            case .decrement: controller.volume = max(0, controller.volume - 0.1)
+            case .increment: controller.stepSliderVolume(direction: 1)
+            case .decrement: controller.stepSliderVolume(direction: -1)
             default: break
             }
         }
@@ -239,14 +279,15 @@ extension NowPlayingView {
             .help("Next")
             .accessibilityLabel("Next track")
         }
+        .leftToRightAlways()
         .foregroundStyle(.white)
     }
 
     var repeatLabel: String {
         switch controller.repeatMode {
-        case .one: "Repeat one"
-        case .all: "Repeat all"
-        case .off: "Repeat off"
+        case .one: String(localized: "Repeat one")
+        case .all: String(localized: "Repeat all")
+        case .off: String(localized: "Repeat off")
         }
     }
 
@@ -272,7 +313,8 @@ extension NowPlayingView {
                     showSpeedPitch: $showSpeedPitch,
                     showLyricsOffset: $showLyricsOffset,
                     showPipeline: $showPipeline,
-                    showOutputDevice: $showOutputDevice
+                    showOutputDevice: $showOutputDevice,
+                    showMixView: $mixViewOpen
                 )
             }
         }
@@ -286,7 +328,8 @@ extension NowPlayingView {
                     showSpeedPitch: $showSpeedPitch,
                     showLyricsOffset: $showLyricsOffset,
                     showPipeline: $showPipeline,
-                    showOutputDevice: $showOutputDevice
+                    showOutputDevice: $showOutputDevice,
+                    showMixView: $mixViewOpen
                 )
             }
         } label: {
@@ -331,7 +374,7 @@ extension NowPlayingView {
         }
         if nerd.channels > 0 { parts.append("\(nerd.channels) ch") }
         if let source = controller.playbackSourceName { parts.append(source) }
-        if controller.racingLossless { parts.append("Upgrading Quality") }
+        if controller.racingLossless { parts.append(String(localized: "Upgrading Quality")) }
         if let gain = nerd.loudnessGainDb, gain != 0 {
             parts.append(String(format: "%+.1f dB", gain))
         }
@@ -363,7 +406,35 @@ private struct QualityCaption: View {
         }
     }
 
+    private var activitySymbol: String {
+        badge.upgraded ? "checkmark.circle.fill" : "arrow.up.circle"
+    }
+
     var body: some View {
+        // Between the two times there is rarely room for a sentence on a
+        // phone. The words go first; the measured format never does.
+        Group {
+            if let activity = badge.activity {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        caption
+                        Label(activity, systemImage: activitySymbol)
+                            .labelStyle(CompactActivityLabelStyle())
+                    }
+                    .fixedSize()
+                    HStack(spacing: 5) {
+                        caption
+                        Image(systemName: activitySymbol).font(.system(size: 12, weight: .semibold))
+                    }
+                }
+            } else {
+                caption
+            }
+        }
+        .animation(reducedMotion ? nil : .easeInOut(duration: 0.3), value: badge)
+    }
+
+    private var caption: some View {
         label
         .foregroundStyle(.white.opacity(badge.premium ? 0.7 : 0.45))
         .opacity(badge.searching && active ? 0.48 : 1)
@@ -382,6 +453,15 @@ private struct QualityCaption: View {
             guard !reducedMotion, badge.searching || badge.premium else { return }
             withAnimation(.easeInOut(duration: badge.searching ? 0.9 : 2.8)
                 .repeatForever(autoreverses: badge.searching)) { active = true }
+        }
+    }
+}
+
+private struct CompactActivityLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) {
+            configuration.icon.font(.system(size: 12, weight: .semibold))
+            configuration.title.font(.system(size: 12, weight: .medium)).lineLimit(1)
         }
     }
 }

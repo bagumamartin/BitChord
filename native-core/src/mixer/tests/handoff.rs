@@ -171,6 +171,7 @@ fn gapless_queue_advances_and_fires_handoff() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -285,6 +286,7 @@ fn check_self_handoff(gapless: bool) {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -400,6 +402,7 @@ fn load_pushes_current_voice_into_the_ring() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -473,6 +476,7 @@ fn cold_resume_seek_at_180_seconds_outputs_pcm_from_that_position() {
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -572,6 +576,7 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -706,8 +711,9 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
         let ms = nearest as f64 / rate as f64 * 1000.0;
         worst = worst.max(ms);
     }
+    // 12 ms when the start was left on whichever chunk boundary came next.
     assert!(
-        worst < 15.0,
+        worst < 5.0,
         "beats drifted by {worst:.1} ms during the blend"
     );
 
@@ -728,6 +734,42 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
             "after the glide the spacing was {gap:.0} samples, {error:.3} off 116 BPM"
         );
     }
+}
+
+/// A fade begins on the first chunk boundary after the planned beat, or whole
+/// beats late when its plan arrives late. Both have to leave the incoming cue
+/// on the outgoing grid; a join with no grid has to keep every sample.
+#[test]
+fn a_late_fade_still_lands_the_cue_on_the_grid() {
+    let dir = std::env::temp_dir().join("bitchord-mixer-late-start");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    test_wav(&path, 12.0, 440.0);
+    // Where the incoming's cue sits once the fade starts with the outgoing
+    // `served` frames in. The plan starts at 2.0 s.
+    let start_with = |served: usize, beat: f64, reason: &str| -> f64 {
+        let mut state = armed_test_state(&path, &path, Phase::Arming);
+        let transition = state.transition.as_mut().unwrap();
+        transition.plan.transition_end_seconds = 6.0;
+        transition.plan.beat_seconds = beat;
+        transition.plan.reason = reason.into();
+        state.incoming.as_mut().unwrap().prime_for_fade(22_050, 44_100);
+        state.current.as_mut().unwrap().pull(served, 44_100);
+        state.start_fade();
+        let incoming = state.incoming.as_ref().unwrap();
+        assert_eq!(incoming.emitted_dev_frames, 0, "the fade clock starts at zero");
+        incoming.emitted_position_seconds()
+    };
+    let at = |seconds: f64| (seconds * 44_100.0).round() as usize;
+
+    let chunk = 400.0 / 44_100.0;
+    assert!((start_with(at(2.0) + 400, 0.5, "beat grid") - chunk).abs() < 1e-4);
+    // A beat and a bit late: the beat is on the grid, the bit is the error.
+    assert!((start_with(at(2.6), 0.5, "beat grid") - 0.1).abs() < 1e-4);
+    // Too late to call without a beat to count in, so nothing is cut.
+    assert!(start_with(at(2.6), 0.0, "energy match").abs() < 1e-4);
+    // The unanalysed safety overlap has no beat to aim at.
+    assert!(start_with(at(2.0) + 400, 0.5, "safety:").abs() < 1e-4);
 }
 
 #[test]
@@ -759,6 +801,8 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
 
     let mut state = MixerState {
         sing: crate::sing::SingProcessor::new(44_100),
+        karaoke_enabled: false,
+        karaoke_levels: [1.0; 4],
         current: Some(current),
         incoming: Some(incoming),
         pending_next: None,
@@ -802,6 +846,7 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
         sound_mode: SoundMode::Transparent,
         clarity_tuning: ClarityTuning::default(),
         clarity: Clarity::new(44_100),
+        loudness_match: crate::sound::LoudnessMatch::new(44_100),
         protector: Protector::new(44_100),
         pipeline_tail_frames: 0,
         output_generation: 0,
@@ -814,6 +859,7 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
         loudness_enabled: false,
         loudness_mode: LoudnessMode::Off,
         swap_probe: SwapProbe::default(),
+        mix_cell: std::sync::Arc::new(crate::mixer::MixStateCell::new()),
     };
 
     assert!(
@@ -869,6 +915,7 @@ fn crossfade_handoff_playhead_is_incoming_not_outgoing_tail() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });

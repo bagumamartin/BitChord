@@ -77,7 +77,7 @@ struct LibraryGridView: View {
                 Menu {
                     Picker("Sort by", selection: $sortOrder) {
                         ForEach(SortOrder.allCases) { order in
-                            Text(order.rawValue).tag(order)
+                            Text(order.rawValue.localizedLabel).tag(order)
                         }
                     }
                 } label: {
@@ -100,7 +100,7 @@ struct LibraryGridView: View {
                 Menu {
                     Picker("Sort by", selection: $sortOrder) {
                         ForEach(SortOrder.allCases) { order in
-                            Text(order.rawValue).tag(order)
+                            Text(order.rawValue.localizedLabel).tag(order)
                         }
                     }
                 } label: {

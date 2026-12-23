@@ -26,6 +26,7 @@ extension PlaybackController {
             // (enforced in native-core: min(cap, tier.inference_threads())).
             Task { @MainActor in
                 self.engine.setAutomixThreadCap(threads: UInt32(budget.inferenceThreads))
+                self.engine.setAnalysisPaced(paced: budget.isPaced)
             }
         }
         governor.start()
@@ -34,7 +35,7 @@ extension PlaybackController {
     }
 
     /// Feeds the current playback state to the analysis governor. Called from
-    /// the position timer (every 0.25 s); the governor debounces re-evaluation
+    /// the position timer (every 0.25 s); the governor coalesces re-evaluation
     /// so frequent feeds collapse into one recomputation.
     func feedAnalysisGovernor() {
         let governor = AnalysisResourceGovernor.shared
@@ -50,7 +51,7 @@ extension PlaybackController {
         governor.noteBufferHealth(bufferedFrames: outputHealth.bufferedFrames)
 
         // Transition urgency: seconds until the next planned transition, and
-        // whether the next track's analysis overlay is already cached.
+        // whether it has already been analysed.
         let secondsUntil: Double?
         if let plan = pendingAutomixPlan, duration > 0 {
             let cue = plan.cueSeconds > 0 ? plan.cueSeconds : duration
@@ -58,21 +59,19 @@ extension PlaybackController {
         } else {
             secondsUntil = nil
         }
-        var nextAnalysed = false
-        if let next = nextEntry {
-            // The next track is "analysed" when its overlay is cached for the
-            // source file the engine would open for it.
-            if let source = loadedSourcePath,
-               AutomixOverlayCache.load(forFilePath: source) != nil {
-                nextAnalysed = true
-            } else if next.isLocal, AutomixOverlayCache.load(forFilePath: next.source) != nil {
-                nextAnalysed = true
-            }
-        }
+        // The safety overlap is queued before anything is analysed. Once the
+        // plan in hand is any other, both files behind it have been read.
+        let nextAnalysed = pendingAutomixPlan.map { !$0.reason.hasPrefix("safety:") } ?? false
         governor.noteTransitionUrgency(
             secondsUntilTransition: secondsUntil,
             isNextTrackAnalysed: nextAnalysed
         )
+    }
+
+    /// Whether analysis that is not needed yet should wait: the device is hot
+    /// or in Low Power Mode, and has cooler minutes to do it in.
+    nonisolated static var holdsEarlyAnalysis: Bool {
+        AnalysisResourceGovernor.shared.budget.allowSpeculativeLookahead == 0
     }
 
     /// One-line summary of the current analysis budget for the diagnostics

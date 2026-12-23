@@ -308,14 +308,14 @@ func run() {
     check("the log says it is this session only", PartyCopy.activityFooter.contains("session only"))
     check("leaving says the others carry on", PartyCopy.leaveSubtitle.contains("carry on"))
     check("the code footer explains the alphabet", PartyCopy.codeFooter.contains("O and I aren’t used"))
-    check("no server is described without naming one", PartyCopy.serverUsingDefault == "Using default server")
+    check("no server is described without naming one", PartyCopy.serverUsingDefault == "Default server")
     check(
         "a locked address says why it is locked",
-        PartyCopy.serverLockedFooter.contains("Locked while you are in a party")
+        PartyCopy.serverLockedFooter.contains("after you leave the party")
     )
     check(
-        "an unlocked address says what leaving it empty does",
-        PartyCopy.serverFooter.contains("Leave this empty")
+        "an unlocked address says the party shares one server",
+        PartyCopy.serverFooter.contains("same server")
     )
     check("a named host is asked about by name", PartyCopy.joinQuestion(hostName: "Sam") == "Join Sam’s party?")
     check("an unnamed host is asked about in general", PartyCopy.joinQuestion(hostName: "  ") == "Join this party?")

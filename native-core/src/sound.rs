@@ -212,21 +212,42 @@ impl Fir {
 }
 // Polyphase interpolation skips the known inserted zeros. This evaluates the
 // same FIR in the same nonzero-term order, with 33 rather than 129 input slots.
+// The four phases run side by side, so the processor works on all of them at
+// once: this is evaluated for every frame that is ever played.
 #[derive(Clone)]
 struct Interpolator {
-    taps: [f64; TAPS],
+    taps: [[f64; 4]; 33],
     history: [[f64; 2]; 66],
     cursor: usize,
 }
 impl Interpolator {
     fn new() -> Self {
+        let fir = Fir::new().taps;
+        let mut taps = [[0.0; 4]; 33];
+        for (i, t) in fir.iter().enumerate() {
+            taps[i / 4][i % 4] = *t;
+        }
         Self {
-            taps: Fir::new().taps,
+            taps,
             history: [[0.0; 2]; 66],
             cursor: 0,
         }
     }
-    fn frame(&mut self, x: [f64; 2]) -> [[f64; 2]; 4] {
+    /// The most any phase can come out at for input no louder than 1.
+    fn worst_gain(&self) -> f64 {
+        (0..4)
+            .map(|phase| self.taps.iter().map(|t| t[phase].abs() * 4.0).sum())
+            .fold(0.0, f64::max)
+    }
+    /// The loudest sample still in the filter.
+    fn held_peak(&self) -> f64 {
+        self.history[..33]
+            .iter()
+            .flatten()
+            .fold(0.0, |peak: f64, v| peak.max(v.abs()))
+            / 4.0
+    }
+    fn push(&mut self, x: [f64; 2]) {
         let x = x.map(|v| v * 4.0);
         self.history[self.cursor] = x;
         self.history[self.cursor + 33] = x;
@@ -234,18 +255,124 @@ impl Interpolator {
         if self.cursor == 33 {
             self.cursor = 0;
         }
-        let mut output = [[0.0; 2]; 4];
-        for phase in 0..4 {
-            for (s, t) in self.history[self.cursor..self.cursor + 33]
-                .iter()
-                .rev()
-                .zip(self.taps.iter().skip(phase).step_by(4))
-            {
-                output[phase][0] += s[0] * t;
-                output[phase][1] += s[1] * t;
+    }
+    fn frame(&mut self, x: [f64; 2]) -> [[f64; 2]; 4] {
+        self.push(x);
+        let window: &[[f64; 2]; 33] = self.history[self.cursor..self.cursor + 33]
+            .try_into()
+            .unwrap();
+        let mut left = [0.0; 4];
+        let mut right = [0.0; 4];
+        for (s, t) in window.iter().rev().zip(&self.taps) {
+            for phase in 0..4 {
+                left[phase] += s[0] * t[phase];
+                right[phase] += s[1] * t[phase];
             }
         }
-        output
+        std::array::from_fn(|phase| [left[phase], right[phase]])
+    }
+}
+/// Holds a profile at the loudness Transparent would have had, so switching
+/// between profiles compares how they sound and not which one is louder.
+///
+/// Meters the mix before and after the profile's stages with the BS.1770
+/// weighting and takes the difference back out. Off, it does nothing at all.
+pub struct LoudnessMatch {
+    rate: u32,
+    enabled: bool,
+    weighting: [[Biquad; 2]; 2],
+    /// Running weighted power before and after the profile.
+    power: [f64; 2],
+    frames: f64,
+    gain: Option<f64>,
+}
+impl LoudnessMatch {
+    const WINDOW_S: f64 = 3.0;
+    const LIMIT_DB: f64 = 12.0;
+
+    pub fn new(rate: u32) -> Self {
+        let r = rate as f64;
+        let weighting = [Biquad::shelf(r, 1500.0, 1.0, 4.0), Biquad::hp(r, 38.0, 0.5)];
+        Self {
+            rate,
+            enabled: false,
+            weighting: [weighting.clone(), weighting],
+            power: [0.0; 2],
+            frames: 0.0,
+            gain: None,
+        }
+    }
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled != enabled {
+            self.reset();
+            self.enabled = enabled;
+        }
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn reset(&mut self) {
+        let enabled = self.enabled;
+        *self = Self::new(self.rate);
+        self.enabled = enabled;
+    }
+    pub fn retarget(&mut self, rate: u32) {
+        self.rate = rate;
+        self.reset();
+    }
+    /// What is being applied, for the readout.
+    pub fn gain_db(&self) -> f64 {
+        20.0 * self.gain.unwrap_or(1.0).log10()
+    }
+    fn meter(&mut self, side: usize, pcm: &[f32]) {
+        let mut sum = 0.0;
+        for frame in pcm.chunks_exact(2) {
+            for ch in 0..2 {
+                let mut x = frame[ch] as f64;
+                for stage in &mut self.weighting[side] {
+                    x = stage.tick(x, ch);
+                }
+                sum += x * x;
+            }
+        }
+        let frames = (pcm.len() / 2).max(1) as f64;
+        // An average of everything heard until the window fills, so the figure
+        // is usable from the first moments after a switch.
+        let seen = (self.frames + frames).min(Self::WINDOW_S * self.rate as f64);
+        self.power[side] += (sum / frames - self.power[side]) * frames / seen;
+    }
+    /// The mix as it enters the profile's stages.
+    pub fn before(&mut self, pcm: &[f32]) {
+        if self.enabled {
+            self.meter(0, pcm);
+        }
+    }
+    /// The mix as it leaves them. `extra_db` is what the profile had already
+    /// added on the decks, ahead of `before`.
+    pub fn after(&mut self, pcm: &mut [f32], extra_db: f64) {
+        if !self.enabled || pcm.is_empty() {
+            return;
+        }
+        self.meter(1, pcm);
+        self.frames += (pcm.len() / 2) as f64;
+        if self.power[0] < 1e-9 || self.power[1] < 1e-9 {
+            // Silence has no loudness to match; stay where we are.
+            let gain = self.gain.unwrap_or(1.0) as f32;
+            pcm.iter_mut().for_each(|s| *s *= gain);
+            return;
+        }
+        let limit = Self::LIMIT_DB;
+        let db = (10.0 * (self.power[0] / self.power[1]).log10() - extra_db).clamp(-limit, limit);
+        let target = 10f64.powf(db / 20.0);
+        let start = self.gain.unwrap_or(target);
+        let frames = pcm.len() / 2;
+        let end = start + (target - start) * (1.0 - (-(frames as f64) / (0.2 * self.rate as f64)).exp());
+        for (i, frame) in pcm.chunks_exact_mut(2).enumerate() {
+            let gain = (start + (end - start) * i as f64 / frames as f64) as f32;
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+        self.gain = Some(end);
     }
 }
 pub struct Clarity {
@@ -422,6 +549,8 @@ pub struct Protector {
     rate: u32,
     queue: VecDeque<QueuedFrame>,
     detector: Interpolator,
+    /// See [`Interpolator::worst_gain`].
+    detector_gain: f64,
     gain: f64,
     release: f64,
     lookahead_release: f64,
@@ -430,10 +559,12 @@ pub struct Protector {
 }
 impl Protector {
     pub fn new(rate: u32) -> Self {
+        let detector = Interpolator::new();
         Self {
             rate,
             queue: VecDeque::with_capacity(rate as usize / 200 + 34),
-            detector: Interpolator::new(),
+            detector_gain: detector.worst_gain(),
+            detector,
             gain: 1.0,
             release: (-1.0 / (rate as f64 * 0.150)).exp(),
             lookahead_release: (-((rate as usize / 200 + 33) as f64) / (rate as f64 * 0.150)).exp(),
@@ -463,6 +594,10 @@ impl Protector {
         } else {
             1.0
         };
+        // Quiet enough that no peak between samples can reach the ceiling
+        // either: only the filter's memory has to be kept up.
+        let loudest = samples.iter().fold(0f32, |peak, s| peak.max(s.abs())) as f64;
+        let quiet = loudest.max(self.detector.held_peak()) * self.detector_gain < ceiling * 0.999;
         for f in samples.chunks_exact_mut(2) {
             for s in f.iter_mut() {
                 if !s.is_finite() {
@@ -475,8 +610,13 @@ impl Protector {
                 bound: 1.0,
             });
             let mut peak = f[0].abs().max(f[1].abs()) as f64;
-            for y in self.detector.frame([f[0] as f64, f[1] as f64]) {
-                peak = peak.max(y[0].abs()).max(y[1].abs());
+            let input = [f[0] as f64, f[1] as f64];
+            if quiet {
+                self.detector.push(input);
+            } else {
+                for y in self.detector.frame(input) {
+                    peak = peak.max(y[0].abs()).max(y[1].abs());
+                }
             }
             if peak > ceiling {
                 self.interventions += 1; // Reserve 0.51 dB for reconstruction and the changing gain envelope.
@@ -504,7 +644,6 @@ impl Protector {
             if self.queue.len() > self.delay_frames() {
                 let q = self.queue.pop_front().unwrap();
                 self.gain = (1.0 - (1.0 - self.gain) * self.release).min(q.bound);
-                self.reduction_db = (-20.0 * self.gain.max(1e-12).log10()) as f32;
                 f[0] = (q.samples[0] as f64 * self.gain) as f32;
                 f[1] = (q.samples[1] as f64 * self.gain) as f32;
             } else {
@@ -517,6 +656,7 @@ impl Protector {
                 }
             }
         }
+        self.reduction_db = (-20.0 * self.gain.max(1e-12).log10()) as f32;
     }
 }
 /// Per-deck stereo-linked feed-forward compressor for the Dynamic profile.
@@ -561,6 +701,12 @@ impl DynamicCompressor {
     /// Release time in seconds: slow enough that the gain does not pump
     /// audibly between peaks in a dense passage.
     pub const RELEASE_SECS: f64 = 0.120;
+    /// Level given back after compression, in dB. On ordinary masters the
+    /// compressor alone leaves the profile about 1 dB quieter than Transparent;
+    /// this repays that and leaves a modest lift. It is the same for every
+    /// track, so it does not disturb how evenly tracks sit beside each other.
+    /// A sustained full-scale peak still leaves the deck near −4 dBFS.
+    pub const MAKEUP_DB: f64 = 2.5;
 
     pub fn new(rate: u32) -> Self {
         Self {
@@ -665,6 +811,37 @@ mod tests {
                 assert_eq!(actual[phase], expected);
             }
         }
+    }
+    #[test]
+    fn quiet_blocks_leave_the_limiter_where_it_would_have_been() {
+        // Loud, quiet, loud: the same audio whole and in blocks, where only
+        // the blocks can take the quiet path.
+        let src: Vec<f32> = (0..30_000)
+            .flat_map(|i| {
+                let level = if (10_000..20_000).contains(&i) { 0.2 } else { 1.3 };
+                let s = (i as f32 * 0.9).sin() * level;
+                [s, -s]
+            })
+            .collect();
+        let mut whole = src.clone();
+        Protector::new(48000).process(&mut whole, false);
+        let mut blocks = src;
+        let mut p = Protector::new(48000);
+        for block in blocks.chunks_mut(512) {
+            p.process(block, false);
+        }
+        assert_eq!(whole, blocks);
+    }
+    #[test]
+    #[ignore]
+    fn protector_speed() {
+        let src: Vec<f32> = (0..48_000 * 60).map(|i| (i as f32 * 0.31).sin() * 0.9).collect();
+        let (mut p, mut x) = (Protector::new(48000), src);
+        let start = std::time::Instant::now();
+        for block in x.chunks_mut(1024) {
+            p.process(block, false);
+        }
+        eprintln!("30 s of audio in {:?}, gain bound {:.2}", start.elapsed(), p.detector_gain);
     }
     #[test]
     fn transparent_exact_below_full_scale() {
@@ -916,5 +1093,37 @@ mod tests {
             "attack too fast: max jump {max_jump}"
         );
         assert!(c.reduction_db > 1.0, "compressor did not engage");
+    }
+
+    #[test]
+    fn loudness_match_undoes_gain_and_leaves_the_sound_alone() {
+        let mut matcher = LoudnessMatch::new(48000);
+        matcher.set_enabled(true);
+        let (mut phase, mut last) = (0.0f64, (0.0f32, 0.0f32));
+        for _ in 0..200 {
+            let dry: Vec<f32> = (0..512)
+                .flat_map(|_| {
+                    phase += 2.0 * PI * 440.0 / 48000.0;
+                    [(phase.sin() * 0.2) as f32; 2]
+                })
+                .collect();
+            // 1.5 dB from the deck is already in the mix; 2 dB comes after.
+            matcher.before(&dry);
+            let mut wet: Vec<f32> = dry.iter().map(|s| s * 10f32.powf(2.0 / 20.0)).collect();
+            matcher.after(&mut wet, 1.5);
+            last = (dry[100], wet[100]);
+        }
+        assert!((matcher.gain_db() + 3.5).abs() < 0.05, "applied {}", matcher.gain_db());
+        assert!((last.1 / last.0 - 10f32.powf(-1.5 / 20.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn loudness_match_is_inert_when_off() {
+        let mut matcher = LoudnessMatch::new(48000);
+        let dry: Vec<f32> = (0..1024).map(|i| (i as f32 * 0.01).sin()).collect();
+        let mut wet = dry.clone();
+        matcher.before(&dry);
+        matcher.after(&mut wet, 3.0);
+        assert_eq!(dry, wet);
     }
 }

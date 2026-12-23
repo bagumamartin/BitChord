@@ -51,45 +51,8 @@ class ProgressiveFeedTest {
 
     private fun recapPage(): kotlinx.serialization.json.JsonObject = Json.parseToJsonElement("""
 {
-        "header": {
-                "musicElementHeaderRenderer": {
-                        "elementRenderer": {
-                                "newElement": {
-                                        "type": {
-                                                "componentType": {
-                                                        "model": {
-                                                                "highlightsCarouselRenderer": {
-                                                                        "panels": [
-                                                                                {
-                                                                                        "title": "Your Recap",
-                                                                                        "strapline": "Your 2026 Recap",
-                                                                                        "description": "The music that shaped your year.",
-                                                                                        "thumbnail": {
-                                                                                                "image": {
-                                                                                                        "thumbnails": [
-                                                                                                                {
-                                                                                                                        "url": "https://img.example.com/recap.jpg"
-                                                                                                                }
-                                                                                                        ]
-                                                                                                }
-                                                                                        },
-                                                                                        "textOnTap": {
-                                                                                                "browseEndpoint": {
-                                                                                                        "browseId": "VLRLRYR2026"
-                                                                                                }
-                                                                                        }
-                                                                                }
-                                                                        ]
-                                                                }
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
-                }
-        },
         "contents": {
-                "singleColumnBrowseResultsRenderer": {
+                "twoColumnBrowseResultsRenderer": {
                         "tabs": [
                                 {
                                         "tabRenderer": {
@@ -97,40 +60,69 @@ class ProgressiveFeedTest {
                                                         "sectionListRenderer": {
                                                                 "contents": [
                                                                         {
-                                                                                "musicCarouselShelfRenderer": {
-                                                                                        "header": {
-                                                                                                "musicCarouselShelfBasicHeaderRenderer": {
-                                                                                                        "title": {
-                                                                                                                "runs": [
-                                                                                                                        {
-                                                                                                                                "text": "Your Recaps"
-                                                                                                                        }
-                                                                                                                ]
-                                                                                                        }
-                                                                                                }
-                                                                                        },
+                                                                                "itemSectionRenderer": {
                                                                                         "contents": [
                                                                                                 {
-                                                                                                        "musicTwoRowItemRenderer": {
-                                                                                                                "title": {
-                                                                                                                        "runs": [
-                                                                                                                                {
-                                                                                                                                        "text": "Your Recap 2026"
-                                                                                                                                }
-                                                                                                                        ]
-                                                                                                                },
-                                                                                                                "subtitle": {
-                                                                                                                        "runs": [
-                                                                                                                                {
-                                                                                                                                        "text": "Recap"
-                                                                                                                                }
-                                                                                                                        ]
-                                                                                                                },
-                                                                                                                "navigationEndpoint": {
-                                                                                                                        "browseEndpoint": {
-                                                                                                                                "browseId": "VLRLRYR2026"
+                                                                                                        "horizontalShelfViewModel": {
+                                                                                                                "items": [
+                                                                                                                        {
+                                                                                                                                "lockupViewModel": {
+                                                                                                                                        "contentImage": {
+                                                                                                                                                "collectionThumbnailViewModel": {
+                                                                                                                                                        "primaryThumbnail": {
+                                                                                                                                                                "thumbnailViewModel": {
+                                                                                                                                                                        "image": {
+                                                                                                                                                                                "sources": [
+                                                                                                                                                                                        {"url": "https://www.gstatic.com/music/listening_review/YEARLY_REVIEW_2026_544x544.png", "width": 544, "height": 544}
+                                                                                                                                                                                ]
+                                                                                                                                                                        },
+                                                                                                                                                                        "overlays": [
+                                                                                                                                                                                {
+                                                                                                                                                                                        "thumbnailOverlayBadgeViewModel": {
+                                                                                                                                                                                                "thumbnailBadges": [
+                                                                                                                                                                                                        {"thumbnailBadgeViewModel": {"text": "100 songs"}}
+                                                                                                                                                                                                ]
+                                                                                                                                                                                        }
+                                                                                                                                                                                }
+                                                                                                                                                                        ],
+                                                                                                                                                                        "backgroundColor": {"lightTheme": 1124441, "darkTheme": 1124441}
+                                                                                                                                                                }
+                                                                                                                                                        }
+                                                                                                                                                }
+                                                                                                                                        },
+                                                                                                                                        "metadata": {
+                                                                                                                                                "lockupMetadataViewModel": {
+                                                                                                                                                        "title": {"content": "2026 Recap"},
+                                                                                                                                                        "metadata": {
+                                                                                                                                                                "contentMetadataViewModel": {
+                                                                                                                                                                        "metadataRows": [
+                                                                                                                                                                                {
+                                                                                                                                                                                        "metadataParts": [
+                                                                                                                                                                                                        {
+                                                                                                                                                                                                                "text": {
+                                                                                                                                                                                                                        "content": "View full playlist",
+                                                                                                                                                                                                                        "commandRuns": [
+                                                                                                                                                                                                                                {
+                                                                                                                                                                                                                                        "onTap": {
+                                                                                                                                                                                                                                                "innertubeCommand": {
+                                                                                                                                                                                                                                                        "browseEndpoint": {"browseId": "VLLRYRfixture01"}
+                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                }
+                                                                                                                                                                                                        }
+                                                                                                                                                                                                ]
+                                                                                                                                                                                }
+                                                                                                                                                                        ]
+                                                                                                                                                                }
+                                                                                                                                                        }
+                                                                                                                                                }
+                                                                                                                                        },
+                                                                                                                                        "contentId": "LRYRfixture01"
+                                                                                                                                    }
                                                                                                                         }
-                                                                                                                }
+                                                                                                                ]
                                                                                                         }
                                                                                                 }
                                                                                         ]
@@ -155,18 +147,16 @@ class ProgressiveFeedTest {
             var published: com.music.bitchord.data.model.HomeFeed? = null
             HomeBridge.progressiveFeed(true, generation, publish = { feed, complete ->
                 if (complete) published = feed
-            }, browse = { id ->
-                if (id == "FEmusic_listening_review") recapPage() else page("Shelf $id")
-            })
+            }, browse = { id -> page("Shelf $id") },
+                recapLanding = { recapPage() })
             val feed = assertNotNull(published)
             val recap = assertNotNull(feed.recap)
-            assertEquals("Your Recap", recap.title)
-            assertEquals("Your 2026 Recap", recap.subtitle)
-            assertEquals("https://img.example.com/recap.jpg", recap.coverUrl)
-            assertEquals(1, recap.panels.size)
-            assertEquals("VLRLRYR2026", recap.panels[0].browseId)
-            assertEquals(1, recap.shelves.size)
-            assertEquals("Your Recaps", recap.shelves[0].title)
+            assertEquals(1, recap.recaps.size)
+            assertEquals("2026 Recap", recap.recaps[0].title)
+            assertEquals("VLLRYRfixture01", recap.recaps[0].browseId)
+            assertEquals(100, recap.recaps[0].songCount)
+            assertEquals(2026, recap.recaps[0].year)
+            assertTrue(recap.recaps[0].yearly)
             assertTrue(feed.shelves.any { it.title == "Shelf FEmusic_home" })
         } finally {
             Innertube.cookie = previous

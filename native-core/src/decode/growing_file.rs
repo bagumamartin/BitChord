@@ -16,7 +16,7 @@ use symphonia::core::io::MediaSource;
 /// the opposite of upstream ExoPlayer (start after ~500 ms of buffer). While
 /// the file is growing we look like a progressive stream: not seekable, no
 /// byte length, reads wait at EOF until `.complete`.
-pub(super) struct GrowingFile {
+pub(crate) struct GrowingFile {
     pub(super) file: File,
     pub(super) path: PathBuf,
     pub(super) declared_len: Option<u64>,
@@ -27,7 +27,7 @@ pub(super) struct GrowingFile {
 }
 
 impl GrowingFile {
-    pub(super) fn is_growing(path: &str) -> bool {
+    pub(crate) fn is_growing(path: &str) -> bool {
         Path::new(&format!("{path}.grow")).exists()
             && !Path::new(&format!("{path}.complete")).exists()
     }

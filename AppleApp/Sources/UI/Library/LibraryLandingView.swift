@@ -65,8 +65,8 @@ struct LibraryLandingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                // 1. Replay hero: cards when there is listening data, banner before.
-                ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
+                // 1. Recaps: YouTube's own, when signed in.
+                RecapLibrarySection(inset: inset)
 
                 // 2. Signed-out prompt or Signed-in Library shelves
                 if !auth.signedIn {
@@ -123,6 +123,10 @@ struct LibraryLandingView: View {
             downloadStore.refresh()
             await loadShelves()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .historyItemRemoved)) { note in
+            guard let videoId = note.userInfo?["videoId"] as? String else { return }
+            historySongs.removeAll { $0.videoId == videoId }
+        }
     }
 
     private var signedInPrompt: some View {
@@ -172,7 +176,7 @@ struct LibraryLandingView: View {
                     title: "Recently Played",
                     songs: Array(historySongs.prefix(10)),
                     queue: Array(historySongs.prefix(20)),
-                    context: "Recently Played",
+                    context: String(localized: "Recently Played"),
                     contextID: "library:history"
                 ) {
                     YoutubeLibraryView()
@@ -199,7 +203,7 @@ struct LibraryLandingView: View {
                     title: "Songs",
                     songs: Array(librarySongs.prefix(10)),
                     queue: Array(librarySongs.prefix(20)),
-                    context: "Songs",
+                    context: String(localized: "Songs"),
                     contextID: "library:songs"
                 ) {
                     UnifiedSongsView()
@@ -211,7 +215,7 @@ struct LibraryLandingView: View {
                 cardPreviewShelf(.librarySubscriptions, title: "Subscriptions", items: Array(subscriptionsShelf.items.prefix(10)), circular: true) {
                     SavedShelfView(
                         shelfName: "Subscriptions",
-                        title: "Subscriptions",
+                        title: String(localized: "Subscriptions"),
                         emptySubtitle: "Channels you subscribe to show up here."
                     )
                 }
@@ -253,17 +257,11 @@ struct LibraryLandingView: View {
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
         HStack {
-            Text(title)
-                .font(.title2.weight(.bold))
+            Text(title.localizedLabel)
+                .font(Theme.Fonts.sectionTitle)
             Spacer()
             shelfLink(tab, destination: destination) {
-                HStack(spacing: 2) {
-                    Text("Show all")
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                }
-                .font(.callout.weight(.medium))
-                .foregroundStyle(Theme.accent)
+                ShowAllLabel()
             }
             .buttonStyle(.plain)
         }
@@ -371,8 +369,8 @@ struct LibraryLandingView: View {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     if tracks.isEmpty {
                         destinationHeroTile(.libraryDownloads,
-                            title: "Downloads",
-                            subtitle: "Offline library",
+                            title: String(localized: "Downloads"),
+                            subtitle: String(localized: "Offline library"),
                             symbol: "arrow.down",
                             colors: [
                                 Color(red: 0.24, green: 0.14, blue: 0.18),
@@ -390,22 +388,16 @@ struct LibraryLandingView: View {
                                 artworkData: track.artwork
                             ) {
                                 let entries = downloadStore.items.map { item in
-                                    QueueEntry(
-                                        id: item.path,
-                                        title: item.title.isEmpty ? URL(fileURLWithPath: item.path).deletingPathExtension().lastPathComponent : item.title,
-                                        artist: item.artist,
-                                        source: item.path,
-                                        thumbnailUrl: item.artworkURL,
-                                        durationText: nil,
-                                        albumName: item.album.isEmpty ? nil : item.album,
-                                        artworkData: item.artwork,
-                                        isLocal: true
-                                    )
+                                    QueueEntry.from(LocalTrack(
+                                        path: item.path, title: item.title, artist: item.artist,
+                                        album: item.album, durationSeconds: 0, artwork: item.artwork,
+                                        dateAdded: nil, dateModified: nil, artworkURL: item.artworkURL
+                                    ))
                                 }
                                 controller.play(
                                     entries,
                                     at: index,
-                                    context: "Downloads",
+                                    context: String(localized: "Downloads"),
                                     contextID: "downloads:songs"
                                 )
                             }
@@ -428,8 +420,8 @@ struct LibraryLandingView: View {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     if tracks.isEmpty {
                         destinationHeroTile(.libraryOnDevice,
-                            title: "On Device",
-                            subtitle: "Local music",
+                            title: String(localized: "On Device"),
+                            subtitle: String(localized: "Local music"),
                             symbol: "music.note.house",
                             colors: [
                                 Color(red: 0.12, green: 0.22, blue: 0.20),
@@ -449,7 +441,7 @@ struct LibraryLandingView: View {
                                 controller.play(
                                     local.visibleTracks.map(QueueEntry.from),
                                     at: index,
-                                    context: "On Device",
+                                    context: String(localized: "On Device"),
                                     contextID: "local:songs"
                                 )
                             }
@@ -493,7 +485,7 @@ struct LibraryLandingView: View {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     destinationHeroTile(.libraryWebDav,
                         title: "WebDAV",
-                        subtitle: "Remote library",
+                        subtitle: String(localized: "Remote library"),
                         symbol: "cloud",
                         colors: [
                             Color(red: 0.14, green: 0.18, blue: 0.26),
@@ -517,16 +509,10 @@ struct LibraryLandingView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("SMB")
-                    .font(.title2.weight(.bold))
+                    .font(Theme.Fonts.sectionTitle)
                 Spacer()
                 PushLink { SMBLibraryView() } label: {
-                    HStack(spacing: 2) {
-                        Text("Show all")
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(Theme.accent)
+                    ShowAllLabel()
                 }
                 .buttonStyle(.plain)
             }

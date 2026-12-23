@@ -33,7 +33,7 @@ struct BridgeDownloadBackend: DownloadBackend {
             }
         }
         guard entry.source.hasPrefix("yt:"), let videoId = entry.videoId else {
-            throw NSError(domain: "Download", code: 1, userInfo: [NSLocalizedDescriptionKey: "No enabled source supplied a downloadable copy of this recording."])
+            throw NSError(domain: "Download", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "No enabled source supplied a downloadable copy of this recording.")])
         }
         let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId, maxKbps: quality == "STANDARD" ? 128 : Int(Int32.max))
         return try encode(url: stream.url, headers: stream.headers, provider: "youtube", identity: videoId,
@@ -60,7 +60,7 @@ struct BridgeDownloadBackend: DownloadBackend {
                         progress: TransferProgress(progress), callback: TransferDone { path, message in
                             if let path { continuation.resume(returning: path) }
                             else { continuation.resume(throwing: NSError(domain: "Download", code: 2,
-                                userInfo: [NSLocalizedDescriptionKey: message ?? "Download failed"])) }
+                                userInfo: [NSLocalizedDescriptionKey: message ?? String(localized: "Download failed")])) }
                         })
                     if Task.isCancelled { StreamDownloadBridge.shared.cancel(downloadId: id) }
                 }
@@ -96,7 +96,7 @@ struct BridgeDownloadBackend: DownloadBackend {
         guard await RecordingIdentityVerifier.matches(videoId: videoID, candidate: path, allowTimingEdits: entry.isVideo) else {
             try Task.checkCancellation()
             if !(await NetworkQuality.shared.connected) { throw URLError(.notConnectedToInternet) }
-            throw NSError(domain: "Download", code: 6, userInfo: [NSLocalizedDescriptionKey: "The source audio could not be verified as the selected recording. Trying the original YouTube audio."])
+            throw NSError(domain: "Download", code: 6, userInfo: [NSLocalizedDescriptionKey: String(localized: "The source audio could not be verified as the selected recording. Trying the original YouTube audio.")])
         }
     }
 }

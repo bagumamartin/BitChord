@@ -7,6 +7,9 @@ import Foundation
 struct VideoSurfaceState: Equatable {
     private(set) var enabled = false
     private(set) var surfaces = 0
+    /// Players open in full: the only place the Video button is, so the only
+    /// time a picture is worth getting ready ahead of a tap.
+    private(set) var players = 0
     private(set) var active = true
     private(set) var pictureInPictureActive = false
     private(set) var trackId: String?
@@ -23,8 +26,15 @@ struct VideoSurfaceState: Equatable {
 
     /// Whether a video-side request is allowed at all.
     var canRequest: Bool {
-        (enabled || autoVideoId == trackId) && (surfaces > 0 || pictureInPictureActive) &&
+        (enabled || autoVideoId == trackId || pictureInPictureActive) && (surfaces > 0 || pictureInPictureActive) &&
             (active || pictureInPictureActive) && !(trackId ?? "").isEmpty
+    }
+
+    /// Whether the picture may be warmed while the switch is off: the player is
+    /// open with its Video button in reach, the scene is active, and a track
+    /// with a videoId is playing. A closed player costs nothing.
+    var canWarm: Bool {
+        players > 0 && surfaces > 0 && active && !(trackId ?? "").isEmpty
     }
 
     mutating func setEnabled(_ on: Bool) {
@@ -58,15 +68,51 @@ struct VideoSurfaceState: Equatable {
 
     mutating func surfaceAppeared(videoId: String?) {
         surfaces += 1
+        // Only the first surface on screen adopts the track. A second surface
+        // joining mid-track — or mid-transition, passing nil — must not
+        // clobber the id and make the gate stop or re-resolve; track changes
+        // reach every mounted surface through setTrack instead.
+        guard surfaces == 1 else { return }
         if let videoId, videoId != autoVideoId { autoVideoId = nil }
         // Always assign: a local file or an addon track has no videoId, and
         // keeping the previous one would draw its video over this song.
         trackId = videoId
     }
 
+    mutating func playerOpened() { players += 1 }
+    mutating func playerClosed() { players = max(0, players - 1) }
+
     mutating func surfaceDisappeared() {
         surfaces = max(0, surfaces - 1)
         // `active` belongs to the scene phase, not to whichever surface left:
         // closing Now Playing while the pill still shows must not stop it.
     }
+}
+
+/// The remembered "no music video for this song" answers, so a track whose
+/// search completed empty is not searched again on every reconcile. Only a
+/// completed search is remembered — a failed request is not a verdict and is
+/// never stored here. Kept pure so the gating check pins the expiry and the
+/// bound.
+struct VideoNegativeCache {
+    private var answers: [String: Date] = [:]
+    /// Bounded: the oldest entries evict first.
+    private static let capacity = 32
+
+    mutating func remember(_ trackId: String, at now: Date) {
+        answers = answers.filter { now.timeIntervalSince($0.value) < Self.lifetime }
+        if answers.count >= Self.capacity,
+           let oldest = answers.min(by: { $0.value < $1.value })?.key {
+            answers[oldest] = nil
+        }
+        answers[trackId] = now
+    }
+
+    /// Whether this track's completed empty search is still fresh.
+    func contains(_ trackId: String, at now: Date) -> Bool {
+        guard let saved = answers[trackId] else { return false }
+        return now.timeIntervalSince(saved) < Self.lifetime
+    }
+
+    static let lifetime: TimeInterval = 20 * 60
 }

@@ -28,7 +28,9 @@ enum RecordingIdentityVerifier {
                 return false
             }
             let offsets = result.segments.map(\.offset)
-            let accepted = result.confident && (allowTimingEdits || (offsets.max() ?? 0) - (offsets.min() ?? 0) <= 1)
+            // A picture may lie over a few passages that match poorly. Audio
+            // standing in for this recording may not have any.
+            let accepted = result.confident && result.minimumWindowSimilarity - result.baseline >= 0.06 && (allowTimingEdits || (offsets.max() ?? 0) - (offsets.min() ?? 0) <= 1)
             PlaybackDebugLog.shared.record(String(format: "recording identity accepted=%@ similarity=%.3f minimum=%.3f coverage=%.3f",
                 accepted ? "true" : "false", result.similarity, result.minimumWindowSimilarity, result.coverage), about: videoID)
             if accepted && !Task.isCancelled {

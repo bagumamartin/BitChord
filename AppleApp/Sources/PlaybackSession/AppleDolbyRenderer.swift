@@ -213,9 +213,9 @@ final class AppleDolbyRenderer {
         // implying the native DAC status applies.
         return NerdStatsRec(codec: info.codec, sampleRate: info.sampleRate, bitDepth: 0,
             channels: info.channels, kbps: info.kbps, loudnessGainDb: nil, transitionMatchDb: nil, swapCorrelation: nil,
-            activeStages: ["Apple system rendering (native DSP and bit-perfect output bypassed)"], converterDelayFrames: 0,
+            activeStages: [String(localized: "Apple system rendering (native DSP and bit-perfect output bypassed)")], converterDelayFrames: 0,
             protectionReductionDb: 0, protectionInterventions: 0, buildRevision: "AVFoundation",
-            decoderImplementation: "Apple AVFoundation", decodedLayout: "\(info.channels) channels",
-            queuedTargetMs: 0, loudnessOrigin: "System controlled", singLevel: 0)
+            decoderImplementation: "Apple AVFoundation", decodedLayout: String(localized: "\(Int(info.channels)) channels"),
+            queuedTargetMs: 0, loudnessOrigin: String(localized: "System controlled"), singLevel: 0)
     }
 }

@@ -110,6 +110,10 @@ struct PlaybackPill: View {
             value: pillDrag
         )
         .modifier(NowPlayingZoomSource())
+        // Opening the player then finds its backdrop ready.
+        .task(id: controller.current.map(DissolvingArtwork.key)) {
+            if let current = controller.current { await PlayerBackdrops.warm(current) }
+        }
         // One detector resolves the axis after the system's touch slop: an
         // upward pull opens Now Playing, while a 72 pt horizontal swipe skips.
         .gesture(
@@ -185,12 +189,12 @@ struct PlaybackPill: View {
         let compact = pillWidth < 860
         return HStack(spacing: tight ? 10 : 16) {
             HStack(spacing: 4) {
-                pillButton("Shuffle", system: "shuffle") {
+                pillButton(String(localized: "Shuffle"), system: "shuffle") {
                     controller.toggleShuffle()
                 }
                 .foregroundStyle(controller.shuffleEnabled ? Color.accentColor : .primary)
 
-                pillButton("Previous", system: "backward.fill") {
+                pillButton(String(localized: "Previous"), system: "backward.fill") {
                     controller.previous()
                 }
                 .disabled(!controller.canPlayPrevious)
@@ -209,7 +213,7 @@ struct PlaybackPill: View {
                     .accessibilityLabel("Pause playback while loading")
                 } else {
                     pillButton(
-                        controller.isPlaying ? "Pause" : "Play",
+                        controller.isPlaying ? String(localized: "Pause") : String(localized: "Play"),
                         system: controller.isPlaying ? "pause.fill" : "play.fill",
                         glyph: 17
                     ) {
@@ -218,7 +222,7 @@ struct PlaybackPill: View {
                     .disabled(controller.current == nil)
                 }
 
-                pillButton("Next", system: "forward.fill") {
+                pillButton(String(localized: "Next"), system: "forward.fill") {
                     controller.next()
                 }
                 .disabled(!controller.canPlayNext)
@@ -240,6 +244,7 @@ struct PlaybackPill: View {
 
                 partyButton
             }
+            .leftToRightAlways()
             .foregroundStyle(.primary)
 
             MacNowPlayingSlot(
@@ -259,6 +264,7 @@ struct PlaybackPill: View {
                 // the list stays where it is; a second click closes it.
                 inspectorToggle(.lyrics, icon: .bchLyrics)
                 inspectorToggle(.queue, icon: .bchQueue)
+                    .modifier(QueueStateMarks(size: 6.5, outset: -1, shown: inspector.wrappedValue != .queue))
                 if !tight {
                     connectButton
                         .popover(isPresented: $connectPresented, arrowEdge: .bottom) {
@@ -268,11 +274,9 @@ struct PlaybackPill: View {
                 if !controller.hideVolumeBar {
                     volumeButton
                 }
-                AirPlayRouteButton()
-                    .frame(width: 20, height: 20)
+                OutputPickerButton()
+                    .buttonStyle(.plain)
                     .frame(width: 32, height: 32)
-                    .help("AirPlay")
-                    .accessibilityLabel("AirPlay")
             }
         }
         .padding(.horizontal, 14)
@@ -296,6 +300,7 @@ struct PlaybackPill: View {
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .fixedSize(horizontal: false, vertical: true)
+        .background { MacMorphMarker(place: .pill) }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { pillWidth = $0 })
     }
 
@@ -347,8 +352,14 @@ struct PlaybackPill: View {
     /// The speaker glyph for the current volume: slash at zero, one wave
     /// below half, two waves above.
     private var speakerIcon: String {
-        guard controller.volume > 0 else { return "speaker.slash.fill" }
-        return controller.volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
+        #if os(macOS)
+        if controller.dacVolumeActive && controller.dacVolumeMuted {
+            return "speaker.slash.fill"
+        }
+        #endif
+        let level = controller.sliderVolume
+        guard level > 0 else { return "speaker.slash.fill" }
+        return level < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
     }
 
     /// Speaker button carrying the volume popover. Hover reveals the popover
@@ -371,10 +382,12 @@ struct PlaybackPill: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(controller.volume == 0 ? .secondary : .primary)
-        .help("Volume")
+        .foregroundStyle(controller.sliderVolume == 0 ? .secondary : .primary)
+        .disabled(controller.volumeSliderDisabled)
+        .help(controller.volumeSliderDisabledReason ?? String(localized: "Volume"))
         .accessibilityLabel("Volume")
-        .accessibilityValue("\(Int(controller.volume * 100)) percent")
+        .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
+        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
         .onHover { hovering in
             volumeButtonHovering = hovering
             if hovering {
@@ -405,17 +418,19 @@ struct PlaybackPill: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help(controller.volume == 0 ? "Unmute" : "Mute")
-            .accessibilityLabel(controller.volume == 0 ? "Unmute" : "Mute")
+            .disabled(controller.volumeSliderDisabled)
+            .help(muteHelpText)
+            .accessibilityLabel(muteHelpText)
 
             PillSlider(
                 volume: Binding(
-                    get: { controller.volume },
-                    set: { controller.volume = $0 }
+                    get: { controller.sliderVolume },
+                    set: { controller.sliderVolume = $0 }
                 ),
                 showsLeadingIcon: false
             )
             .frame(width: 120)
+            .disabled(controller.volumeSliderDisabled)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -429,9 +444,26 @@ struct PlaybackPill: View {
         }
     }
 
+    private var muteHelpText: String {
+        #if os(macOS)
+        if controller.dacVolumeActive {
+            return controller.dacVolumeMuted || controller.dacVolumeLevel == 0
+                ? String(localized: "Unmute") : String(localized: "Mute")
+        }
+        #endif
+        return controller.sliderVolume == 0 ? String(localized: "Unmute") : String(localized: "Mute")
+    }
+
     /// Mute restores the volume the slider sat at before it was muted, so
-    /// unmuting never blasts full scale.
+    /// unmuting never blasts full scale. While bit-perfect output owns the
+    /// device the DAC's own mute (or its minimum level) is used instead.
     private func toggleMute() {
+        #if os(macOS)
+        if controller.dacVolumeActive && !CastManager.shared.isCasting {
+            controller.toggleDacMute()
+            return
+        }
+        #endif
         if controller.volume > 0 {
             lastAudibleVolume = controller.volume
             controller.volume = 0
@@ -470,6 +502,7 @@ struct PlaybackPill: View {
                         .stroke(.white.opacity(0.10), lineWidth: 0.5)
                 }
                 .id(controller.current?.id)
+                .artworkDockRest(.pill, entry: controller.current, side: side, radius: 8)
         } else {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(.quaternary.opacity(0.6))
@@ -487,7 +520,7 @@ struct PlaybackPill: View {
     private var info: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                Text(controller.current?.title ?? "Not Playing")
+                Text(controller.current?.title ?? String(localized: "Not Playing"))
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(controller.current == nil ? .secondary : .primary)
                     .lineLimit(1)
@@ -497,7 +530,7 @@ struct PlaybackPill: View {
             }
             // Inline there is room for the title alone, as in Music.
             if !inline {
-                Text(controller.current?.artist ?? "Music you start appears here")
+                Text(controller.current?.artist ?? String(localized: "Music you start appears here"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -506,8 +539,8 @@ struct PlaybackPill: View {
     }
 
     private var miniPlayerAccessibilityLabel: String {
-        var parts = [controller.current?.title ?? "Not Playing", controller.current?.artist ?? ""]
-        if controller.current?.videoId != nil { parts.append(controller.isLiked ? "Starred" : "Not starred") }
+        var parts = [controller.current?.title ?? String(localized: "Not Playing"), controller.current?.artist ?? ""]
+        if controller.current?.videoId != nil { parts.append(controller.isLiked ? String(localized: "Starred") : String(localized: "Not starred")) }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -563,9 +596,9 @@ struct PlaybackPill: View {
     /// Spoken, the count is the whole point of the control; drawn, it would cost the
     /// pill its symmetry for something the badge already says.
     private func partyHelp(_ party: PartyStore) -> String {
-        guard party.inParty else { return "Listen together" }
+        guard party.inParty else { return String(localized: "Listen together") }
         let count = party.state.members.count
-        return count > 1 ? "Listening together · \(count)" : "Listening together"
+        return count > 1 ? String(localized: "Listening together · \(count)") : String(localized: "Listening together")
     }
 
     /// Track actions open as a native menu anchored to this button. It stays tied
@@ -573,12 +606,12 @@ struct PlaybackPill: View {
     @ViewBuilder
     private var playerActionsButton: some View {
         #if os(macOS)
-        Menu { playerActionItems } label: { playerActionLabel }
+        LazyMenu { playerActionItems } label: { playerActionLabel }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .disabled(controller.current == nil)
         #else
-        Menu { playerActionItems } label: { playerActionLabel }
+        LazyMenu { playerActionItems } label: { playerActionLabel }
             .disabled(controller.current == nil)
         #endif
     }
@@ -647,6 +680,7 @@ struct PlaybackPill: View {
         .foregroundStyle(.secondary)
         .help("Queue")
         .accessibilityLabel("Queue")
+        .modifier(QueueStateMarks(size: 6.5, outset: -1))
     }
 
     private var reduceBlur: Bool {
@@ -682,7 +716,7 @@ struct PlaybackPill: View {
     private var progressHairline: some View {
         GeometryReader { geo in
             let progress = controller.duration > 0
-                ? controller.position / controller.duration
+                ? min(max(controller.positionSecond / controller.duration, 0), 1)
                 : 0
             Capsule()
                 .fill(.tertiary)
@@ -841,6 +875,7 @@ struct PlaybackPill: View {
                 partyButton.frame(width: 40, height: 40)
             }
         }
+        .leftToRightAlways()
         .foregroundStyle(.primary)
     }
 
@@ -896,6 +931,7 @@ struct PlaybackPill: View {
             .disabled(!controller.canPlayNext || PartyStore.shared.state.controlsLocked)
             .accessibilityLabel("Next")
         }
+        .leftToRightAlways()
         .foregroundStyle(.primary)
     }
 
@@ -976,15 +1012,16 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
                 VStack(spacing: 3) {
                     if scrubbing {
                         HStack {
-                            Text(clock(controller.position))
+                            Text(clock(controller.positionSecond))
                             Spacer(minLength: 0)
-                            Text(clock(max(controller.duration - controller.position, 0), remaining: true))
+                            Text(clock(max(controller.duration - controller.positionSecond, 0), remaining: true))
                         }
                         .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundStyle(.white.opacity(0.9))
                     }
                     SlotSeekLine(
-                        progress: min(max(controller.position / controller.duration, 0), 1),
+                        progress: min(max((dragging ? controller.position : controller.positionSecond)
+                            / controller.duration, 0), 1),
                         thick: scrubbing,
                         onSeek: { fraction in
                             controller.seek(to: fraction * controller.duration)
@@ -1038,6 +1075,7 @@ private struct SlotSeekLine: View {
             )
         }
         .frame(height: 8)
+        .leftToRightAlways()
     }
 }
 #endif
@@ -1085,6 +1123,7 @@ struct PillSlider: View {
             }
             .frame(height: 14)
         }
+        .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel("Volume")
         .accessibilityValue("\(Int(volume * 100)) percent")

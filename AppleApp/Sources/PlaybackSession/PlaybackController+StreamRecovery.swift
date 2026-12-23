@@ -28,8 +28,8 @@ extension PlaybackController {
         }
         for failure in engine.drainSourceErrors() {
             let explanation = PlaybackRecoveryPolicy.renditionChanged(source: failure.source)
-                ? "The selected rendition changed; loading a fresh stream at the same position."
-                : "The audio stream failed; requesting a fresh stream."
+                ? String(localized: "The selected rendition changed; loading a fresh stream at the same position.")
+                : String(localized: "The audio stream failed; requesting a fresh stream.")
             if recoverInterruptedStream(source: failure.source, explanation: explanation) { return }
             if failure.source == loadedSourcePath { stopAfterFailedRecovery(source: failure.source) }
         }
@@ -39,7 +39,7 @@ extension PlaybackController {
             bufferedFrames: engine.outputHealth().bufferedFrames
         )
         if stalled, let source = loadedSourcePath {
-            if !recoverInterruptedStream(source: source, explanation: "The stream stopped delivering audio; requesting a fresh stream.") {
+            if !recoverInterruptedStream(source: source, explanation: String(localized: "The stream stopped delivering audio; requesting a fresh stream.")) {
                 stopAfterFailedRecovery(source: source)
             }
         }
@@ -58,7 +58,7 @@ extension PlaybackController {
         engineLoadedId = nil
         restoredStart = (entry.id, at)
         recoveryNeedsFreshResolution = true
-        lastError = "Playback could not be restored automatically. Press Play to retry."
+        lastError = String(localized: "Playback could not be restored automatically. Press Play to retry.")
         sourceDecisionNotes[entry.id] = lastError
     }
 
@@ -80,7 +80,7 @@ extension PlaybackController {
         if !NetworkQuality.shared.connected {
             deferredNetworkRecovery = (entry.id, at, playGeneration)
             state = .buffering
-            lastError = "Waiting for the network to return."
+            lastError = String(localized: "Waiting for the network to return.")
             return true
         }
         // The bridge only reports `.rendition-changed` after it has already

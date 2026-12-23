@@ -8,7 +8,7 @@ enum SettingsDeepLink {
     static let requestKey = "settings_deep_link_request"
     static let requested = Notification.Name("SettingsDeepLinkRequested")
 
-    /// Handles any settings URL, defaulting to the root group for bare or unknown pages.
+    /// Handles any settings URL, defaulting to the first page for bare or unknown pages.
     /// Hyphens and underscores are accepted so section names remain readable in URLs.
     @discardableResult
     static func handle(_ url: URL) -> Bool {
@@ -41,12 +41,18 @@ struct SettingsDeepLinkOpener: View {
 }
 #endif
 
-/// URL spelling for the Settings groups. This small lookup is shared by the
-/// scene intake and the view that scrolls to the selected group.
+/// URL spelling for the Settings pages. This small lookup is shared by the
+/// scene intake and the view that opens the page.
 enum SettingsSectionName {
     static func canonical(_ component: String) -> String? {
         let key = component.lowercased().filter { $0.isLetter || $0.isNumber }
-        let aliases = ["localmusic": "downloads", "storage": "downloads", "performance": "advanced", "miscellaneous": "playback", "audio": "audioQuality"]
+        let aliases = [
+            "localmusic": "downloads", "storage": "downloads",
+            "performance": "advanced", "miscellaneous": "playback",
+            "audio": "audioQuality", "automix": "transitions",
+            "backup": "yourData", "replay": "yourData",
+            "updates": "about", "player": "nowPlaying",
+        ]
         if let section = aliases[key] { return section }
         return SettingsView.SettingsSection.allCases.first {
             $0.rawValue.lowercased().filter { $0.isLetter || $0.isNumber } == key

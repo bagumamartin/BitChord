@@ -17,16 +17,16 @@ final class DownloadActivity {
     }
     var label: String {
         switch phase {
-        case .queued: return "Queued"
-        case .waitingForNetwork: return "Waiting for network"
-        case .waitingForWiFi: return "Waiting for Wi-Fi"
-        case .resolving: return "Finding audio"
-        case .verifying: return "Verifying recording"
+        case .queued: return String(localized: "Queued")
+        case .waitingForNetwork: return String(localized: "Waiting for network")
+        case .waitingForWiFi: return String(localized: "Waiting for Wi-Fi")
+        case .resolving: return String(localized: "Finding audio")
+        case .verifying: return String(localized: "Verifying recording")
         case .transferring:
-            return fraction.map { "Downloading \(Int($0 * 100))%" } ?? "Downloading"
-        case .saved: return "Downloaded"
-        case .failed: return "Download failed"
-        case .cancelled: return "Download cancelled"
+            return fraction.map { String(localized: "Downloading \(Int($0 * 100))%") } ?? String(localized: "Downloading")
+        case .saved: return String(localized: "Downloaded")
+        case .failed: return String(localized: "Download failed")
+        case .cancelled: return String(localized: "Download cancelled")
         }
     }
     func update(received: Int64, total: Int64?) {

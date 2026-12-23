@@ -1,4 +1,5 @@
 import SwiftUI
+import BitChordShared
 #if os(iOS)
 import UIKit
 #else
@@ -30,9 +31,44 @@ private let speedDialSourceTitles = [
 ]
 
 /// Whether a Home shelf is the one Speed Dial is drawn from.
+@MainActor
 func isSpeedDialSource(title: String) -> Bool {
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    return speedDialSourceTitles.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+    return (speedDialSourceTitles + [SpeedDialTitle.shared.learned].compactMap { $0 })
+        .contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+}
+
+/// What YouTube calls that shelf in a language not listed above, found by
+/// looking for the shelf that holds what the English one does. Asked once per
+/// language and remembered.
+@MainActor @Observable
+final class SpeedDialTitle {
+    static let shared = SpeedDialTitle()
+    private(set) var learned: String?
+    private var language: String?
+
+    func learn(from shelves: [FeedShelf]) async {
+        let current = Innertube.shared.currentLanguage
+        let key = "speed_dial_title:\(current)"
+        if language != current {
+            language = current
+            let saved = PlatformSettings.shared.getString(key: key, default: "")
+            learned = saved.isEmpty ? nil : saved
+        }
+        guard current != "en", !shelves.contains(where: { isSpeedDialSource(title: $0.title) }),
+              let english = try? await InnertubeFeed.shared.inEnglish(mixes: false),
+              let source = english.first(where: { isSpeedDialSource(title: $0.title) }) else { return }
+        let wanted = Self.ids(source)
+        let match = shelves.map { ($0, Self.ids($0).intersection(wanted).count) }.max { $0.1 < $1.1 }
+        guard current == Innertube.shared.currentLanguage,
+              let match, match.1 >= 2, match.1 * 2 >= wanted.count else { return }
+        learned = match.0.title
+        PlatformSettings.shared.putString(key: key, value: match.0.title)
+    }
+
+    private static func ids(_ shelf: FeedShelf) -> Set<String> {
+        Set(shelf.items.compactMap { $0.browseId ?? $0.videoId })
+    }
 }
 
 // MARK: - Metrics
@@ -70,23 +106,16 @@ private func speedDialTileSize(available: CGFloat, inset: CGFloat) -> CGFloat {
 struct SpeedDialShelf: View {
     let shelf: FeedShelf
     /// The heading, "Speed Dial"; `shelf` is still titled as YouTube sent it.
-    var title: String = "Speed Dial"
+    var title: String = String(localized: "Speed Dial")
     var preferTrack: Bool = true
     /// The side padding of the page the shelf sits in.
     var inset: CGFloat = 24
 
-    @Environment(PlaybackController.self) private var controller
     @State private var width: CGFloat = 0
 
-    /// The cards that are the current track, for the playing indicator.
-    private func isCurrent(_ card: ShelfCard) -> Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            FeedSectionHeader(title: title)
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            FeedSectionHeader(title: title, shelf: shelf)
             ShelfScroller(inset: inset) {
                 LazyHStack(alignment: .top, spacing: speedDialGap) {
                     ForEach(Array(shelf.items.chunked(speedDialRows).enumerated()), id: \.offset) { _, column in
@@ -95,8 +124,7 @@ struct SpeedDialShelf: View {
                                 SpeedDialTile(
                                     card: card,
                                     side: tileSide,
-                                    preferTrack: preferTrack,
-                                    showPlaying: isCurrent(card) && controller.isPlaying
+                                    preferTrack: preferTrack
                                 )
                             }
                         }
@@ -120,14 +148,14 @@ private struct SpeedDialTile: View {
     let card: ShelfCard
     let side: CGFloat
     var preferTrack: Bool = true
-    var showPlaying: Bool = false
 
     @Environment(PlaybackController.self) private var controller
     @State private var hovering = false
 
+    private var showPlaying: Bool { controller.marks.role(card.videoId) == .playing }
+
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -143,14 +171,14 @@ private struct SpeedDialTile: View {
                 .frame(height: side * 0.45)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 Text(card.title)
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .padding(.horizontal, 7)
                     .padding(.bottom, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if showPlaying {
-                    PlayingBars(color: .white)
+                if isCurrentTrack {
+                    PlayingBars(color: .white, moving: showPlaying)
                         .frame(width: 16, height: 12)
                         .padding(6)
                         .background(.black.opacity(0.52), in: Capsule())
@@ -185,9 +213,8 @@ struct SpeedDialSkeleton: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SkeletonBlock(height: 22, cornerRadius: 6)
-                .frame(width: 120)
+        VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            SectionTitleSkeleton(width: 120)
             let side = width > 0 ? speedDialTileSize(available: width, inset: inset) : 104
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: speedDialGap) {

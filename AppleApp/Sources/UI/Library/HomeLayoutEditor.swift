@@ -1,33 +1,30 @@
 import SwiftUI
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
 
-/// The listener's Home order and visibility, in one sheet: tick a row to keep
-/// it on Home, drag it by its handle to move it, and Reset puts the feed's own
-/// order back with every row on.
+/// The listener's Home order and visibility, in one sheet: tick a section to
+/// keep it on Home and drag it by its handle to move it, both at any time.
+/// Reset puts the feed's own order back with every section on.
 ///
-/// Port of upstream `HomeLayoutDialog` (HomeLayoutDialog.kt). The upstream
-/// uses a custom drag gesture against a fixed row pitch; this port uses
-/// SwiftUI's built-in `EditMode` drag-to-reorder on a `List`, which is the
-/// native interaction and is accessible without extra work. Tap a row to
-/// show or hide it; tap Edit to drag rows into a new order.
+/// Does what upstream `HomeLayoutDialog` (HomeLayoutDialog.kt) does, in the
+/// form Apple Music gives its Library editor: selection circles and reorder
+/// handles together, both the system's own.
 struct HomeLayoutEditorSheet: View {
     /// The feed as it currently stands, in the feed's own order, so the sheet
     /// can show rows the listener has never arranged and keep saved rows that
     /// have disappeared for now available to switch back on.
     let naturalSections: [HomeSectionPref]
+    /// A cover from each section, by key, so a row is recognised at a glance.
+    let artwork: [String: String]
     @Binding var isPresented: Bool
 
-        #if os(iOS)
-    @Environment(\.editMode) private var editMode
-        #endif
+    @State private var confirmsReset = false
 
     private var prefs: HomePrefs { .shared }
 
-    /// The Speed Dial switch, persisted through `HomePrefs` like the layout.
+    /// The editable merge of the saved layout and the feed's current rows.
+    private var sections: [HomeSectionPref] {
+        prefs.layout.editableSections(natural: naturalSections)
+    }
+
     private var speedDialEnabled: Binding<Bool> {
         Binding(
             get: { prefs.speedDialEnabled },
@@ -35,136 +32,171 @@ struct HomeLayoutEditorSheet: View {
         )
     }
 
-    /// The editable merge of the saved layout and the feed's current rows.
-    private var editable: [HomeSectionPref] {
-        prefs.layout.editableSections(natural: naturalSections)
-    }
-
-        #if os(iOS)
-    private var isEditing: Bool { editMode?.wrappedValue == .active }
-        #else
-    private var isEditing: Bool { false }
-        #endif
-
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach(editable) { section in
-                        HomeLayoutEditorRow(
-                            section: section,
-                            isEditing: isEditing,
-                            onToggle: { toggle(section) }
-                        )
+            list
+                .navigationTitle("Customize Home")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Reset") { confirmsReset = true }
+                            .disabled(prefs.layout.isDefault)
+                            .confirmationDialog("Reset to Default", isPresented: $confirmsReset) {
+                                Button("Reset to Default", role: .destructive) {
+                                    withAnimation { prefs.resetLayout() }
+                                }
+                            } message: {
+                                Text("Every section comes back, in its original order.")
+                            }
                     }
-                    .onMove { source, destination in
-                        move(source: source, destination: destination)
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isPresented = false }
                     }
-                } header: {
-                    Text("Sections")
-                } footer: {
-        #if os(iOS)
-                    Text("Tap a row to show or hide it. Tap Edit to drag rows into a new order.")
-        #else
-                    Text("Click a row to show or hide it. Drag rows to reorder them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-        #endif
                 }
-                Section {
-                    Toggle("Speed Dial", isOn: speedDialEnabled)
-                } footer: {
-                    Text("Show YouTube's Listen again shelf as a grid on Home.")
-        #if os(macOS)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-        #endif
-                }
-            }
-            .navigationTitle("Customize Home")
-        #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-        #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { isPresented = false }
-                }
-        #if os(iOS)
-                ToolbarItem(placement: .primaryAction) {
-                    EditButton()
-                }
-        #endif
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button("Reset to Default") {
-                    prefs.resetLayout()
-                }
-                .disabled(prefs.layout.isDefault)
-                .buttonStyle(.bordered)
-                .padding()
-            }
         }
+        .sensoryFeedback(.selection, trigger: prefs.layout)
         #if os(iOS)
-        .presentationDetents([.medium, .large])
+        // Full height: the list is long, and dragging a row needs the room.
+        .presentationDetents([.large])
         #else
         // A sheet sizes to its content on the Mac; give the list a window.
-        .frame(minWidth: 420, minHeight: 360)
+        .frame(width: 440, height: 560)
         #endif
     }
 
-    private func toggle(_ section: HomeSectionPref) {
-        let current = prefs.layout.editableSections(natural: naturalSections)
-        let updated = current.map { row in
-            row.key == section.key
-                ? HomeSectionPref(key: row.key, title: row.title, visible: !row.visible)
-                : row
+    #if os(iOS)
+    private var list: some View {
+        List(selection: visibleKeys) {
+            Section {
+                ForEach(sections) { section in
+                    HomeLayoutEditorRow(section: section, artworkUrl: artwork[section.key])
+                        // Its own background, or a ticked row is also tinted.
+                        .listRowBackground(Color(.secondarySystemGroupedBackground))
+                }
+                .onMove(perform: move)
+            } header: {
+                Text("Choose what appears on Home, and drag to change the order.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .textCase(nil)
+                    .padding(.bottom, 6)
+            }
+            speedDial.selectionDisabled()
         }
+        .environment(\.editMode, .constant(.active))
+    }
+
+    /// The ticked rows are the ones Home shows.
+    private var visibleKeys: Binding<Set<String>> {
+        Binding(
+            get: { Set(sections.filter(\.visible).map(\.key)) },
+            set: { keys in show { keys.contains($0.key) } }
+        )
+    }
+    #else
+    private var list: some View {
+        List {
+            Section {
+                ForEach(sections) { section in
+                    HStack {
+                        Toggle(isOn: Binding(
+                            get: { section.visible },
+                            set: { on in show { $0.key == section.key ? on : $0.visible } }
+                        )) {
+                            HomeLayoutEditorRow(section: section, artworkUrl: artwork[section.key])
+                        }
+                        .toggleStyle(.checkbox)
+                        Spacer(minLength: 12)
+                        Image(systemName: "line.3.horizontal")
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .onMove(perform: move)
+            } header: {
+                Text("Choose what appears on Home, and drag to change the order.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 4)
+            }
+            speedDial
+        }
+    }
+    #endif
+
+    private var speedDial: some View {
+        Section {
+            Toggle("Speed Dial", isOn: speedDialEnabled)
+        } footer: {
+            Text("Show YouTube's Listen again shelf as a grid on Home.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func show(_ visible: (HomeSectionPref) -> Bool) {
+        let rows = sections
+        let updated = rows.map { HomeSectionPref(key: $0.key, title: $0.title, visible: visible($0)) }
+        // The list writes its selection back when it appears; that is not a
+        // choice, and saving it would pin today's order.
+        guard updated != rows else { return }
         prefs.setLayout(HomeLayout(sections: updated))
     }
 
     private func move(source: IndexSet, destination: Int) {
-        var current = prefs.layout.editableSections(natural: naturalSections)
-        current.move(fromOffsets: source, toOffset: destination)
-        prefs.setLayout(HomeLayout(sections: current))
+        var rows = sections
+        rows.move(fromOffsets: source, toOffset: destination)
+        guard rows != sections else { return }
+        prefs.setLayout(HomeLayout(sections: rows))
     }
 }
 
-/// One row of the Home layout editor: a visibility toggle and the section's
-/// title. In edit mode the row becomes a drag handle for reordering.
+/// One section: a cover from it, or its symbol, and its title.
 private struct HomeLayoutEditorRow: View {
     let section: HomeSectionPref
-    let isEditing: Bool
-    let onToggle: () -> Void
+    let artworkUrl: String?
+
+    #if os(iOS)
+    private static let side: CGFloat = 40
+    #else
+    private static let side: CGFloat = 32
+    #endif
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: section.visible ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(section.visible ? Color.accentColor : .secondary)
-                .font(.title3)
-            Text(section.title)
-                .foregroundStyle(section.visible ? .primary : .secondary)
-                .lineLimit(1)
-            Spacer()
-            if !section.visible {
-                Text("Hidden")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            thumbnail
+                .frame(width: Self.side, height: Self.side)
+                .clipShape(.rect(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+            Text(section.title.localizedLabel)
+                .lineLimit(2)
         }
-        .contentShape(.rect)
-        .onTapGesture {
-            guard !isEditing else { return }
-            onToggle()
+        .opacity(section.visible ? 1 : 0.45)
+        .animation(.easeOut(duration: 0.15), value: section.visible)
+    }
+
+    @ViewBuilder
+    private var thumbnail: some View {
+        if let artworkUrl {
+            ArtworkView(url: artworkUrl, data: nil, side: Self.side)
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: Self.side * 0.42, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.quaternary)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(section.title)
-        .accessibilityValue(section.visible ? "Shown" : "Hidden")
-        .accessibilityHint(
-            isEditing
-                ? "Drag to reorder"
-                : (section.visible ? "Tap to hide on Home" : "Tap to show on Home")
-        )
-        .accessibilityAddTraits(isEditing ? [] : .isButton)
+    }
+
+    private var symbol: String {
+        switch section.key {
+        case HomeLayout.topPicks: "sparkles"
+        case HomeLayout.findYourMood: "face.smiling"
+        case HomeLayout.recents: "clock"
+        default: "square.stack"
+        }
     }
 }
 

@@ -50,7 +50,7 @@ struct MoodGenrePlaylistsView: View {
                                         } label: {
                                             HStack(spacing: 2) {
                                                 Text("Show all")
-                                                Image(systemName: "chevron.right")
+                                                Image(systemName: "chevron.forward")
                                                     .font(.caption.weight(.semibold))
                                             }
                                             .font(.callout)

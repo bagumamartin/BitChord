@@ -121,7 +121,7 @@ extension PlaybackController {
     }
 
     func tasteScores(_ entries: [QueueEntry], transitionFits: [Int: Double] = [:]) -> [Double] {
-        let taste = ListeningStore.shared.summary(includeGenres: true)
+        let taste = ListeningStore.shared.taste()
         let lastPlayed = ListeningStore.shared.lastPlayedByTrack()
         let now = Date().timeIntervalSince1970 * 1000
         return entries.enumerated().map { index, entry in
@@ -164,6 +164,9 @@ extension PlaybackController {
         // resolves a stream: it analyzes only local or completed cached files.
         let fallback = tasteScores(snapshot)
         sequencingTask = Task(priority: .utility) { [weak self] in
+            // Let the song start first; it decides about songs minutes away.
+            try? await Task.sleep(for: .seconds(6))
+            if Task.isCancelled { return }
             var transitionFits: [Int: Double] = [:]
             var analyzedChain: [Int] = []
             var analyzedTracks = 0
@@ -363,11 +366,41 @@ extension PlaybackController {
         guard let current else { return }
         let speed = PlatformSettings.shared.getFloat(key: "playback_speed", default: 1)
         let videoId = current.source.hasPrefix("yt:") ? String(current.source.dropFirst(3)) : nil
+        let quality = discordAudioQualityLine()
+        lastDiscordQualityLine = quality
         DiscordGateway.shared.updatePresence(
             title: current.title, artist: current.artist, album: current.albumName,
             positionMs: Swift.Int64(position * 1000), durationMs: Swift.Int64(duration * 1000),
-            speed: speed, videoId: videoId
+            speed: speed, videoId: videoId, artworkUrl: current.thumbnailUrl, audioQuality: quality
         )
+    }
+
+    /// The Discord audio-quality line for what is actually playing, or nil when
+    /// the setting is off, the stream is ordinary lossy, or nothing is known.
+    /// Reads the decoder's measured figures, so a lossy fallback cannot keep
+    /// calling itself Lossless.
+    func discordAudioQualityLine() -> String? {
+        guard PlatformSettings.shared.getBoolean(key: "discord_show_audio_quality", default: true) else { return nil }
+        guard let nerd else { return nil }
+        return DiscordAudioQuality.line(
+            codec: nerd.codec,
+            bitrateKbps: UInt(nerd.kbps),
+            sampleRateHz: UInt(nerd.sampleRate),
+            channels: UInt(nerd.channels),
+            bitDepth: UInt(nerd.bitDepth)
+        )
+    }
+
+    /// Re-pushes the presence when the measured quality line changes mid-track
+    /// — a lossless upgrade landing, or a fallback dropping to lossy. Called
+    /// from the tick loop after the nerd stats refresh; no-ops when the line is
+    /// unchanged so the periodic sampler does not spam the gateway.
+    func republishPresenceIfQualityChanged() {
+        guard PlatformSettings.shared.getBoolean(key: "discord_rpc_enabled", default: true) else { return }
+        guard state == .playing else { return }
+        let line = discordAudioQualityLine()
+        guard line != lastDiscordQualityLine else { return }
+        publishPresence()
     }
 
     // ---- Quality upgrade / Automix UI state ---------------------------------

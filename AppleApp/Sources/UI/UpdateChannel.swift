@@ -36,17 +36,17 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .stable: return "Stable"
-        case .nightly: return "Nightly"
+        case .stable: return String(localized: "Stable")
+        case .nightly: return String(localized: "Nightly")
         }
     }
 
     var detail: String {
         switch self {
         case .stable:
-            return "Reviewed releases. Updates arrive only when a full release is published."
+            return String(localized: "Finished releases only.")
         case .nightly:
-            return "Early access prereleases from the Nightly branch. Newer, but less tested."
+            return String(localized: "New features early, with less testing.")
         }
     }
 }

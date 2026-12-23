@@ -17,16 +17,19 @@ import BitChordShared
 enum MoodStation {
     /// Starts `mood`'s station on `controller`, reporting a failure on
     /// `toast`. Returns once the queue is with the player.
-    static func play(_ mood: FindYourMood, controller: PlaybackController, toast: ToastCenter) async {
+    ///
+    /// [genreHints] are the listener's own top genres, steering the station
+    /// toward their scene alongside the region hints.
+    static func play(_ mood: FindYourMood, controller: PlaybackController, toast: ToastCenter, genreHints: [String] = []) async {
         do {
-            let entries = try await stationQueue(for: mood)
+            let entries = try await stationQueue(for: mood, genreHints: genreHints)
             guard !entries.isEmpty else {
-                toast.show("No playlists for this mood right now")
+                toast.show(String(localized: "No playlists for this mood right now"))
                 return
             }
             controller.play(
                 entries,
-                context: mood.displayName,
+                context: mood.displayName.localizedLabel,
                 contextID: mood.rawValue,
                 shuffleRequested: true,
                 shuffleStart: true
@@ -34,7 +37,7 @@ enum MoodStation {
         } catch {
             DebugLog.shared.d(message: "mood station \(mood.displayName) failed: \(error)")
             AuthController.reportIfSessionExpired(error)
-            toast.show("Couldn't play this mood")
+            toast.show(String(localized: "Couldn't play this mood"))
         }
     }
 
@@ -57,7 +60,11 @@ enum MoodStation {
     /// The mood's station: up to `playlistsPerStation` of the best-scoring
     /// shelf's playlists, fetched together, de-duplicated by video and
     /// shuffled into one queue of at most `stationSize` tracks.
-    private static func stationQueue(for mood: FindYourMood) async throws -> [QueueEntry] {
+    ///
+    /// The score blends the mood's scene words, the listener's region hints,
+    /// and the listener's own top genres from this month's Replay — upstream's
+    /// `moodQueue` scores `pick.hints` the same way.
+    private static func stationQueue(for mood: FindYourMood, genreHints: [String] = []) async throws -> [QueueEntry] {
         let shelves = try await InnertubeFeed.shared.moodGenreShelves(
             browseId: FindYourMood.categoryBrowseId,
             params: await currentCategoryParams(for: mood) ?? mood.params
@@ -66,7 +73,7 @@ enum MoodStation {
             shelf.items.filter { $0.browseId?.hasPrefix("VL") == true }
         }
         let candidates = shelves.filter { !playlists($0).isEmpty }
-        let hints = regionHints
+        let hints = (regionHints + genreHints.map { $0.lowercased() }).distinct()
         let score: (FeedShelf) -> Int = { shelf in
             let title = shelf.title.lowercased()
             let scene = shelfWords[mood] ?? []
@@ -165,4 +172,12 @@ enum MoodStation {
     /// Upstream `MOOD_PLAYLISTS` and `MOOD_QUEUE` (TopPicks.kt).
     private static let playlistsPerStation = 3
     private static let stationSize = 60
+}
+
+private extension Array where Element == String {
+    /// Order-preserving distinct, for blending hint lists.
+    func distinct() -> [String] {
+        var seen = Set<String>()
+        return filter { seen.insert($0).inserted }
+    }
 }

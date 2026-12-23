@@ -17,24 +17,24 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 cd "$repo/native-core" || exit 2
 
-cargo test --lib analyzer::plan::tests::effect_earned_only_for_a_real_clash || exit 1
-cargo test --lib analyzer::plan::tests::a_five_percent_gap_keeps_the_analysed_blend || exit 1
-cargo test --lib analyzer::plan::tests::a_true_beatmatch_still_blends || exit 1
-cargo test --lib analyzer::plan::tests::mismatched_tempos_get_a_dj_technique_not_a_fade || exit 1
-cargo test --lib analyzer::plan::tests::a_spent_effect_budget_keeps_the_blend || exit 1
+cargo test --lib effect_earned_only_for_a_real_clash || exit 1
+cargo test --lib a_five_percent_gap_keeps_the_analysed_blend || exit 1
+cargo test --lib a_true_beatmatch_still_blends || exit 1
+cargo test --lib mismatched_tempos_get_a_dj_technique_not_a_fade || exit 1
+cargo test --lib a_spent_effect_budget_keeps_the_blend || exit 1
 # E-2: a cold ending keeps its phrase and holds the final chord at unity.
-cargo test --lib analyzer::plan::tests::pair_five_keeps_its_phrase_and_holds_the_final_chord || exit 1
-cargo test --lib analyzer::plan::tests::a_cold_ending_keeps_its_effect_inside_the_decay || exit 1
+cargo test --lib pair_five_keeps_its_phrase_and_holds_the_final_chord || exit 1
+cargo test --lib a_cold_ending_keeps_its_effect_inside_the_decay || exit 1
 
 # B: the rendered handover. Every style is mixed through the production gain
 # curves, the arm-time prime and the real effect, and the floor is checked in
 # numbers rather than left to a listen.
-ramp="$(cargo test --lib mixer::tests::mix_into_ramps_between_chunk_targets 2>&1)" || {
+ramp="$(cargo test --lib mix_into_ramps_between_chunk_targets 2>&1)" || {
   echo "$ramp" | tail -20
   exit 1
 }
 echo "ok   the fade gain walks between chunk targets, no step"
-handover="$(cargo test --lib mixer::tests::every_style_has_no_hole_at_the_handover -- --nocapture 2>&1)" || {
+handover="$(cargo test --lib every_style_has_no_hole_at_the_handover -- --nocapture 2>&1)" || {
   echo "$handover" | tail -30
   exit 1
 }
@@ -44,7 +44,7 @@ echo "ok   every style holds the +/−200 ms floor and the 3 s level"
 # E-2: the cold-ending hold, rendered through the production gain curves. The
 # chord has to be struck at unity and the incoming has to be under it, not a
 # +3 dB bump.
-cold="$(cargo test --lib mixer::tests::a_cold_ending -- --nocapture 2>&1)" || {
+cold="$(cargo test --lib a_cold_ending -- --nocapture 2>&1)" || {
   echo "$cold" | tail -30
   exit 1
 }
@@ -53,12 +53,12 @@ echo "ok   a cold ending holds its chord at unity with the incoming underneath"
 
 # G: the match is applied before the incoming's first audible frame, and a
 # correlated DjBlend (same kicks, independent noise) keeps the 3 s gate.
-match="$(cargo test --lib mixer::tests::a_transition_match_is_settled -- --nocapture 2>&1)" || {
+match="$(cargo test --lib a_transition_match_is_settled -- --nocapture 2>&1)" || {
   echo "$match" | tail -20
   exit 1
 }
 echo "ok   the transition match is settled before the first audible frame"
-correlated="$(cargo test --lib mixer::tests::a_correlated_dj_blend -- --nocapture 2>&1)" || {
+correlated="$(cargo test --lib a_correlated_dj_blend -- --nocapture 2>&1)" || {
   echo "$correlated" | tail -25
   exit 1
 }
@@ -78,6 +78,14 @@ echo "ok   edge detection trims a relative fade tail and keeps quiet music"
 corpus="${AUTOMIX_CORPUS:-$HOME/Library/Caches/BitChord/audio}"
 if [ ! -d "$corpus" ]; then
   echo "automix: plan-order checks passed; no corpus at $corpus"
+  exit 0
+fi
+# The scorecard judges variety over exactly 50 pairs, so a smaller cache says
+# nothing about it either way. Said out loud: this is not a pass.
+songs="$(find "$corpus" -maxdepth 1 -name '*.m4a' | wc -l | tr -d ' ')"
+if [ "$songs" -lt 51 ]; then
+  echo "automix: plan-order checks passed"
+  echo "SKIPPED corpus scorecard: needs 51 cached songs, found $songs in $corpus"
   exit 0
 fi
 

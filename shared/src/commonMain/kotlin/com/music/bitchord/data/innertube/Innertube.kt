@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.PlaylistPrivacy
+import com.music.bitchord.data.model.RecapPage
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.Volatile
 import com.music.bitchord.data.http.HttpStatusException
 import kotlin.time.Clock
 import kotlinx.io.IOException
@@ -103,6 +105,49 @@ object Innertube {
     private val visitorDataIsSessionBound: Boolean get() = sessionState.load().visitorBound
     private val scope: SessionScope? get() = sessionState.load().scope
     private val channelOverride: ChannelSelection? get() = sessionState.load().channel
+
+    // ---- Locale ------------------------------------------------------------
+    //
+    // The listener's language and region, set from Swift at launch and when
+    // the app language changes. Upstream reads the JVM default locale; the
+    // Apple app has its own per-app language setting that can differ from the
+    // system's, so Swift pushes both the app language tag and the device
+    // region code here. Defaults are en/US, matching what the hard-coded
+    // values were before this existed.
+
+    /** The app's BCP-47 language tag ("de", "zh-Hant", "en-US", ...), or null
+     *  to follow the system. Set from Swift. */
+    @Volatile
+    var appLanguageTag: String? = null
+
+    /** The device region as an ISO 3166-1 alpha-2 code ("DE", "JP", ...), or
+     *  null when unknown. Set from Swift alongside [appLanguageTag]. */
+    @Volatile
+    var appRegionCode: String? = null
+
+    /** The normalized app tag: script-preserving for Chinese, base language
+     *  otherwise. Falls back to "en". */
+    val currentLocaleTag: String
+        get() = com.music.bitchord.data.LocaleTags.normalizeAppTag(appLanguageTag)
+
+    /** What YouTube Music wants as `hl` in the Innertube context: English for
+     *  a language [PageWords] cannot read back. */
+    val currentLanguage: String
+        get() = com.music.bitchord.data.LocaleTags.ytHl(currentLocaleTag)
+            .takeIf(PageWords::supports) ?: "en"
+
+    /** The `gl` for browse and next: the device region when known, else the
+     *  language's own guess. */
+    val currentRegion: String
+        get() = com.music.bitchord.data.LocaleTags.ytGl(currentLocaleTag, appRegionCode)
+
+    /** The `gl` for search, where null sends none and lets YouTube place us. */
+    val searchRegion: String?
+        get() = com.music.bitchord.data.LocaleTags.ytSearchGl(currentLocaleTag)
+
+    /** The Accept-Language header for the music.youtube.com shell fetch. */
+    val acceptLanguageHeader: String
+        get() = com.music.bitchord.data.LocaleTags.acceptLanguage(currentLocaleTag)
 
     private fun sessionChanged() {
         com.music.bitchord.data.LikeState.clear()
@@ -377,7 +422,7 @@ object Innertube {
             "$MUSIC_ORIGIN/",
             headers = buildMap {
                 put("User-Agent", WEB_USER_AGENT)
-                put("Accept-Language", "en-US,en;q=0.9")
+                put("Accept-Language", acceptLanguageHeader)
                 put("Cookie", session)
                 sapisidFrom(session)?.let { put("Authorization", sapisidHash(it)) }
             },
@@ -437,7 +482,7 @@ object Innertube {
     }
 
     suspend fun search(query: String, params: String? = null): JsonObject =
-        postMusic("search") {
+        postMusic("search", gl = searchRegion, sendRegion = searchRegion != null) {
             put("query", query)
             params?.let { put("params", it) }
         }
@@ -450,6 +495,8 @@ object Innertube {
     suspend fun searchContinuation(token: String): JsonObject = postMusic(
         endpoint = "search",
         query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
+        gl = searchRegion,
+        sendRegion = searchRegion != null,
     ) {
         put("continuation", token)
     }
@@ -469,6 +516,8 @@ object Innertube {
     suspend fun searchTypeahead(query: String): JsonObject = postMusic(
         endpoint = "search",
         anonymous = true,
+        gl = searchRegion,
+        sendRegion = searchRegion != null,
     ) {
         put("query", query)
     }
@@ -478,12 +527,58 @@ object Innertube {
      * charts (`FEmusic_charts`), new releases (`FEmusic_new_releases`) and
      * detail pages are all this one endpoint with a different id, upstream's
      * `browse` verbatim. Works as a guest.
+     *
+     * [hl] and [gl] override the request's language and region. A caller whose
+     * parsing matches English text in the response (mood category names, shelf
+     * scene words) passes `hl = "en"` so the server answers in the language the
+     * parser expects, while [gl] still carries the listener's real region.
      */
-    suspend fun browse(browseId: String, params: String? = null): JsonObject =
-        postMusic("browse", requireIdentity = browseId in PERSONAL_BROWSE) {
+    suspend fun browse(
+        browseId: String,
+        params: String? = null,
+        hl: String? = null,
+        gl: String? = null,
+    ): JsonObject =
+        postMusic("browse", requireIdentity = browseId in PERSONAL_BROWSE, hl = hl, gl = gl) {
             put("browseId", browseId)
             params?.let { put("params", it) }
         }
+
+    /**
+     * A playlist or album page, asked for again when YouTube answers with
+     * nothing in it.
+     *
+     * Some public playlists — the year's "Hits of" set that Recap offers among
+     * them — come back to a signed-in listener as a bare 200 with no page at
+     * all: no header, no songs, no error. The same request is then made as the
+     * same listener without naming a region, then naming the one they are all
+     * published in, and only then as the public page, which is the same list.
+     */
+    suspend fun browseCollection(
+        browseId: String,
+        params: String? = null,
+        /** Told what came back when it was not the page. */
+        note: (String) -> Unit = {},
+    ): JsonObject {
+        val first = browse(browseId, params)
+        if (!browseId.startsWith("VL") || InnertubeParser.hasCollection(first)) return first
+        note("came back empty (${first.keys.joinToString(",")}; ${InnertubeParser.outline(first)})")
+        val again: List<Pair<String, suspend () -> JsonObject>> = listOf(
+            "no region" to { postMusic("browse", sendRegion = false) { put("browseId", browseId); params?.let { put("params", it) } } },
+            "US" to { browse(browseId, params, gl = "US") },
+            "public" to { postMusic("browse", anonymous = true) { put("browseId", browseId); params?.let { put("params", it) } } },
+        )
+        for ((how, ask) in again) {
+            val response = try { ask() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                note("$how: ${e::class.simpleName}")
+                continue
+            }
+            val found = InnertubeParser.hasCollection(response)
+            note("$how: ${if (found) "found" else "empty"}")
+            if (found) return response
+        }
+        return first
+    }
 
     /**
      * The next page of a paged browse response — playlists come back roughly
@@ -527,6 +622,33 @@ object Innertube {
     }
 
     private val WEB_ACCOUNTS_LIST_CLIENT = ClientOverride(
+        name = "WEB",
+        version = "2.20260708.00.00",
+        headerId = "1",
+    )
+
+    /**
+     * The listener's own Recaps page (`FErecap_landing`) on www.youtube.com.
+     *
+     * Like [accountsList] this is the WEB client against YT_BASE with the
+     * YouTube origin, but unlike it the request **is** bound to the active
+     * identity: brand channels have their own Recaps, and an unscoped request
+     * would answer with the personal channel's. The `params` value is the
+     * exact string the web client sends; [InnertubeParser.parseRecap] reads
+     * the answer.
+     */
+    suspend fun recapLanding(): JsonObject = postMusic(
+        endpoint = "browse",
+        requireIdentity = true,
+        clientOverride = WEB_RECAP_CLIENT,
+        apiBase = YT_BASE,
+        origin = YOUTUBE_ORIGIN,
+    ) {
+        put("browseId", "FErecap_landing")
+        put("params", "kgsCEAE%3D")
+    }
+
+    private val WEB_RECAP_CLIENT = ClientOverride(
         name = "WEB",
         version = "2.20260708.00.00",
         headerId = "1",
@@ -1110,8 +1232,7 @@ object Innertube {
     }
 
     private val PERSONAL_BROWSE = setOf("FEmusic_history", "FEmusic_liked_videos", "FEmusic_liked_playlists",
-        "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_mixed_for_you",
-        "FEmusic_listening_review")
+        "FEmusic_liked_albums", "FEmusic_library_corpus_track_artists", "FEmusic_library_corpus_artists", "FEmusic_mixed_for_you")
 
     private val SAFE_MUSIC_READS = setOf("browse", "search", "music/get_search_suggestions", "account/account_menu", "account/accounts_list", "next", "player", "get_transcript")
 
@@ -1125,6 +1246,12 @@ object Innertube {
         clientOverride: ClientOverride? = null,
         apiBase: String = MUSIC_BASE,
         origin: String = MUSIC_ORIGIN,
+        /** The `hl` to ask in; the app's own language when null. */
+        hl: String? = null,
+        /** The context's `gl`; the app's own region when null, none when
+         *  [sendRegion] is false. */
+        gl: String? = null,
+        sendRegion: Boolean = true,
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
         val generation = sessionGeneration
@@ -1134,13 +1261,15 @@ object Innertube {
         val clientVersion = clientOverride?.version ?: session.clientVersion
         val safeRead = endpoint in SAFE_MUSIC_READS
         if ((!safeRead || requireIdentity) && session.cookie == null) throw NotSignedInException()
+        val requestHl = hl ?: currentLanguage
+        val requestGl = if (!sendRegion) null else (gl ?: currentRegion)
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
                     put("clientName", clientOverride?.name ?: "WEB_REMIX")
                     put("clientVersion", clientVersion)
-                    put("hl", "en")
-                    put("gl", "US")
+                    put("hl", requestHl)
+                    requestGl?.let { put("gl", it) }
                     session.visitor?.let { put("visitorData", it) }
                 }
                 putJsonObject("user") {
@@ -1195,6 +1324,9 @@ object Innertube {
                         clientOverride = clientOverride,
                         apiBase = apiBase,
                         origin = origin,
+                        hl = hl,
+                        gl = gl,
+                        sendRegion = sendRegion,
                         bodyExtras = bodyExtras,
                     )
                 }

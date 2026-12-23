@@ -61,15 +61,15 @@ enum LyricShareVideoExportError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .noTimedLines:
-            return "No timed lyrics to export."
+            return String(localized: "No timed lyrics to export.")
         case .audioNotReadable:
-            return "The audio file could not be read."
+            return String(localized: "The audio file could not be read.")
         case .writerSetupFailed:
-            return "The video writer could not be started."
+            return String(localized: "The video writer could not be started.")
         case .pixelBufferPoolUnavailable:
-            return "The frame buffer could not be allocated."
+            return String(localized: "The frame buffer could not be allocated.")
         case .frameRenderFailed:
-            return "A video frame could not be rendered."
+            return String(localized: "A video frame could not be rendered.")
         }
     }
 }

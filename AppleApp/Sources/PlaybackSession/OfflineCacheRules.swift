@@ -46,5 +46,5 @@ enum DownloadRetryPolicy {
 
 enum OfflinePlaybackRules {
     static let settingKey = "offline_playback"
-    static let unavailableMessage = "Offline playback is on, and this track has no downloaded or cached audio. Connect to the internet or turn off Play saved audio only."
+    static let unavailableMessage = String(localized: "Offline playback is on, and this track has no downloaded or cached audio. Connect to the internet or turn off Play saved audio only.")
 }

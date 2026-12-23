@@ -106,7 +106,7 @@ struct PartyMembersSheet: View {
     static func title(for party: PartyStore) -> String {
         let host = party.state.members.first { $0.isHost }?.name ?? ""
         let first = host.split(separator: " ").first.map(String.init) ?? ""
-        return first.isEmpty ? "Listening together" : "\(first)’s Jam"
+        return first.isEmpty ? String(localized: "Listening together") : String(localized: "\(first)’s Jam")
     }
 }
 
