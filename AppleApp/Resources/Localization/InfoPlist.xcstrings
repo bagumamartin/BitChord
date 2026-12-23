@@ -6,109 +6,127 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord uses the local network to find your other devices for BitChord Connect remote control and playback handoff."
+            "value": "BitChord uses the local network to find your other devices, Cast speakers and TVs, and the music servers you add."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord verwendet das lokale Netzwerk, um deine anderen Geräte für die Fernsteuerung und Wiedergabeübergabe mit BitChord Connect zu finden."
+            "value": "BitChord verwendet das lokale Netzwerk, um deine anderen Geräte, Cast-Lautsprecher und Fernseher sowie die von dir hinzugefügten Musikserver zu finden."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord usa la red local para encontrar tus otros dispositivos y ofrecer el control remoto y la transferencia de reproducción de BitChord Connect."
+            "value": "BitChord usa la red local para encontrar tus otros dispositivos, altavoces y televisores con Cast, y los servidores de música que añadas."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord utilise le réseau local pour trouver vos autres appareils, afin de permettre le contrôle à distance et le transfert de lecture avec BitChord Connect."
+            "value": "BitChord utilise le réseau local pour trouver vos autres appareils, les enceintes et téléviseurs Cast, ainsi que les serveurs de musique que vous ajoutez."
           }
         },
         "he": {
           "stringUnit": {
             "state": "translated",
-            "value": "‏BitChord משתמש ברשת המקומית כדי למצוא את המכשירים האחרים שלך לשליטה מרחוק ולהעברת השמעה עם BitChord Connect."
+            "value": "‏BitChord משתמש ברשת המקומית כדי למצוא את המכשירים האחרים שלך, רמקולים וטלוויזיות עם Cast, ואת שרתי המוזיקה שהוספת."
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord Connect से रिमोट कंट्रोल और प्लेबैक हैंडऑफ़ के लिए, BitChord लोकल नेटवर्क पर आपके दूसरे डिवाइस ढूँढता है।"
+            "value": "BitChord आपके दूसरे डिवाइस, Cast स्पीकर और टीवी, और आपके जोड़े गए म्यूज़िक सर्वर ढूँढने के लिए लोकल नेटवर्क का इस्तेमाल करता है।"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord menggunakan jaringan lokal untuk menemukan perangkat Anda yang lain guna kontrol jarak jauh dan pengalihan pemutaran BitChord Connect."
+            "value": "BitChord menggunakan jaringan lokal untuk menemukan perangkat Anda yang lain, speaker dan TV Cast, serta server musik yang Anda tambahkan."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord usa la rete locale per trovare gli altri tuoi dispositivi e consentire il controllo remoto e il passaggio della riproduzione con BitChord Connect."
+            "value": "BitChord usa la rete locale per trovare gli altri tuoi dispositivi, gli altoparlanti e le TV Cast e i server musicali che aggiungi."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChordはローカルネットワークを使ってほかのデバイスを見つけ、BitChord Connectのリモート操作や再生の引き継ぎに利用します。"
+            "value": "BitChordはローカルネットワークを使って、ほかのデバイス、Cast対応のスピーカーやテレビ、追加した音楽サーバを見つけます。"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord używa sieci lokalnej, aby znaleźć inne Twoje urządzenia na potrzeby zdalnego sterowania i przekazywania odtwarzania w BitChord Connect."
+            "value": "BitChord używa sieci lokalnej, aby znaleźć inne Twoje urządzenia, głośniki i telewizory Cast oraz dodane przez Ciebie serwery muzyki."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O BitChord usa a rede local para encontrar seus outros dispositivos e permitir o controle remoto e a transferência de reprodução do BitChord Connect."
+            "value": "O BitChord usa a rede local para encontrar seus outros dispositivos, alto-falantes e TVs com Cast e os servidores de música que você adicionar."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord использует локальную сеть, чтобы находить другие ваши устройства для удалённого управления и передачи воспроизведения через BitChord Connect."
+            "value": "BitChord использует локальную сеть, чтобы находить другие ваши устройства, колонки и телевизоры с Cast, а также добавленные вами музыкальные серверы."
           }
         },
         "th": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord ใช้เครือข่ายภายในเพื่อค้นหาอุปกรณ์อื่นของคุณสำหรับการควบคุมระยะไกลและการส่งต่อการเล่นด้วย BitChord Connect"
+            "value": "BitChord ใช้เครือข่ายภายในเพื่อค้นหาอุปกรณ์อื่นของคุณ ลำโพงและทีวีที่รองรับ Cast รวมถึงเซิร์ฟเวอร์เพลงที่คุณเพิ่ม"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord, BitChord Connect ile uzaktan denetim ve çalmayı aktarma için diğer aygıtlarınızı bulmak üzere yerel ağı kullanır."
+            "value": "BitChord; diğer aygıtlarınızı, Cast hoparlörlerini ve televizyonlarını ve eklediğiniz müzik sunucularını bulmak için yerel ağı kullanır."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord dùng mạng cục bộ để tìm các thiết bị khác của bạn, phục vụ điều khiển từ xa và chuyển phát qua BitChord Connect."
+            "value": "BitChord dùng mạng cục bộ để tìm các thiết bị khác của bạn, loa và TV hỗ trợ Cast, cùng các máy chủ nhạc bạn thêm."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord 使用本地网络查找你的其他设备，以便通过 BitChord Connect 进行远程控制和播放接力。"
+            "value": "BitChord 使用本地网络查找你的其他设备、支持 Cast 的扬声器和电视，以及你添加的音乐服务器。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord 使用本地網路尋找你的其他裝置，以便透過 BitChord Connect 進行遠端控制和播放接力。"
+            "value": "BitChord 使用本地網路尋找你的其他裝置、支援 Cast 的揚聲器和電視，以及你加入的音樂伺服器。"
           }
         },
         "zh-HK": {
           "stringUnit": {
             "state": "translated",
-            "value": "BitChord 使用本地網路尋找你的其他裝置，以便透過 BitChord Connect 進行遠端控制和播放接力。"
+            "value": "BitChord 使用本地網路尋找你的其他裝置、支援 Cast 的揚聲器和電視，以及你加入的音樂伺服器。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord는 로컬 네트워크를 사용하여 사용자의 다른 기기, Cast 스피커 및 TV, 추가한 음악 서버를 찾습니다."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord använder det lokala nätverket för att hitta dina andra enheter, Cast-högtalare och tv-apparater samt de musikservrar du lägger till."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord از شبکهٔ محلی برای یافتن دستگاه‌های دیگر شما، بلندگوها و تلویزیون‌های Cast و سرورهای موسیقی‌ای که اضافه می‌کنید استفاده می‌کند."
           }
         }
       }
@@ -222,6 +240,24 @@
             "state": "translated",
             "value": "BitChord 使用耳機的運動資料，讓空間音效在你轉頭時保持原位。"
           }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord는 고개를 돌려도 공간 효과가 제자리에 유지되도록 헤드폰의 움직임을 사용합니다."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord använder hörlurarnas rörelser för att hålla rumseffekten på plats när du vrider på huvudet."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord از حرکت هدفون استفاده می‌کند تا وقتی سرتان را می‌چرخانید جلوهٔ فضایی سر جای خود بماند."
+          }
         }
       }
     },
@@ -334,6 +370,24 @@
             "state": "translated",
             "value": "BitChord 會將你選擇加入的歌詞卡片儲存到「照片」。"
           }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord는 사용자가 추가하기로 선택한 가사 카드를 사진 앱에 저장합니다."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord sparar de låttextkort du väljer att lägga till i Bilder."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord کارت‌های متن آهنگی را که انتخاب می‌کنید در برنامهٔ Photos ذخیره می‌کند."
+          }
         }
       }
     },
@@ -445,6 +499,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "BitChord 使用裝置端語音辨識將歌詞與正在播放的音訊對齊。對齊時不會將音訊發送到伺服器。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord는 가져온 가사를 재생 중인 오디오에 맞추기 위해 기기 내 음성 인식을 사용합니다. 이를 위해 오디오를 서버로 보내지 않습니다."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord använder taligenkänning på enheten för att passa in hämtade låttexter med ljudet som spelas. Inget ljud skickas till någon server för detta."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord از تشخیص گفتار روی دستگاه استفاده می‌کند تا متن آهنگ را با صدای در حال پخش هماهنگ کند. برای این کار صدایی به سرور فرستاده نمی‌شود."
           }
         }
       }

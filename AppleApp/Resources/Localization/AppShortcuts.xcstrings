@@ -146,6 +146,30 @@
               "在${applicationName}中將${song}加入播放佇列"
             ]
           }
+        },
+        "ko": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}에서 ${song} 대기열에 추가"
+            ]
+          }
+        },
+        "sv": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Lägg till ${song} i kön i ${applicationName}"
+            ]
+          }
+        },
+        "fa": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${song} را به صف ${applicationName} اضافه کن"
+            ]
+          }
         }
       }
     },
@@ -292,6 +316,30 @@
             "state": "translated",
             "values": [
               "在${applicationName}中喜歡這首歌曲"
+            ]
+          }
+        },
+        "ko": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}에서 이 노래 좋아요 표시"
+            ]
+          }
+        },
+        "sv": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Gilla den här låten i ${applicationName}"
+            ]
+          }
+        },
+        "fa": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "این آهنگ را در ${applicationName} پسند کن"
             ]
           }
         }
@@ -460,6 +508,33 @@
               "播放或暫停${applicationName}"
             ]
           }
+        },
+        "ko": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName} 일시 정지",
+              "${applicationName} 재생 또는 일시 정지"
+            ]
+          }
+        },
+        "sv": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Pausa ${applicationName}",
+              "Spela eller pausa ${applicationName}"
+            ]
+          }
+        },
+        "fa": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName} را مکث کن",
+              "${applicationName} را پخش یا مکث کن"
+            ]
+          }
         }
       }
     },
@@ -626,6 +701,33 @@
               "用${applicationName}播放${song}"
             ]
           }
+        },
+        "ko": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}에서 ${song} 재생",
+              "${applicationName}에서 ${song} 틀어 줘"
+            ]
+          }
+        },
+        "sv": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Spela ${song} i ${applicationName}",
+              "Spela ${song} på ${applicationName}"
+            ]
+          }
+        },
+        "fa": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${song} را در ${applicationName} پخش کن",
+              "پخش ${song} در ${applicationName}"
+            ]
+          }
         }
       }
     },
@@ -774,6 +876,30 @@
               "在${applicationName}中搜尋"
             ]
           }
+        },
+        "ko": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}에서 검색"
+            ]
+          }
+        },
+        "sv": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Sök i ${applicationName}"
+            ]
+          }
+        },
+        "fa": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "در ${applicationName} جستجو کن"
+            ]
+          }
         }
       }
     },
@@ -920,6 +1046,30 @@
             "state": "translated",
             "values": [
               "在${applicationName}中跳到精彩片段"
+            ]
+          }
+        },
+        "ko": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "${applicationName}에서 하이라이트로 건너뛰기"
+            ]
+          }
+        },
+        "sv": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Hoppa till bästa delen i ${applicationName}"
+            ]
+          }
+        },
+        "fa": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "در ${applicationName} برو به بهترین بخش"
             ]
           }
         }
