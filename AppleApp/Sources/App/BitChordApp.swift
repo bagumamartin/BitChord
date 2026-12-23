@@ -182,6 +182,7 @@ struct BitChordApp: App {
                         Task { await PageRequestCoordinator.shared.removeLegacyCache() }
                         await AutomixModelStore.shared.refresh()
                         AutomixModelStore.shared.onChanged = {
+                            controller.lyricsTimingChanged()
                             Task {
                                 await reloadAutomixModels(playbackStarted: controller.started)
                                 if controller.automixEnabled { controller.syncEngineQueueNext() }

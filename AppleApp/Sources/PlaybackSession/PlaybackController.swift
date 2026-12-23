@@ -427,6 +427,9 @@ final class PlaybackController {
     /// A newer retry for the same track must win over an older provider race.
     @ObservationIgnored var lyricsRequestGeneration: UInt64 = 0
     @ObservationIgnored var lyricsAlignmentTask: Task<Void, Never>?
+    @ObservationIgnored var lyricsAhead: LyricsAhead?
+    @ObservationIgnored var lyricsTimingUsable = LyricModelFile.compiled != nil
+    @ObservationIgnored var lyricsAheadTask: Task<Void, Never>?
     var canvasURL: URL?
     var canvasFallbackURL: URL?
     /// Independent square-format motion cover for the square sleeve/header.

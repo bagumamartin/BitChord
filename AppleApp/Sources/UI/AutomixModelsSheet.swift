@@ -258,6 +258,7 @@ private struct AutomixModelCard: View {
         case .beatCoreML: return String(localized: "Accelerated Beat Detection")
         case .vocals: return String(localized: "Vocal Detection")
         case .stems: return String(localized: "Karaoke Stems")
+        case .lyrics: return store.spec(id).displayName
         }
     }
 
@@ -267,6 +268,7 @@ private struct AutomixModelCard: View {
         case .beatCoreML: return "Core ML · Neural Engine"
         case .vocals: return "open-unmix umxhq"
         case .stems: return "SCNet"
+        case .lyrics: return "Omnilingual ASR"
         }
     }
 
@@ -280,6 +282,8 @@ private struct AutomixModelCard: View {
             return String(localized: "Finds the singing at the start and end of each track so two vocals do not overlap during a transition.")
         case .stems:
             return String(localized: "Splits a song into vocals, drums, bass and other for Karaoke. Downloaded only when Karaoke is switched on.")
+        case .lyrics:
+            return store.spec(id).detail
         }
     }
 
@@ -289,6 +293,7 @@ private struct AutomixModelCard: View {
         case .beatCoreML: return "bolt.circle"
         case .vocals: return "waveform.badge.mic"
         case .stems: return "mic.slash"
+        case .lyrics: return "quote.bubble"
         }
     }
 
@@ -298,6 +303,7 @@ private struct AutomixModelCard: View {
         case .beatCoreML: return .orange
         case .vocals: return .purple
         case .stems: return .teal
+        case .lyrics: return .pink
         }
     }
 

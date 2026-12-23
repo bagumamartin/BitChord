@@ -53,6 +53,8 @@ final class AutomixModelStore {
         case beatCoreML
         case vocals
         case stems
+        /// Fits lyric words to the singing. Offered in Lyrics settings.
+        case lyrics
 
         var id: String { rawValue }
 
@@ -73,7 +75,7 @@ final class AutomixModelStore {
 
         /// Every model, including the on-demand stems graph. Used where the
         /// store reconciles or accounts for what is on disk.
-        static var everyCase: [ModelID] { [.beat, .beatCoreML, .vocals, .stems] }
+        static var everyCase: [ModelID] { [.beat, .beatCoreML, .vocals, .stems, .lyrics] }
     }
 
     /// One pinned graph: where it comes from, how big it is, and what it must hash to.
@@ -158,6 +160,21 @@ final class AutomixModelStore {
             sha256: "2b7ea1b451dc18a4c51d25ffbd4e4b3d4570bd9a1798425ba421f05b29abede5",
             url: URL(string: "https://github.com/kushagrasinghx/BitChord/releases/download/v1.11.1/model_stems_scnet_q8.onnx")!
         )
+
+        // Meta's Omnilingual ASR CTC 300M v2 (Apache-2.0), exported by
+        // scripts/lyrics-model/export.py. It scores how well each letter of a
+        // lyric fits each moment of a song, in over 1,600 languages. Only the
+        // compiled bundle is kept once the archive has been verified.
+        static let lyrics = ModelSpec(
+            id: .lyrics,
+            fileName: "lyric_timing.aar",
+            displayName: String(localized: "Word Timing Model"),
+            detail: String(localized: "Works in most languages."),
+            byteCount: 245_425_387,
+            sha256: "dbb6e150a0854a3d73f18f9f50d3667711d70707fde03fced49df83ca5539b1d",
+            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-lyric-timing-v1/lyric_timing.aar")!
+        )
+        static let lyricsCompiledName = "LyricTiming.mlmodelc"
     }
 
     struct Record: Codable {
@@ -246,7 +263,7 @@ final class AutomixModelStore {
     ) {
         self.directory = directory ?? Self.defaultDirectory
         self.specs = Dictionary(
-            (specs ?? [ModelSpec.beat, ModelSpec.beatCoreML, ModelSpec.vocals, ModelSpec.stems]).map { ($0.id, $0) },
+            (specs ?? [ModelSpec.beat, .beatCoreML, .vocals, .stems, .lyrics]).map { ($0.id, $0) },
             uniquingKeysWith: { _, last in last }
         )
         self.compileCoreML = compileCoreML
@@ -293,6 +310,7 @@ final class AutomixModelStore {
         case .beatCoreML: return .beatCoreML
         case .vocals: return .vocals
         case .stems: return .stems
+        case .lyrics: return .lyrics
         }
     }
 
@@ -317,7 +335,8 @@ final class AutomixModelStore {
     var anyBusy: Bool { ModelID.allCases.contains { status(of: $0).isBusy } }
 
     var totalBytesOnDisk: Int64 {
-        ModelID.everyCase.reduce(0) { total, id in
+        // The lyric model has its own row in Lyrics settings.
+        ModelID.everyCase.filter { $0 != .lyrics }.reduce(0) { total, id in
             var bytes = total + sizeOnDisk(of: spec(id).fileName) + sizeOnDisk(of: previousName(for: spec(id)))
             if id == .beatCoreML {
                 bytes += sizeOnDisk(of: ModelSpec.coreMLCompiledName)
@@ -398,6 +417,20 @@ final class AutomixModelStore {
             let part = partURL(for: spec)
             let fallback = directory.appendingPathComponent(previousName(for: spec), isDirectory: false)
             var hasPrevious = FileManager.default.fileExists(atPath: fallback.path)
+
+            if id == .lyrics {
+                hasPrevious = FileManager.default.fileExists(atPath: lyricsCompiled.path)
+                if hasPrevious, records[spec.fileName]?.sha256 == spec.sha256 {
+                    status[id] = .installed
+                    continue
+                }
+                // An archive in place was never compiled: it goes through the
+                // same check and compile as one that has just arrived.
+                if FileManager.default.fileExists(atPath: file.path) {
+                    try? FileManager.default.removeItem(at: part)
+                    try? FileManager.default.moveItem(at: file, to: part)
+                }
+            }
 
             if FileManager.default.fileExists(atPath: file.path) {
                 let size = sizeOnDisk(of: spec.fileName)
@@ -532,7 +565,7 @@ final class AutomixModelStore {
         if FileManager.default.fileExists(atPath: previousArchive.path) {
             let name = previousName(for: spec)
             if records[name] == nil {
-                let digest = hash(of: previousArchive)
+                let digest = Self.hash(of: previousArchive)
                 if !digest.isEmpty {
                     records[name] = Record(sha256: digest, bytes: sizeOnDisk(of: name), installedAt: Date())
                     saveRecords()
@@ -638,11 +671,13 @@ final class AutomixModelStore {
     /// caller that arrives mid-compile awaits the same task. The epoch check runs
     /// after the compile, so a ``remove(_:)`` that happened while it ran wins and
     /// the finished bundle is deleted instead of moved back into place.
-    private func compileCoreMLArchiveAsync(_ archive: URL, to destination: URL) async -> CompileOutcome {
+    private func compileCoreMLArchiveAsync(
+        _ archive: URL, to destination: URL, for id: ModelID = .beatCoreML
+    ) async -> CompileOutcome {
         let key = destination.path
         if let running = compiles[key] { return await running.task.value }
         let token = UUID()
-        let epoch = compileEpochs[.beatCoreML, default: 0]
+        let epoch = compileEpochs[id, default: 0]
         let compiler = compileCoreML
         let scratch = destination.deletingLastPathComponent()
             .appendingPathComponent(".compile-\(token.uuidString)", isDirectory: true)
@@ -652,7 +687,7 @@ final class AutomixModelStore {
             }.value
             // Back on the main actor: the directory the bundle belongs in is only
             // touched after the compiler is done, so the rename is a quick one.
-            guard compileEpochs[.beatCoreML, default: 0] == epoch else {
+            guard compileEpochs[id, default: 0] == epoch else {
                 try? FileManager.default.removeItem(at: scratch)
                 return .discarded
             }
@@ -854,6 +889,11 @@ final class AutomixModelStore {
             try? FileManager.default.removeItem(at: compiledDestination(previous: true))
             records[previousName(for: spec)] = nil
         }
+        if id == .lyrics {
+            compileEpochs[id, default: 0] += 1
+            compiles[lyricsCompiled.path] = nil
+            try? FileManager.default.removeItem(at: lyricsCompiled)
+        }
         records[spec.fileName] = nil
         saveRecords()
         status[id] = .notInstalled
@@ -866,6 +906,20 @@ final class AutomixModelStore {
     func verify(_ id: ModelID) async -> Bool {
         let spec = spec(id)
         let file = fileURL(for: spec)
+        if id == .lyrics {
+            // The archive is gone, so the check is whether the model opens.
+            status[id] = .verifying
+            let model = lyricsCompiled
+            let opens = await Task.detached(priority: .utility) {
+                let configuration = MLModelConfiguration()
+                configuration.computeUnits = .cpuOnly
+                return (try? MLModel(contentsOf: model, configuration: configuration)) != nil
+            }.value
+            if opens { status[id] = .installed; return true }
+            remove(id)
+            status[id] = .failed(String(localized: "The model was damaged and was removed."))
+            return false
+        }
         guard FileManager.default.fileExists(atPath: file.path) else {
             let hasPrevious = isUsingPreviousGraph(id)
             status[id] = hasPrevious ? .outdated : .notInstalled
@@ -1001,10 +1055,13 @@ final class AutomixModelStore {
         guard sizeOnDisk(of: spec.fileName + ".part") == spec.byteCount else {
             return .failed(String(localized: "The download was incomplete."))
         }
-        guard hashMatches(part, spec: spec) else {
+        // Off the main actor: the lyric model is hundreds of megabytes.
+        let digest = await Task.detached(priority: .utility) { Self.hash(of: part) }.value
+        guard digest == spec.sha256 else {
             try? FileManager.default.removeItem(at: part)
             return .failed(String(localized: "The downloaded file did not match its checksum and was removed."))
         }
+        if spec.id == .lyrics { return await installLyrics(part: part, spec: spec) }
         let destination = fileURL(for: spec)
         do {
             if FileManager.default.fileExists(atPath: destination.path) {
@@ -1048,15 +1105,35 @@ final class AutomixModelStore {
         return .installed
     }
 
+    private var lyricsCompiled: URL {
+        directory.appendingPathComponent(ModelSpec.lyricsCompiledName, isDirectory: true)
+    }
+
+    /// Compiles the verified archive and drops it: keeping both would double
+    /// what the largest download here takes.
+    private func installLyrics(part: URL, spec: ModelSpec) async -> Status {
+        switch await compileCoreMLArchiveAsync(part, to: lyricsCompiled, for: .lyrics) {
+        case .installed:
+            try? FileManager.default.removeItem(at: part)
+            records[spec.fileName] = Record(sha256: spec.sha256, bytes: spec.byteCount, installedAt: Date())
+            saveRecords()
+            return .installed
+        case .discarded:
+            return .notInstalled
+        case .failed:
+            return .failed(String(localized: "The model downloaded but could not be prepared for this device."))
+        }
+    }
+
     private func hashMatches(_ url: URL, spec: ModelSpec) -> Bool {
         hashMatches(url, sha256: spec.sha256)
     }
 
     private func hashMatches(_ url: URL, sha256 expected: String) -> Bool {
-        hash(of: url) == expected
+        Self.hash(of: url) == expected
     }
 
-    private func hash(of url: URL) -> String {
+    nonisolated private static func hash(of url: URL) -> String {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
         defer { try? handle.close() }
         var hasher = SHA256()

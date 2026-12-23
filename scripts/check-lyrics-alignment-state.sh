@@ -14,4 +14,11 @@ swiftc -parse-as-library \
   -o "$binary"
 "$binary"
 
+swiftc -parse-as-library \
+  -module-cache-path "$test_dir/module-cache" \
+  "$repo/AppleApp/Sources/PlaybackSession/LyricLetters.swift" \
+  "$repo/AppleApp/tests/LyricLettersTests.swift" \
+  -o "$binary"
+"$binary"
+
 echo "lyrics alignment state checks passed"

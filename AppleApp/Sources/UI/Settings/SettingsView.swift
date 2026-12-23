@@ -25,6 +25,7 @@ struct SettingsView: View {
     @State var crossfade = Int(PlatformSettings.shared.getInt(key: "crossfade_seconds", default: 0))
     @AppStorage("dolby_atmos") var dolbyAtmos = true
     @AppStorage("hide_lyrics_preview") var hideLyricsPreview = false
+    @AppStorage(LyricModelFile.switchKey) var lyricWordTiming = false
     @AppStorage("keep_screen_on") var keepScreenOn = false
     @AppStorage("show_total_duration") var showTotalDuration = false
     @State var offlineOnly = OfflinePlaybackPolicy.isEnabled

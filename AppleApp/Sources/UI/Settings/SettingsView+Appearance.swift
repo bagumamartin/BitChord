@@ -131,6 +131,24 @@ extension SettingsView {
         rows.row("Prefer Word-by-Word", "word-synced", "syllable", "timing", when: syncedLyrics) {
             Toggle("Prefer Word-by-Word", isOn: $syllableSync)
         }
+        #if !arch(x86_64)
+        rows.row("Word Timing", "word-by-word", "karaoke", "align", when: syncedLyrics) {
+            SettingsToggle(
+                "Word Timing", detail: "Lights each word as it is sung. Works the device harder.",
+                isOn: $lyricWordTiming.animation()
+            )
+            .onChange(of: lyricWordTiming) { _, on in
+                if on { AutomixModelStore.shared.start(.lyrics, allowMetered: AutomixModelsPolicy.allowMetered) }
+                controller.lyricsTimingChanged()
+            }
+        }
+        // Still shown when switched off, for as long as there is something to remove.
+        rows.row("Word Timing Model", "download", "storage",
+                 when: syncedLyrics && (lyricWordTiming || AutomixModelStore.shared.status(of: .lyrics) != .notInstalled)) {
+            AutomixModelRow(id: .lyrics, store: .shared)
+                .task { await AutomixModelStore.shared.refresh() }
+        }
+        #endif
         rows.row("Blur Other Lines", "unfocused", "focus", when: syncedLyrics) {
             Toggle("Blur Other Lines", isOn: $lyricsBlur)
         }

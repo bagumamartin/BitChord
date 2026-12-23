@@ -18,6 +18,7 @@ struct LyricsProviderSheet: View {
                 }
             }
             .navigationTitle("Lyrics Source")
+            .task { controller.loadLyricsSources() }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

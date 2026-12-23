@@ -63,6 +63,7 @@ enum LyricsAudioAligner {
     @discardableResult
     static func align(
         lines: [LyricLineDto],
+        song: String? = nil,
         durationSeconds: Double,
         decode: @escaping Decode,
         playhead: @escaping Playhead = { 0 },
@@ -73,6 +74,23 @@ enum LyricsAudioAligner {
         let needing = lines.indices.filter { needsWords(lines[$0]) }
         let none = Coverage(timed: 0, total: needing.count)
         guard durationSeconds > 0 else { onState(.audioUnavailable); return none }
+
+        // The lyric model places every word by its letters, in any language. The
+        // recognisers below are for a device that does not have it: they only
+        // time words they can transcribe, in the languages Apple ships.
+        if LyricModelFile.compiled != nil {
+            let fitted = await LyricFitter.fit(
+                lines, song: song, durationSeconds: durationSeconds, from: playhead(), soon: true, decode: decode, early: onUpdate
+            )
+            guard !Task.isCancelled else { return none }
+            if let fitted {
+                PlaybackDebugLog.shared.record("lyrics: \(fitted.note)")
+                onUpdate(fitted.lines)
+                let result = fitted.coverage
+                onState(result.timed == result.total ? .complete : result.timed == 0 ? .noMatch : .partial)
+                return result
+            }
+        }
         guard !needing.isEmpty else { onState(.complete); return none }
 
         var latest = lines
@@ -123,22 +141,13 @@ enum LyricsAudioAligner {
         return result
     }
 
-    static func needsWords(_ line: LyricLineDto) -> Bool {
+    nonisolated static func needsWords(_ line: LyricLineDto) -> Bool {
         guard !line.isGap, line.words.isEmpty else { return false }
         // Chinese, Japanese and Thai lines have no spaces between words.
         return line.text.split(whereSeparator: \.isWhitespace).count >= 2
-            || line.text.unicodeScalars.filter(isUnspaced).count >= 2
+            || line.text.unicodeScalars.filter(LyricLetters.isUnspaced).count >= 2
     }
 
-    private static func isUnspaced(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF,
-             0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF:
-            return true
-        default:
-            return false
-        }
-    }
 
     private static func coverage(of lines: [LyricLineDto], needing: [Int]) -> Coverage {
         let timed = needing.filter { $0 < lines.count && !lines[$0].words.isEmpty }.count
