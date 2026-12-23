@@ -75,6 +75,12 @@ jobs:
           if [[ "$MODE" != build ]] && gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::GitHub release $TAG already exists"; exit 1
           fi
+          # GitHub never lets a workflow release a commit whose workflow files
+          # differ from main's, and says so only once everything is built.
+          if [[ "$MODE" != build ]]; then
+            git fetch -q --depth=1 origin main
+            git diff --quiet FETCH_HEAD HEAD -- .github/workflows || { echo "::error::Bring .github/workflows on main in line with this commit first; GitHub refuses the release otherwise"; exit 1; }
+          fi
           if [[ "$MODE" == publish && "$HAS_SPARKLE_KEY" != true ]]; then
             echo "::error::The SPARKLE_ED_PRIVATE_KEY secret is not set"; exit 1
           fi
