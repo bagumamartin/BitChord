@@ -14,6 +14,48 @@ Version & Updates. Stable installs read appcast.xml and never see these.
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
+            <title>1.2.5</title>
+            <pubDate>Wed, 23 Dec 2026 22:45:23 +0100</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.5</sparkle:fullReleaseNotesLink>
+            <sparkle:version>25</sparkle:version>
+            <sparkle:shortVersionString>1.2.5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
+
+## What's new
+
+- **BitChord for Intel Macs.** Intel Macs now have their own app and their own updates. It needs macOS 15 or later. This is its first release, so please report anything that misbehaves. Two things need Apple silicon and are not in it: Neural Engine beat detection and Apple's own music analysis. Automix uses BitChord's beat and vocal models instead.
+- **Cleaner mixes.** Songs with different sample rates could disturb each other's sound, or crash the app, while mixing or being analysed. That is fixed on every device.
+- **Recap** is YouTube Music's own: the year's playlists and a story with music.
+- **Music videos** start sooner, fill their card and blend into the next one during a mix. Picture in Picture stays open from song to song.
+- **A reworked Mac player** that grows out of the playback pill and back into it.
+- **Karaoke** turns the vocals down in a playing song, using an optional download.
+- **Chromecast and AirPlay** share one output picker. Spotify links open and play.
+- **Network shares (SMB)**, automatic backups, playlists that stay downloaded, SOCKS5 proxies and DAC hardware volume.
+- **20 languages** across the whole app, with Korean, Swedish and Persian new.
+- **Redesigned** welcome, Account, Settings, Downloads and lyrics pages.
+- **Lower processor and memory use** while playing and analysing songs.
+- Signed-in tracks that were refused by the account's links now play.
+- On iPhone and iPad, a reminder before a free signing certificate runs out.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (macOS 15 or later)**
+
+Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **mac-intel** for Intel. **About This Mac** in the Apple menu shows which you have. Then open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.5/BitChord-1.2.5-build25-mac-arm64.dmg" length="23877085" type="application/octet-stream" sparkle:edSignature="+2kNNFnhqAJXpcgwjUsFqW9Kas6uQnkndKZgdu5ZFx1QBnMFQVgEGTC8s8uBnEpfNWMDCz9CwnpQ7O086agZBg=="/>
+        </item>
+        <item>
             <title>1.2.4</title>
             <pubDate>Tue, 22 Dec 2026 14:11:26 +0100</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.4</sparkle:fullReleaseNotesLink>
@@ -80,44 +122,9 @@ Download the **DMG** from Assets, open it and drag BitChord into Applications. I
 ]]></description>
             <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.3/BitChord-1.2.3-build23-mac-arm64.dmg" length="21329829" type="application/octet-stream" sparkle:edSignature="jWy6NIVzCxAWAsHSsP+VaWtw5lcZLCugb8RMhd4XCmkE/bNBLrvgvEhL0Hzo4GdHtNyVMTmVCPWryKj5laIbDA=="/>
         </item>
-        <item>
-            <title>1.2.2</title>
-            <pubDate>Tue, 22 Dec 2026 11:24:04 +0100</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.2</sparkle:fullReleaseNotesLink>
-            <sparkle:version>22</sparkle:version>
-            <sparkle:shortVersionString>1.2.2</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.2 (Nightly)
-
-This is an early access prerelease from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data. To keep receiving early builds like this one, select the Nightly channel under Version & Updates; stable listeners keep receiving reviewed releases only.
-
-## What's new
-
-- Playback no longer gives up on a track whose source stops serving new data part way through. When a server refuses to serve the rest of a stream, BitChord now moves that source aside, picks a different one and resumes at the same position instead of stuttering and skipping to the next song.
-- A replacement stream may now use a different format or length than the one it replaces. Recovery resumes at the current position either way, and a format change reloads a fresh file rather than failing the track.
-- Local credentials are stored together in a single Keychain item, read once per launch. After an update, macOS asks once instead of once per stored credential.
-- The playback token solver can no longer get stuck when its challenge page is slow to load.
-
-## First time here? Start here
-
-**iPhone or iPad (iOS 18 or later)**
-
-1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
-2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
-3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
-
-**Mac (Apple silicon, macOS 15 or later)**
-
-Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
-
-**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
-]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.2/BitChord-1.2.2-build22-mac-arm64.dmg" length="21322940" type="application/octet-stream" sparkle:edSignature="jgS5DuN4RZHBjRLD74806uz5GDdcR3ojkkuJ8pChuz2Vc/v5O27Vbb3+hcPkWgHbh3BSPJfb921NWZPy6NUOCw=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: G1UMnuyRVBZ227i0MXqA1X5tCa+xcmgGo8L/+tY7wFwz+pW+lB0V1sNsnk2fs8ogw3IU4MH7niiYCtGWcywzAA==
-length: 10793
+edSignature: eiYdcTsp+/I9NAyh7ZAWbZZFWxPttkM9oj5/EkDZEQNWKB7cxE59gpKGSLlHsT5Vz4EId7xxEJq82gGsFi41DQ==
+length: 11439
 -->
