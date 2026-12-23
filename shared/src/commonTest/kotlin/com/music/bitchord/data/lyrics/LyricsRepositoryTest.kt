@@ -54,6 +54,25 @@ class LyricsRepositoryTest {
         assertTrue(result?.lines?.none { it.isWordSynced } == true)
     }
 
+    @Test
+    fun `a video's chopped captions give way to whole lines`() = runTest {
+        val captions = exactLines.flatMap { line ->
+            line.text.split(" ").chunked(2).mapIndexed { index, words ->
+                LyricLineDto(line.timeMs + index * 500L, words.joinToString(" "))
+            }
+        }
+        val result = repositoryResult(prioritizeSyllableSync = true) { source ->
+            if (source == LyricsSource.LRCLIB) exactLines else captions
+        }
+        assertEquals(LyricsSource.LRCLIB, result?.source)
+
+        // A catalogue with half the song missing does not replace them.
+        val partial = repositoryResult(prioritizeSyllableSync = true) { source ->
+            if (source == LyricsSource.LRCLIB) exactLines.take(1) else captions
+        }
+        assertEquals(LyricsSource.YOUTUBE_MUSIC_TIMED, partial?.source)
+    }
+
     private suspend fun repositoryResult(
         prioritizeSyllableSync: Boolean,
         fetcher: suspend (LyricsSource) -> List<LyricLineDto>?,

@@ -235,6 +235,17 @@ object LyricsRepository {
                 }
             }
 
+            // The song's own timed lyrics are sometimes a video's captions: verses
+            // cut into scraps that follow the screen rather than the singing. A
+            // catalogue's version of the same words, in whole lines, reads better
+            // and is timed better.
+            val whole = catalogTimedFallback
+            val scraps = exactVideoLineSynced
+            if (whole != null && scraps != null && LyricsMatching.isChopped(scraps.lines, beside = whole.lines)) {
+                DebugLog.d("${scraps.source.name} is chopped into captions; using ${whole.source.name}")
+                return@coroutineScope whole
+            }
+
             exactVideoLineSynced ?: catalogTimedFallback ?: exactVideoUnsynced ?: catalogUnsyncedFallback
         } finally {
             // Whoever lost the race is no longer worth waiting on, and

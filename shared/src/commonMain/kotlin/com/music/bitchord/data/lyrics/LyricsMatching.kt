@@ -14,6 +14,9 @@ internal object LyricsMatching {
     private const val MINIMUM_AGREEMENT_TOKENS = 12
     private const val MINIMUM_DOCUMENT_JACCARD = 0.55
     private const val MINIMUM_SMALLER_DOCUMENT_COVERAGE = 0.78
+    private const val CAPTION_LENGTH = 18
+    private const val CHOPPED_RATIO = 0.7
+    private const val WHOLE_LYRIC = 0.75
 
     /** A score only exists when the candidate is plausibly the requested recording. */
     fun candidateScore(
@@ -126,6 +129,21 @@ internal object LyricsMatching {
         return smaller >= MINIMUM_AGREEMENT_TOKENS &&
             shared.toDouble() / union >= MINIMUM_DOCUMENT_JACCARD &&
             shared.toDouble() / smaller >= MINIMUM_SMALLER_DOCUMENT_COVERAGE
+    }
+
+    /**
+     * Whether [lines] are the same song as [beside] cut into much shorter pieces.
+     * A song that simply has short lines has as many of them everywhere, and a
+     * catalogue that is missing verses is no replacement.
+     */
+    fun isChopped(lines: List<LyricLineDto>, beside: List<LyricLineDto>): Boolean {
+        val pieces = lines.filterNot { it.isGap }
+        val whole = beside.filterNot { it.isGap }
+        if (pieces.isEmpty() || whole.isEmpty()) return false
+        val length = pieces.sumOf { it.text.length }
+        return length <= pieces.size * CAPTION_LENGTH &&
+            whole.size <= pieces.size * CHOPPED_RATIO &&
+            whole.sumOf { it.text.length } >= length * WHOLE_LYRIC
     }
 
     /**
