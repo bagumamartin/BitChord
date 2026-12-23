@@ -416,12 +416,50 @@ internal object UpstreamPlaybackExtractor {
      * decode it, and the Apple-only AVC/MP4 check remains authoritative.
      */
     suspend fun videoSide(videoId: String): VideoSide? {
-        val visitor = Innertube.ensureVisitorData()
         val session = current()
-        directVideoSide(session, videoId, visitor)?.let { return it }
-        extractVideoSide(session, videoId, VIDEO_PROFILE)?.let { return it }
-        return extractVideoSide(session, videoId, null)
+        return firstVideoSide(
+            videoId = videoId,
+            direct = { visitor -> directVideoSide(session, videoId, visitor) },
+            visitor = { fresh -> if (fresh) Innertube.mintAnonymousVisitor() else Innertube.ensureVisitorData() },
+            extracted = {
+                extractVideoSide(session, videoId, VIDEO_PROFILE) ?: extractVideoSide(session, videoId, null)
+            },
+        )
     }
+
+    /**
+     * Null only when YouTube described the video and it has no usable picture.
+     * A refusal (the bot check, a dropped connection) says nothing about the
+     * video, so it is thrown: reported as null it was remembered as "this song
+     * has no music video" until the app was reopened. A visitor id YouTube has
+     * stopped trusting is refused for every video, so one fresh one is tried.
+     */
+    internal suspend fun firstVideoSide(
+        videoId: String,
+        direct: suspend (visitor: String?) -> VideoSide?,
+        visitor: suspend (fresh: Boolean) -> String?,
+        extracted: suspend () -> VideoSide?,
+    ): VideoSide? {
+        var refusal: VideoSideRefused? = null
+        for (fresh in listOf(false, true)) {
+            try {
+                refusal = null
+                direct(visitor(fresh))?.let { return it }
+                break
+            } catch (e: VideoSideRefused) {
+                refusal = e
+            }
+        }
+        extracted()?.let { return it }
+        refusal?.let {
+            DebugLog.d("$videoId: video side refused: ${it.message}")
+            throw it
+        }
+        return null
+    }
+
+    /** YouTube would not say what the video offers; asking later may work. */
+    internal class VideoSideRefused(reason: String) : Exception(reason)
 
     /** Capabilities for the Apple picture player, independent of audio WebM support. */
     internal fun videoHints(clientOverride: String? = VIDEO_PROFILE): ContentHints =
@@ -506,20 +544,21 @@ internal object UpstreamPlaybackExtractor {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            DebugLog.d("$videoId: video side request refused: ${e.message}")
-            return null
+            throw VideoSideRefused("request failed: ${e.message}")
         }
         Innertube.checkSession(session.generation)
         val root = try {
             Json.parseToJsonElement(response.bodyAsText()).jsonObject
         } catch (e: Throwable) {
-            DebugLog.d("$videoId: video side response was not JSON: ${e.message}")
-            return null
+            throw VideoSideRefused("response was not JSON")
         }
-        val status = root["playabilityStatus"]?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNull
+        val playability = root["playabilityStatus"]?.jsonObject
+        val status = playability?.get("status")?.jsonPrimitive?.contentOrNull
+        // ERROR is a video that is gone. The rest, the bot check among them,
+        // are about who is asking.
+        if (status == "ERROR") return null
         if (status != null && status != "OK") {
-            DebugLog.d("$videoId: video side playability $status")
-            return null
+            throw VideoSideRefused("$status ${playability["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()}")
         }
         val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray ?: return null
         val musicVideoType = root["videoDetails"]?.jsonObject?.get("musicVideoType")?.jsonPrimitive?.contentOrNull

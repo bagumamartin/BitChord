@@ -280,10 +280,10 @@ final class PlaybackDebugLog: @unchecked Sendable {
                 position: { engine.position() }, isPlaying: { engine.playing }))
             let mapA = VideoVersionAlignment.Map(
                 segments: [.init(songStart: 0, songEnd: 30, offset: 0.5)],
-                confident: true, minimumWindowSimilarity: 1)
+                confident: true)
             let mapB = VideoVersionAlignment.Map(
                 segments: [.init(songStart: 0, songEnd: 30, offset: 2.5)],
-                confident: true, minimumWindowSimilarity: 1)
+                confident: true)
             controller.park(side(), timeMap: mapA)
             let parkDeadline = CACurrentMediaTime() + 10
             while !controller.parkedReady && CACurrentMediaTime() < parkDeadline {
@@ -319,7 +319,7 @@ final class PlaybackDebugLog: @unchecked Sendable {
             controller.attach(side(), timeMap: nil) // provisional: offset 0
             let mapB = VideoVersionAlignment.Map(
                 segments: [.init(songStart: 0, songEnd: 30, offset: 2.5)],
-                confident: true, minimumWindowSimilarity: 1)
+                confident: true)
             controller.attach(side(), timeMap: mapB) // lands while loading
             guard controller.state == .loading else {
                 fatalError("expected the item to still be loading: \(controller.state)")
@@ -367,7 +367,7 @@ final class PlaybackDebugLog: @unchecked Sendable {
             }
             let map = VideoVersionAlignment.Map(
                 segments: [.init(songStart: 0, songEnd: 30, offset: 1.5)],
-                confident: true, minimumWindowSimilarity: 1)
+                confident: true)
             controller.attach(side(), timeMap: map) // the measured map lands
             let deadline = CACurrentMediaTime() + 6
             var converged = false
@@ -390,7 +390,7 @@ final class PlaybackDebugLog: @unchecked Sendable {
             guard await waitReady(controller) else { fatalError("paused fixture never became ready") }
             let map = VideoVersionAlignment.Map(
                 segments: [.init(songStart: 0, songEnd: 3, offset: 1)],
-                confident: true, minimumWindowSimilarity: 1)
+                confident: true)
             controller.attach(side(), timeMap: map)
             let deadline = CACurrentMediaTime() + 8
             while abs(controller.player.currentTime().seconds - 1) > 0.12 && CACurrentMediaTime() < deadline {

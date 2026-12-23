@@ -82,6 +82,7 @@ private func findVersions(_ song: SearchHit, artist: String) async throws -> [Ca
             title: song.title,
             artist: artist,
             durationText: song.durationText,
+            beyondCounterpart: false,
             callback: VideoAdapter { json, message in
                 guard let json,
                       let candidates = try? JSONDecoder().decode([Candidate].self, from: Data(json.utf8)) else {
@@ -154,7 +155,8 @@ for item in songs {
 
             let map: VideoVersionAlignment.Map?
             if let songId = song.videoId {
-                map = await VideoVersionAlignment.shared.map(songId: songId, videoId: candidate.videoId)
+                map = await VideoVersionAlignment.shared.map(songId: songId, videoId: candidate.videoId,
+                                                                  paired: candidate.source == "counterpart")
             } else {
                 map = nil
             }
@@ -186,7 +188,7 @@ for item in songs {
         }
         var alignment = "map=none confident=no min-window=?"
         if let map = chosenMap {
-            alignment = "map=\(map.summary) confident=\(map.confident ? "yes" : "no") min-window=\(String(format: "%.3f", map.minimumWindowSimilarity))"
+            alignment = "map=\(map.summary) confident=\(map.confident ? "yes" : "no") covered=\(String(format: "%.2f", map.covered))"
         }
         let candidateText: String
         if let chosen {

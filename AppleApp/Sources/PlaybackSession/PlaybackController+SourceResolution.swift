@@ -444,6 +444,7 @@ extension PlaybackController {
             VideoVersionBridge.shared.find(
                 videoId: videoId, title: entry.title, artist: entry.artist,
                 durationText: entry.durationText ?? QueueEntry.formatDuration(songSeconds),
+                beyondCounterpart: false,
                 callback: CounterpartAdapter { json, _ in
                     continuation.resume(returning: json.flatMap {
                         try? JSONDecoder().decode([CounterpartCandidate].self, from: Data($0.utf8))
