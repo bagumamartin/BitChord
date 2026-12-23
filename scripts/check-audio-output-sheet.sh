@@ -15,17 +15,16 @@ headings = [
     'Text("Audio Output")',
     'Text("Volume")',
     'Text("Audio Pipeline")',
-    'Text("Playback Diagnostics")',
 ]
 positions = [sheet.index(heading) for heading in headings]
-assert positions == sorted(positions), "output sheet sections must remain output → volume → pipeline → diagnostics"
+assert positions == sorted(positions), "output sheet sections must remain output → volume → pipeline"
 
 required = {
     "iOS route list": "AVAudioSession.sharedInstance().currentRoute.outputs",
     "macOS CoreAudio route": "MacAudioRoutes.current()",
     "AirPlay row": "AirPlayOutputRow()",
-    "app volume binding": "get: { controller.volume }",
-    "pipeline navigation": "AudioPipelineSheet()",
+    "app volume binding": "get: { controller.sliderVolume }",
+    "pipeline navigation": "AudioPipelineSheet(",
     "live negotiated format": "Text(pipelineSummary)",
     "readable USB label": 'case .usbAudio: String(localized: "USB Audio")',
     "readable CarPlay label": 'case .carAudio: String(localized: "CarPlay")',

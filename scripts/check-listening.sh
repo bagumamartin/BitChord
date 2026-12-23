@@ -42,6 +42,10 @@ xcrun swiftc \
   -Xlinker -rpath -Xlinker "$FW/BitChordShared.framework/Versions/A" \
   -o "$CHECK_DIR/check" \
   "$APP/Sources/PlaybackSession/ListeningStore.swift" \
+  "$APP/Sources/Backup/BackupSnapshot.swift" \
+  "$APP/Sources/Backup/ReplayMergeCore.swift" \
+  "$APP/Sources/Backup/ReplayMerge.swift" \
+  "$APP/Sources/Backup/AutoBackupNaming.swift" \
   "$ROOT/scripts/listening-verify/main.swift"
 
 "$CHECK_DIR/check"

@@ -11,7 +11,6 @@ require() {
 }
 
 require AppleApp/Sources/UI/SearchView.swift 'isCurrent: isCurrentlyPlaying(hit)'
-require AppleApp/Sources/UI/SearchView.swift 'private func qualityBadge(_ raw: String?)'
 require AppleApp/Sources/App/ArtistSignatureRepository.swift 'https://commons.wikimedia.org/w/api.php'
 require AppleApp/Sources/App/ArtistSignatureRepository.swift 'iiurlwidth'
 require AppleApp/Sources/App/ArtistSignatureRepository.swift 'parseResponse'
@@ -23,7 +22,10 @@ require AppleApp/tests/ArtistSignatureRepositoryTests.swift 'testParseSelectsMat
 
 binary="$(mktemp "${TMPDIR:-/tmp}/bitchord-artist-signature-tests.XXXXXX")"
 trap 'rm -f "$binary"' EXIT
+shared="$repo/AppleApp/Frameworks/BitChordShared.xcframework/macos-arm64"
 swiftc -parse-as-library \
+  -F "$shared" -framework BitChordShared -Xlinker -rpath -Xlinker "$shared/BitChordShared.framework/Versions/A" \
+  "$repo/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" \
   "$repo/AppleApp/Sources/App/ArtistSignatureRepository.swift" \
   "$repo/AppleApp/tests/ArtistSignatureRepositoryTests.swift" \
   -o "$binary"

@@ -25,12 +25,21 @@ xcrun swiftc -O -module-cache-path /tmp/bitchord-swift-module-cache -o "$bin" \
   -F "$fw" -framework BitChordShared -framework WebKit -framework JavaScriptCore \
   -Xlinker -rpath -Xlinker "$fw/BitChordShared.framework/Versions/A" \
   "$repo/AppleApp/Sources/App/YouTubeChallengeSolver.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/MusicAnalysisQueue.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/VideoAudioDownloader.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" \
   "$repo/AppleApp/Sources/App/YouTubePlayerJs.swift" \
   "$repo/AppleApp/Sources/App/ApplePoTokenProvider.swift" \
   "$repo/AppleApp/Sources/App/InnertubeStreamResolver.swift" \
   "$repo/AppleApp/Sources/App/ResolvedVideoSide.swift" \
   "$repo/AppleApp/Generated/NativeCore.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/PlaybackDebugLog.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/MemoryRelief.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/AnalysisResourceGovernor.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/PerformanceSignposts.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/VideoRangeDelivery.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/VideoSegmentIndex.swift" \
+  "$repo/AppleApp/Sources/PlaybackSession/VideoIndexCache.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/VideoVersionAlignment.swift" \
   "$here/video-versions-verify/main.swift" || exit 2
 

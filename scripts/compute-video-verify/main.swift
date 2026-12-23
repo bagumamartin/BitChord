@@ -239,3 +239,7 @@ private func until(_ check: () async -> Bool) async throws {
         return box("ftyp", Data([0,0,0,0])) + box("moov", Data([0,0,0,0])) + box("sidx", body)
     }
 }
+
+enum AutomixModelLoader {
+    static let hasNeuralEngineBeatModel = false
+}

@@ -101,6 +101,7 @@ func analyzerPath(_ store: AutomixModelStore, _ id: AutomixModelStore.ModelID) -
     case .beat: return store.analyzerPaths.beat
     case .beatCoreML: return store.beatCoreML?.modelURL.path ?? ""
     case .vocals: return store.analyzerPaths.vocal
+    case .stems: return store.installedPath(.stems) ?? ""
     }
 }
 
@@ -488,4 +489,10 @@ if failures.isEmpty {
 } else {
     print("models: \(failures.count) check(s) failed: \(failures.joined(separator: ", "))")
     exit(1)
+}
+
+/// The app's lives beside its sheet; here nothing is metered.
+@MainActor
+enum AutomixModelsPolicy {
+    static let allowMetered = true
 }

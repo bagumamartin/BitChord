@@ -22,6 +22,7 @@ now_playing = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView.swift").rea
 layouts = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView+Layouts.swift").read_text()
 stage = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView+Stage.swift").read_text()
 row = upnext.split("private func queueListRow", 1)[1].split("private var allQueueRows", 1)[0]
+menus = (root / "AppleApp/Sources/UI/ActionMenus.swift").read_text()
 
 checks = {
     "selection state is owned by the controller": "let queueSelection = QueueSelectionState()" in controller,
@@ -111,16 +112,18 @@ checks = {
         and row.index('ArtworkView') < row.index('line.3.horizontal')
         and 'Button("Remove")' in row
     ),
-    "UpNextPane has a playlist picker sheet": "QueuePlaylistPickerSheet" in upnext,
-    "Queue playlist picker presents its entries atomically": (
-        '.sheet(item: $playlistPickerRequest)' in upnext
-        and 'QueuePlaylistPickerRequest(entries: entries)' in upnext
-        and 'showingPlaylistPicker' not in upnext
-        and 'playlistPickerEntries' not in upnext
+    "UpNextPane uses the shared playlist picker": (
+        "appModel.playlistPicker = PlaylistPickerRequest(" in upnext
+        and "QueuePlaylistPickerSheet" not in upnext
+        and "QueuePlaylistPickerRequest" not in upnext
     ),
-    "Queue playlist picker creates and fills a new playlist": all(k in upnext for k in [
+    "Queue addEntriesToPlaylist extracts videoIds for the shared picker": (
+        "entries.compactMap { $0.videoId }" in upnext
+        and "PlaylistPickerRequest(videoIds: videoIds" in upnext
+    ),
+    "Shared picker creates a playlist with all songs in ActionMenus": all(k in menus for k in [
         'Section("New playlist")', 'private func createPlaylist()', 'LibraryActions.createPlaylist',
-        'Array(ids.dropFirst())', 'private func finish(',
+        'videoIds: ids',
     ]),
     "UpNextPane rows show checkboxes in selection mode": "checkmark.circle.fill" in upnext,
     "UpNextPane disables reorder during selection": ".moveDisabled(selectionActive)" in upnext,

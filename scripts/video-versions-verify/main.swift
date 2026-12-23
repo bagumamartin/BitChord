@@ -217,3 +217,9 @@ for item in songs {
 
 print(failures == 0 ? "all 20 video-version cases passed" : "\(failures) of 20 video-version cases failed")
 exit(failures == 0 ? 0 : 1)
+
+/// Nothing is downloaded here, so every track is fetched as the check expects.
+actor StreamFileCache {
+    static let shared = StreamFileCache()
+    func completedDownloadPath(videoId: String, requireLossless: Bool, minimumKbps: Int) -> String? { nil }
+}
