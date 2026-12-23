@@ -251,62 +251,36 @@ struct ReleaseInstallationView: View {
 }
 
 #if os(iOS)
-enum IOSUpdateLink {
-    static func url(ipa: URL?, signer: String) -> URL? {
-        guard signer == "ESign Reborn" || signer == "ESign",
-              let ipa, ipa.scheme == "https", ipa.host == "github.com",
-              ipa.path.hasPrefix("/bagumamartin/BitChord/releases/download/"),
-              ipa.pathExtension == "ipa", ipa.user == nil, ipa.password == nil,
-              let encoded = ipa.absoluteString.addingPercentEncoding(
-                withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-              ) else { return nil }
-        let scheme = signer == "ESign Reborn" ? "esignreborn" : "esign"
-        return URL(string: scheme + "://install?url=" + encoded)
-    }
-
-}
-
 struct IOSSourceInstaller: View {
     let ipa: URL?
-    private static let source = "https://bagumamartin.github.io/BitChord/source.json"
-    @AppStorage("bitchord.signer") private var signer = "ESign Reborn"
+    @AppStorage(SignerApp.key) private var signerName = SignerApp.esignReborn.rawValue
     @State private var copied = false
     @Environment(\.openURL) private var openURL
     @State private var failed = false
 
-    private var prefix: String? {
-        switch signer {
-        case "ESign": "esign://addsource?url="
-        case "AltStore Classic": "altstore://source?url="
-        case "SideStore": "sidestore://source?url="
-        case "Feather": "feather://source/"
-        default: nil
-        }
-    }
+    private var signer: SignerApp { SignerApp(rawValue: signerName) ?? .other }
 
     var body: some View {
-        SettingsPicker("Signing App", selection: $signer) {
-            ForEach(["ESign Reborn", "ESign", "AltStore Classic", "SideStore", "Feather", "Other"], id: \.self) {
-                Text($0)
-            }
+        SettingsPicker("Signing App", selection: $signerName) {
+            ForEach(SignerApp.allCases) { Text($0.rawValue).tag($0.rawValue) }
         }
-        .onChange(of: signer) { failed = false }
-        if let installURL = IOSUpdateLink.url(ipa: ipa, signer: signer) {
-            Button("Install with \(signer)") {
+        .onChange(of: signerName) { failed = false }
+        if let installURL = signer.install(ipa) {
+            Button("Install with \(signerName)") {
                 openURL(installURL) { accepted in failed = !accepted }
             }
         }
-        if let prefix, let url = URL(string: prefix + Self.source) {
-            Button("Add Source to \(signer)") {
+        if let url = signer.addSource {
+            Button("Add Source to \(signerName)") {
                 openURL(url) { accepted in failed = !accepted }
             }
         }
         Button(copied ? "Source Address Copied" : "Copy Source Address") {
-            UIPasteboard.general.string = Self.source
+            UIPasteboard.general.string = SignerApp.source
             copied = true
         }
         if failed {
-            Text("\(signer) didn’t open. Copy the source address and add it there.")
+            Text("\(signerName) didn’t open. Copy the source address and add it there.")
                 .foregroundStyle(.secondary)
         }
         Link("Installation Guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)

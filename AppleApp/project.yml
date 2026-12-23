@@ -145,8 +145,13 @@ targets:
           # matching identifier is declared just below and registered from
           # BitChordApp's init.
           - processing
+          # AppRenewal's twice-a-day look for a new release.
+          - fetch
         BGTaskSchedulerPermittedIdentifiers:
           - app.bitchord.download-sync
+          - app.bitchord.renewal
+        # So a sideloaded copy can tell which signing app is on the device.
+        LSApplicationQueriesSchemes: [esignreborn, esign, altstore, sidestore, feather]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

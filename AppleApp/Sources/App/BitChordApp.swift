@@ -71,6 +71,7 @@ struct BitChordApp: App {
         // Before launching finishes: the system only delivers a background
         // task whose handler was registered in time.
         DownloadSync.registerBackgroundTask()
+        AppRenewal.register()
         #endif
     }
 

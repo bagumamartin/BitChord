@@ -44,6 +44,7 @@ struct UpdatesSettingsPage: View {
                 .disabled(checker.checking)
             }
             #if os(iOS)
+            RenewalSection()
             Section("Install") {
                 if let newer {
                     ReleaseInstallationView(release: newer)
