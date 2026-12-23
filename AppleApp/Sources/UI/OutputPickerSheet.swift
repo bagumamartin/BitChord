@@ -21,27 +21,74 @@ struct OutputPickerSheet: View {
     #endif
 
     var body: some View {
+        content
+            #if os(macOS)
+            .task {
+                // Speakers come and go, and one may be picked in Sound settings
+                // while this is open.
+                while !Task.isCancelled {
+                    let (found, current) = (MacAudioRoutes.outputs(), MacAudioRoutes.current().device)
+                    if found != outputs { outputs = found }
+                    if current != selected { selected = current }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+            #endif
+            .onAppear { manager.error = nil; manager.startBrowsing() }
+            .onDisappear { manager.stopBrowsing() }
+            .onChange(of: manager.isCasting) { _, casting in if casting { dismiss() } }
+    }
+
+    #if os(macOS)
+    /// Hangs from its button, like the Downloads list and the system's own
+    /// sound menu, and is no taller than what it holds.
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Play On")
+                .font(.title3.weight(.bold))
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+            title("Speakers")
+            ForEach(outputs, id: \.device) { output in
+                row(output.name, detail: output.kind == "AirPlay" ? output.kind : nil, symbol: Self.symbol(of: output),
+                    selected: manager.device == nil && output.device == selected, busy: false) {
+                    MacAudioRoutes.select(output.device)
+                    selected = output.device
+                    manager.disconnect(resumeHere: true)
+                }
+            }
+            row(String(localized: "AirPlay Speakers…"), detail: nil, symbol: "airplayaudio", selected: false, busy: false) {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            .help("Choose an AirPlay speaker as the output in Sound settings, and BitChord plays there.")
+            Divider().padding(.horizontal, 8).padding(.vertical, 8)
+            title("Chromecast and Google Cast")
+            castRows
+            note
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 14)
+        .frame(width: 300)
+    }
+
+    private func title(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 2)
+    }
+    #else
+    private var content: some View {
         NavigationStack {
             List {
-                #if os(macOS)
-                Section("Speakers") {
-                    ForEach(outputs, id: \.device) { output in
-                        row(output.name, detail: output.kind == "AirPlay" ? output.kind : nil, symbol: Self.symbol(of: output),
-                            selected: manager.device == nil && output.device == selected, busy: false) {
-                            MacAudioRoutes.select(output.device)
-                            selected = output.device
-                            manager.disconnect(resumeHere: true)
-                        }
-                    }
-                    Button("AirPlay Speakers…", systemImage: "airplayaudio") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .help("Choose an AirPlay speaker as the output in Sound settings, and BitChord plays there.")
-                }
-                #else
                 Section {
                     row(Self.thisDeviceName, detail: nil, symbol: Self.thisDeviceSymbol,
                         selected: manager.device == nil, busy: false) {
@@ -49,59 +96,51 @@ struct OutputPickerSheet: View {
                         dismiss()
                     }
                 }
-                #endif
                 Section {
-                    ForEach(listed) { device in
-                        let chosen = device.id == manager.device?.id
-                        row(device.name, detail: device.model, symbol: "tv.and.hifispeaker.fill",
-                            selected: chosen && manager.isCasting, busy: chosen && manager.isConnecting) {
-                            if !chosen { manager.connect(to: device) }
-                        }
-                    }
-                    if listed.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("Looking for devices…").foregroundStyle(.secondary)
-                        }
-                    }
+                    castRows
                 } header: {
-                    Text("Chromecast and Google Cast")
+                    Text("Chromecast and Google Cast").textCase(nil)
                 } footer: {
-                    if let error = manager.error {
-                        Text(error).foregroundStyle(.red)
-                    } else if listed.isEmpty {
-                        Text("Devices need to be on the same Wi‑Fi network, and BitChord needs Local Network access in Settings.")
-                    }
+                    note
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("Play On")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.fontWeight(.semibold) }
             }
         }
-        #if os(iOS)
         .presentationDetents([.medium, .large])
-        #else
-        .frame(width: 360, height: 380)
-        #endif
-        #if os(macOS)
-        .task {
-            // Speakers come and go, and one may be picked in Sound settings
-            // while this is open.
-            while !Task.isCancelled {
-                let (found, current) = (MacAudioRoutes.outputs(), MacAudioRoutes.current().device)
-                if found != outputs { outputs = found }
-                if current != selected { selected = current }
-                try? await Task.sleep(for: .seconds(1))
+        .presentationDragIndicator(.visible)
+    }
+    #endif
+
+    @ViewBuilder
+    private var castRows: some View {
+        ForEach(listed) { device in
+            let chosen = device.id == manager.device?.id
+            row(device.name, detail: device.model, symbol: "tv.and.hifispeaker.fill",
+                selected: chosen && manager.isCasting, busy: chosen && manager.isConnecting) {
+                if !chosen { manager.connect(to: device) }
             }
         }
-        #endif
-        .onAppear { manager.error = nil; manager.startBrowsing() }
-        .onDisappear { manager.stopBrowsing() }
-        .onChange(of: manager.isCasting) { _, casting in if casting { dismiss() } }
+        if listed.isEmpty {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small).frame(width: Self.badge, height: Self.badge)
+                Text("Looking for devices…").foregroundStyle(.secondary)
+            }
+            .outputRow()
+        }
+    }
+
+    @ViewBuilder
+    private var note: some View {
+        if let error = manager.error {
+            Text(error).foregroundStyle(.red)
+        } else if listed.isEmpty {
+            Text("Devices need to be on the same Wi‑Fi network, and BitChord needs Local Network access in Settings.")
+        }
     }
 
     /// The one in use stays listed even while it stops announcing itself.
@@ -113,23 +152,40 @@ struct OutputPickerSheet: View {
     private func row(_ name: String, detail: String?, symbol: String, selected: Bool, busy: Bool,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 28)
+            HStack(spacing: 10) {
+                // Filled when the music is there, as Control Center shows it.
+                Image(systemName: symbol)
+                    .font(.system(size: Self.badge * 0.44, weight: .medium))
+                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .frame(width: Self.badge, height: Self.badge)
+                    .background(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary.opacity(0.1)), in: Circle())
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name)
+                    Text(name).foregroundStyle(.primary).lineLimit(1)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 if busy { ProgressView().controlSize(.small) }
+                #if os(iOS)
                 if selected { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
+                #endif
             }
-            .contentShape(Rectangle())
+            .outputRow()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SheetRowButtonStyle())
+        #if os(macOS)
+        .clipShape(.rect(cornerRadius: 8, style: .continuous))
+        #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
+
+    #if os(macOS)
+    private static let badge: CGFloat = 28
+    #else
+    private static let badge: CGFloat = 34
+    #endif
 
     #if os(macOS)
     private static func symbol(of output: MacAudioRoutes.Snapshot) -> String {
@@ -151,6 +207,17 @@ struct OutputPickerSheet: View {
     #endif
 }
 
+private extension View {
+    func outputRow() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            #if os(macOS)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            #endif
+            .contentShape(Rectangle())
+    }
+}
+
 /// Opens the list from the player's toolbar.
 struct OutputPickerButton: View {
     @State private var presented = false
@@ -170,6 +237,10 @@ struct OutputPickerButton: View {
                 .foregroundStyle(CastManager.shared.isCasting ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
         }
         .help("Choose where the music plays")
+        #if os(macOS)
+        .popover(isPresented: $presented, arrowEdge: .bottom) { OutputPickerSheet() }
+        #else
         .sheet(isPresented: $presented) { OutputPickerSheet() }
+        #endif
     }
 }

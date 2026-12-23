@@ -30,104 +30,17 @@ struct AccountProfileSheet: View {
         auth.accounts
     }
 
+    private var channelAccounts: [AccountSummary] {
+        auth.signedIn ? accounts.filter { !$0.profiles.isEmpty } : []
+    }
+    /// One channel is already the header; a list is for choosing.
+    private var offersChannels: Bool {
+        channelAccounts.reduce(0) { $0 + $1.profiles.count } > 1
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                // MARK: - Sign In (or fallback card when signed in with no channels loaded yet)
-                if !auth.signedIn {
-                    Section {
-                        signedOutCard
-                    }
-                } else if !accounts.contains(where: { !$0.profiles.isEmpty }) {
-                    Section {
-                        activeAccountCard
-                    }
-                }
-
-                // MARK: - Channels / Profiles Switcher
-                if auth.signedIn {
-                    ForEach(accounts) { account in
-                        if !account.profiles.isEmpty {
-                            Section {
-                                ForEach(account.profiles) { profile in
-                                    profileRow(account: account, profile: profile)
-                                }
-                            } header: {
-                                if accounts.count > 1 {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(account.displayName)
-                                        if !account.email.isEmpty {
-                                            Text(account.email)
-                                                .font(.caption)
-                                                .textCase(nil)
-                                        }
-                                    }
-                                } else {
-                                    Text("Channels")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // MARK: - Settings Drill-Down
-                Section {
-                    Button {
-                        dismiss()
-                        #if os(macOS)
-                        openSettings()
-                        #else
-                        appModel.settingsPresented = true
-                        #endif
-                    } label: {
-                        HStack {
-                            Label("Settings", systemImage: "gearshape")
-                            Spacer()
-                            Image(systemName: "chevron.forward")
-                                .scaledFont(size: 13, weight: .semibold)
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // MARK: - Account Actions
-                if auth.signedIn {
-                    Section {
-                        Button {
-                            addAccount()
-                        } label: {
-                            Label("Add Account…", systemImage: "person.badge.plus")
-                        }
-
-                        Button(role: .destructive) {
-                            showingSignOutConfirm = true
-                        } label: {
-                            Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.forward")
-                                .foregroundStyle(.red)
-                        }
-                    }
-                }
-            }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #else
-            .listStyle(.inset)
-            #endif
-            .navigationTitle("Account")
+        content
             .task(id: auth.listeningAs?.id) { await auth.refreshChannels() }
-            .refreshable { await auth.refreshChannels() }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-            }
             .confirmationDialog(
                 "Sign Out",
                 isPresented: $showingSignOutConfirm,
@@ -140,65 +53,180 @@ struct AccountProfileSheet: View {
             } message: {
                 Text("This also removes the sign-in from iCloud Keychain. Devices that already adopted it may remain signed in.")
             }
+    }
+
+    #if os(macOS)
+    /// As tall as what it holds, up to where a long list of channels scrolls.
+    private var content: some View {
+        VStack(spacing: 0) {
+            if channelAccounts.reduce(0, { $0 + $1.profiles.count }) > 6 {
+                ScrollView { groups }.frame(height: 480)
+            } else {
+                groups
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .controlSize(.large)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
         }
-        #if os(iOS)
+        .frame(width: 380)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var groups: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if auth.signedIn {
+                identityHeader
+            } else {
+                signedOutCard
+            }
+            if offersChannels {
+                ForEach(channelAccounts) { account in
+                    VStack(alignment: .leading, spacing: 6) {
+                        channelsTitle(account)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                        SheetCard(account.profiles, inset: 60) { profileRow(account: account, profile: $0) }
+                    }
+                }
+            }
+            SheetCard(Action.available(signedIn: auth.signedIn), inset: 48) { actionRow($0) }
+        }
+        .padding(20)
+    }
+    #else
+    private var content: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if auth.signedIn {
+                        identityHeader
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
+                    } else {
+                        signedOutCard
+                    }
+                }
+                if offersChannels {
+                    ForEach(channelAccounts) { account in
+                        Section {
+                            ForEach(account.profiles) { profileRow(account: account, profile: $0) }
+                        } header: {
+                            channelsTitle(account).textCase(nil)
+                        }
+                    }
+                }
+                Section { actionRow(.settings) }
+                if auth.signedIn {
+                    Section {
+                        actionRow(.add)
+                        actionRow(.signOut)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .refreshable { await auth.refreshChannels() }
+            .navigationTitle("Account")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        #endif
     }
+    #endif
 
     // MARK: - Subviews
 
+    private enum Action: Identifiable {
+        case settings, add, signOut
+        var id: Self { self }
+        static func available(signedIn: Bool) -> [Action] { signedIn ? [.settings, .add, .signOut] : [.settings] }
+    }
+
     @ViewBuilder
-    private var activeAccountCard: some View {
-        HStack(spacing: 16) {
-            Avatar(
-                url: auth.accountPhotoUrl,
-                name: auth.accountName ?? String(localized: "Account"),
-                side: 54
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
-            )
-            .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
+    private func actionRow(_ action: Action) -> some View {
+        switch action {
+        case .settings:
+            row("Settings", "gearshape", opens: true) {
+                dismiss()
+                #if os(macOS)
+                openSettings()
+                #else
+                appModel.settingsPresented = true
+                #endif
+            }
+        case .add: row("Add Account…", "person.badge.plus") { addAccount() }
+        case .signOut:
+            row("Sign Out", "rectangle.portrait.and.arrow.forward", tint: .red) { showingSignOutConfirm = true }
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(auth.accountName ?? (auth.listeningAs?.displayName ?? String(localized: "Signed In")))
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.primary)
+    private func row(_ title: LocalizedStringKey, _ symbol: String, tint: Color? = nil, opens: Bool = false,
+                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.body)
+                    .foregroundStyle(tint ?? .secondary)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                Text(title).foregroundStyle(tint ?? .primary)
+                Spacer(minLength: 0)
+                if opens {
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .sheetRow()
+        }
+        .buttonStyle(SheetRowButtonStyle())
+    }
 
-                if let email = auth.accountEmail, !email.isEmpty {
-                    Text(email)
+    @ViewBuilder
+    private func channelsTitle(_ account: AccountSummary) -> some View {
+        if channelAccounts.count > 1 {
+            Text(verbatim: account.email.isEmpty ? account.displayName : account.email)
+        } else {
+            Text("Channels")
+        }
+    }
+
+    /// Who is listening, as the top of an Apple account page has it.
+    private var identityHeader: some View {
+        let profile = auth.listeningAs?.activeProfile
+        let name = profile?.name ?? auth.accountName ?? auth.listeningAs?.displayName ?? String(localized: "Signed In")
+        let detail = [auth.accountEmail, profile?.handle].compactMap { $0 }.first { !$0.isEmpty }
+        return VStack(spacing: 10) {
+            Avatar(url: profile?.avatar ?? auth.accountPhotoUrl, name: name, side: 72)
+            VStack(spacing: 2) {
+                Text(name)
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                if let detail {
+                    Text(detail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                } else if let handle = auth.listeningAs?.activeProfile?.handle, !handle.isEmpty {
-                    Text(handle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-
-                HStack(spacing: 4) {
-                    Text("YouTube Music")
-                        .scaledFont(size: 11, weight: .semibold)
-                        .foregroundStyle(Color.accentColor)
-                    if let profileName = auth.listeningAs?.activeProfile?.name,
-                       profileName != auth.accountName {
-                        Text("•")
-                            .scaledFont(size: 10)
-                            .foregroundStyle(.secondary)
-                        Text(profileName)
-                            .scaledFont(size: 11, weight: .regular)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
             }
         }
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -256,23 +284,22 @@ struct AccountProfileSheet: View {
             #endif
         } label: {
             HStack(spacing: 12) {
-                Avatar(url: profile.avatar, name: profile.name, side: 38)
+                Avatar(url: profile.avatar, name: profile.name, side: 36)
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(profile.name)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                    }
+                    Text(profile.name)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     if !profile.handle.isEmpty {
                         Text(profile.handle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 if isSelected {
                     Image(systemName: "checkmark")
@@ -281,9 +308,10 @@ struct AccountProfileSheet: View {
                         .accessibilityLabel("Listening as this channel")
                 }
             }
-            .contentShape(Rectangle())
+            .sheetRow()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SheetRowButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func addAccount() {

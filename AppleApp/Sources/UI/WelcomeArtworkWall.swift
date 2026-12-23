@@ -1,417 +1,398 @@
 import SwiftUI
+import QuartzCore
 #if os(iOS)
 import UIKit
 #else
 import AppKit
 #endif
 
-/// The first-launch backdrop: a full-bleed wall of real album artwork.
+/// The first-launch backdrop: a wall of the covers being played now, leaning
+/// away from the listener and running off every edge, its columns sliding
+/// slowly past each other.
 ///
-/// ## Where the artwork comes from
+/// ## Where the covers come from
 ///
-/// Apple's public marketing-tools RSS chart — no account, no key, no consent
-/// screen. The feed lists the storefront's most-played songs with an
-/// `artworkUrl100` per entry; mzstatic serves any size by rewriting the
-/// `WxHbb` token in that URL, so each entry is upgraded once to 600×600,
-/// which is what a ~200–300pt tile draws at on a Retina screen. The storefront
-/// is the device's region, so the wall shows the listener's own chart. If the
-/// feed is unreachable the wall simply stays on its generated sleeves — the
-/// chart is a bonus, never a requirement.
+/// Apple's public most-played chart for the device's own region: no account and
+/// no key. If it cannot be read, or too little of it arrives, the wall is hung
+/// with generated record sleeves instead, so it is never empty. Nothing is kept
+/// on disk: the welcome is seen once per install.
 ///
-/// ## The offline face: generated record sleeves
+/// ## Why it is layers
 ///
-/// Every tile draws a procedural sleeve underneath its remote image, seeded by
-/// (column, slot), so the wall is complete on the very first frame — offline,
-/// before the feed answers, and while any single image is still in flight.
-/// Six sleeve styles (vinyl, bauhaus, duotone, sunburst, rings, equalizer)
-/// over eight curated palettes keep the wall varied without shipping a single
-/// byte of placeholder art. When a real cover lands it cross-fades in over
-/// its sleeve; when a URL changes the sleeve is what shows during the swap.
+/// The wall never stops moving. A view animation that repeats for ever costs the
+/// app a pass on every frame; as layers, the system's render server runs it and
+/// the app does nothing. Each column is drawn twice over and slides by exactly
+/// one copy's length, so the loop has no seam.
 ///
-/// ## The drift, and why it is seamless
-///
-/// Alternate columns drift up and down. A column's tiles repeat with a period
-/// of `sequence` tiles, and the drift animates the column's offset across
-/// exactly one period before repeating — so the wrap point is pixel-identical
-/// to the start and no jump is ever visible. The offset is a plain
-/// `.offset(y:)` animated with a linear `repeatForever`: a transform-only
-/// change the render server composites without re-laying out or re-rendering
-/// a single tile, which is what keeps ~100 tiles drifting at 60fps for free.
-/// Each column gets its own speed so the wall never moves as one rigid sheet.
-///
-/// ## Motion limits
-///
-/// With Reduce Motion on, `drifting` is false and the offset target never
-/// changes — the wall is a still arrangement from the first frame, and the
-/// image cross-fade is skipped too. When the scene leaves `.active` the
-/// columns glide to their resting offset over 0.4s and stop; on return they
-/// resume from there, so backgrounding never produces a visible jump.
-///
-/// ## Bounds
-///
-/// The feed is capped at 30 entries and 4MB; each image at 8MB; the memory
-/// cache at 32MB / 96 images with in-flight coalescing so a slot never
-/// downloads twice; the URL session is ephemeral with no URL cache, so
-/// nothing accumulates on disk. The wall shows once per install, which is
-/// why the cache is memory-only — a disk tier would be written once and
-/// never read again.
-///
-/// The gradient and controls that sit on top of this wall belong to the
-/// welcoming screen, not to this view; the wall is purely decorative and is
-/// hidden from accessibility.
+/// Going from one page to the next turns the whole wall to its other side.
 struct WelcomeArtworkWall: View {
+    /// Seen from the other side, as on the second page.
+    var turned = false
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
-    @State private var store = WelcomeWallStore()
-    @State private var artworkURLs: [URL] = []
-
-    /// Motion runs only while the wall is actually on screen and allowed.
-    private var drifting: Bool { scenePhase == .active && !reduceMotion }
+    @State private var covers: [CGImage] = []
 
     var body: some View {
-        GeometryReader { geo in
-            let metrics = WallMetrics(size: geo.size)
-            HStack(spacing: metrics.spacing) {
-                ForEach(0..<metrics.columnCount, id: \.self) { column in
-                    WallColumn(
-                        store: store,
-                        metrics: metrics,
-                        column: column,
-                        artworks: artworkURLs,
-                        drifting: drifting
-                    )
+        WallLayers(covers: covers, turned: turned, moves: !reduceMotion)
+            .background {
+                ZStack {
+                    Color(red: 0.055, green: 0.016, blue: 0.031)
+                    // A glow holds the place until the covers are up.
+                    GeometryReader { geo in
+                        RadialGradient(
+                            colors: [Color(red: 0.62, green: 0.09, blue: 0.25), Color(red: 0.24, green: 0.05, blue: 0.20), .clear],
+                            center: UnitPoint(x: 0.5, y: 0.28), startRadius: 0,
+                            endRadius: max(geo.size.width, geo.size.height) * 0.62
+                        )
+                    }
+                    .opacity(covers.isEmpty ? 0.8 : 0)
+                    .animation(.easeOut(duration: 1.2), value: covers.isEmpty)
                 }
             }
-            // The wall is deliberately larger than the screen and centred on
-            // it, so every edge overflows even after the tilt is applied.
-            .frame(width: metrics.wallSize.width, height: metrics.wallSize.height, alignment: .top)
-            .background(Color(white: 0.03))
-            .clipped()
-            .rotation3DEffect(.degrees(9), axis: (x: 0.45, y: 1, z: 0), perspective: 1.3)
-            .rotationEffect(.degrees(-6))
-            .position(x: geo.size.width / 2, y: geo.size.height / 2)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .task {
-            artworkURLs = await store.fetchChartArtwork()
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task {
+                guard covers.isEmpty else { return }
+                let chart = await WelcomeChart.covers()
+                covers = chart.count >= 12 ? chart : Self.sleeves()
+            }
+    }
+
+    @MainActor private static func sleeves() -> [CGImage] {
+        (0..<24).compactMap { index in
+            let renderer = ImageRenderer(content: RecordSleeveArtwork(seed: index * 17 + 7, side: 180)
+                .frame(width: 180, height: 180)
+                .clipped())
+            renderer.scale = 2
+            return renderer.cgImage
         }
     }
 }
 
-// MARK: - Layout
+#if os(iOS)
+private struct WallLayers: UIViewRepresentable {
+    let covers: [CGImage]
+    let turned: Bool
+    let moves: Bool
 
-/// Everything the wall's geometry derives from the space it is given.
-///
-/// Column count follows the width alone, so the same rule serves a phone in
-/// portrait (3 large tiles across), a phone in landscape, an iPad and a wide
-/// Mac window without any size-class special cases. Tiles stay large — the
-/// wall reads as record sleeves, not as a contact sheet.
-private struct WallMetrics {
-    let columnCount: Int
-    let tileSide: CGFloat
-    let spacing: CGFloat
-    /// Distinct tiles per column before the sequence repeats. Also the drift
-    /// period in tiles: the offset animates across exactly `sequence` strides.
-    let sequence: Int
-    /// The drift period in points — one full trip of the repeating animation.
-    let period: CGFloat
-    let rows: Int
-    let wallSize: CGSize
+    func makeUIView(context: Context) -> WallView { WallView() }
+    func updateUIView(_ view: WallView, context: Context) {
+        view.wall.show(covers, turned: turned, moves: moves)
+    }
 
-    init(size: CGSize) {
-        let width = max(size.width, 1)
-        let height = max(size.height, 1)
-        let wallWidth = width * 1.45
-        let wallHeight = height * 1.55
+    final class WallView: UIView {
+        let wall = CoverWall(flipped: true)
+        private var observer: NSObjectProtocol?
 
-        let columns: Int
-        switch width {
-        case ..<500: columns = 3
-        case ..<820: columns = 4
-        case ..<1150: columns = 5
-        case ..<1500: columns = 6
-        default: columns = 7
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            clipsToBounds = true
+            layer.addSublayer(wall.root)
+            // The system drops a layer's animations when the app leaves the screen.
+            observer = NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.wall.drift() } }
         }
 
-        let columnWidth = wallWidth / CGFloat(columns)
-        let spacing = max(8, columnWidth * 0.09)
-        let side = columnWidth - spacing
-        let stride = side + spacing
-        let sequence = 8
-        let period = stride * CGFloat(sequence)
-        // A column's offset ranges across one full period, so its tiles must
-        // cover the wall height plus one period, with a tile of margin.
-        let rows = Int(ceil((period + wallHeight) / stride)) + 2
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-        self.columnCount = columns
-        self.tileSide = side
-        self.spacing = spacing
-        self.sequence = sequence
-        self.period = period
-        self.rows = rows
-        self.wallSize = CGSize(width: wallWidth, height: wallHeight)
+        deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            wall.lay(out: bounds.size, scale: traitCollection.displayScale)
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { wall.drift() }
+        }
+    }
+}
+#else
+private struct WallLayers: NSViewRepresentable {
+    let covers: [CGImage]
+    let turned: Bool
+    let moves: Bool
+
+    func makeNSView(context: Context) -> WallView { WallView() }
+    func updateNSView(_ view: WallView, context: Context) {
+        view.wall.show(covers, turned: turned, moves: moves)
+    }
+
+    final class WallView: NSView {
+        let wall = CoverWall(flipped: false)
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.masksToBounds = true
+            layer?.addSublayer(wall.root)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        override func layout() {
+            super.layout()
+            wall.lay(out: bounds.size, scale: window?.backingScaleFactor ?? 2)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { wall.drift() }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+#endif
+
+// MARK: - The wall
+
+/// The layers themselves, the same on every platform.
+@MainActor
+private final class CoverWall {
+    let root = CALayer()
+    /// The covers' own plane, turned in space; `root` holds the lens.
+    private let plane = CALayer()
+    private var strips: [(layer: CALayer, travel: CGFloat, seconds: Double)] = []
+
+    private var covers: [CGImage] = []
+    private var turned = false
+    private var moves = false
+    private var size = CGSize.zero
+    private var scale: CGFloat = 2
+    /// UIKit counts down the screen and AppKit up it, so a lean one way is a
+    /// lean the other.
+    private let down: CGFloat
+
+    init(flipped: Bool) {
+        down = flipped ? 1 : -1
+        root.addSublayer(plane)
+    }
+
+    func show(_ covers: [CGImage], turned: Bool, moves: Bool) {
+        let hung = covers.count != self.covers.count || !zip(covers, self.covers).allSatisfy { $0 === $1 }
+        let turns = turned != self.turned
+        self.turned = turned
+        self.moves = moves
+        if hung {
+            self.covers = covers
+            build(arriving: true)
+        }
+        if turns { turn() }
+        drift()
+    }
+
+    func lay(out size: CGSize, scale: CGFloat) {
+        self.scale = scale
+        guard size != self.size else { return }
+        self.size = size
+        build(arriving: false)
+    }
+
+    private func build(arriving: Bool) {
+        strips.forEach { $0.layer.removeFromSuperlayer() }
+        strips = []
+        guard !covers.isEmpty, size.width > 0, size.height > 0 else { return }
+
+        // Covers of the same size to the eye on every screen: a wider one sees
+        // more columns, not bigger pictures.
+        let tile = min(max(min(size.width * 0.36, size.height * 0.2), 118), 220)
+        let gap = tile * 0.085
+        let pitch = tile + gap
+        // Larger than the screen, so every edge still overflows once it leans.
+        let columns = Int((size.width * 1.55 / pitch).rounded(.up)) + 1
+        let rows = Int((size.height * 1.5 / pitch).rounded(.up)) + 1
+        let grid = CGSize(width: CGFloat(columns) * pitch - gap, height: CGFloat(rows) * pitch)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        root.frame = CGRect(origin: .zero, size: size)
+        var lens = CATransform3DIdentity
+        lens.m34 = -1 / (max(size.width, size.height) * 1.25)
+        root.sublayerTransform = lens
+        plane.bounds = CGRect(origin: .zero, size: grid)
+        plane.position = CGPoint(x: size.width / 2, y: size.height / 2)
+        plane.transform = lean
+
+        let now = CACurrentMediaTime()
+        for column in 0..<columns {
+            let rises = column.isMultiple(of: 2)
+            let strip = CALayer()
+            strip.anchorPoint = .zero
+            strip.bounds = CGRect(x: 0, y: 0, width: tile, height: grid.height * 2)
+            // Every other column starts part of a cover along, so no row reads
+            // as a line, and slides the other way.
+            let start = rises ? 0 : -grid.height
+            strip.position = CGPoint(x: CGFloat(column) * pitch, y: start - (rises ? 0 : -tile * 0.45))
+            for row in 0..<rows * 2 {
+                let picture = CALayer()
+                picture.frame = CGRect(x: 0, y: CGFloat(row) * pitch, width: tile, height: tile)
+                // Columns begin a prime apart, so a cover's repeats lie far from each other.
+                picture.contents = covers[(column * 11 + row % rows) % covers.count]
+                picture.contentsGravity = .resizeAspectFill
+                picture.contentsScale = scale
+                picture.minificationFilter = .trilinear
+                picture.cornerRadius = tile * 0.06
+                picture.cornerCurve = .continuous
+                picture.masksToBounds = true
+                picture.allowsEdgeAntialiasing = true
+                if arriving { arrive(picture, at: now, column: column, row: row % rows, of: columns) }
+                strip.addSublayer(picture)
+            }
+            plane.addSublayer(strip)
+            // A cover passes about every eleven to fifteen seconds, each column a little
+            // different so the wall never moves as one sheet.
+            let pace = 11 + Double(column * 5 % 3) * 2
+            strips.append((strip, rises ? -grid.height : grid.height, Double(rows) * pace))
+        }
+        CATransaction.commit()
+        drift()
+    }
+
+    /// The covers are hung from the middle out, one after another.
+    private func arrive(_ picture: CALayer, at now: CFTimeInterval, column: Int, row: Int, of columns: Int) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        let grow = CABasicAnimation(keyPath: "transform.scale")
+        grow.fromValue = moves ? 0.82 : 1
+        let group = CAAnimationGroup()
+        group.animations = [fade, grow]
+        group.duration = 0.7
+        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+        group.fillMode = .backwards
+        let out = abs(Double(column) - Double(columns - 1) / 2)
+        group.beginTime = now + (moves ? out * 0.09 + Double(row * 7 % 5) * 0.07 : 0)
+        picture.add(group, forKey: "arrive")
+    }
+
+    /// How the wall stands: leaning back, and turned a little to one side.
+    private var lean: CATransform3D {
+        let side: CGFloat = turned ? 1 : -1
+        var stand = CATransform3DIdentity
+        stand = CATransform3DRotate(stand, side * 19 * .pi / 180, 0, 1, 0)
+        stand = CATransform3DRotate(stand, down * 10 * .pi / 180, 1, 0, 0)
+        return CATransform3DRotate(stand, down * side * -5 * .pi / 180, 0, 0, 1)
+    }
+
+    private func turn() {
+        guard !strips.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let from = plane.presentation()?.transform ?? plane.transform
+        plane.transform = lean
+        if moves {
+            let swing = CASpringAnimation(perceptualDuration: 1.1, bounce: 0)
+            swing.keyPath = "transform"
+            swing.fromValue = NSValue(caTransform3D: from)
+            swing.toValue = NSValue(caTransform3D: lean)
+            swing.duration = swing.settlingDuration
+            plane.add(swing, forKey: "turn")
+        }
+        CATransaction.commit()
+    }
+
+    /// Sets every column sliding that should be and is not, and stills them all
+    /// under Reduce Motion.
+    func drift() {
+        for strip in strips {
+            guard moves else {
+                strip.layer.removeAnimation(forKey: "drift")
+                continue
+            }
+            guard strip.layer.animation(forKey: "drift") == nil else { continue }
+            let slide = CABasicAnimation(keyPath: "position.y")
+            slide.byValue = strip.travel
+            slide.duration = strip.seconds
+            slide.repeatCount = .infinity
+            slide.timingFunction = CAMediaTimingFunction(name: .linear)
+            strip.layer.add(slide, forKey: "drift")
+        }
     }
 }
 
-// MARK: - Column
+// MARK: - The chart
 
-/// One vertical strip of tiles, drifting up or down.
-///
-/// The tile in row `r` shows slot `r % sequence`, so the column's content is
-/// periodic with `period` points. The offset animates from `restingOffset` to
-/// `driftedOffset` — exactly one period apart — with a linear repeat-forever
-/// animation; each wrap lands on pixel-identical content, which is what makes
-/// the loop seamless without duplicating a single view.
-private struct WallColumn: View {
-    let store: WelcomeWallStore
-    let metrics: WallMetrics
-    let column: Int
-    let artworks: [URL]
-    let drifting: Bool
+/// The covers of the public most-played chart for the device's region.
+private enum WelcomeChart {
+    private static let count = 48
 
-    @State private var started = false
-
-    private var driftsUp: Bool { column % 2 == 0 }
-    private var restingOffset: CGFloat { driftsUp ? 0 : -metrics.period }
-    private var driftedOffset: CGFloat { driftsUp ? -metrics.period : 0 }
-    /// Points per second; each column a little different so the wall never
-    /// moves as one rigid sheet.
-    private var speed: CGFloat { 16 + CGFloat(column % 3) * 6 }
-    private var duration: Double { Double(metrics.period / speed) }
-    private var targetOffset: CGFloat { (drifting && started) ? driftedOffset : restingOffset }
-
-    var body: some View {
-        VStack(spacing: metrics.spacing) {
-            ForEach(0..<metrics.rows, id: \.self) { row in
-                let slot = row % metrics.sequence
-                WallTile(
-                    store: store,
-                    artworkURL: artworks.isEmpty
-                        ? nil
-                        : artworks[(column * metrics.sequence + slot) % artworks.count],
-                    seed: column * 131 + slot * 17 + 7,
-                    side: metrics.tileSide
-                )
+    static func covers() async -> [CGImage] {
+        let addresses = await artwork()
+        guard !addresses.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for (index, url) in addresses.enumerated() {
+                group.addTask { (index, await picture(at: url)) }
             }
-        }
-        .frame(width: metrics.tileSide)
-        .offset(y: targetOffset)
-        // The drift itself is a composited transform: nothing inside the
-        // column re-renders while it runs. The non-drifting animation is the
-        // short glide that parks the column when motion is switched off or
-        // the scene backgrounds mid-drift.
-        .animation(
-            drifting
-                ? .linear(duration: duration).repeatForever(autoreverses: false)
-                : .easeInOut(duration: 0.4),
-            value: targetOffset
-        )
-        // `started` exists so the first frame renders at the resting offset
-        // and the drift is a change the animation system can pick up; without
-        // it the initial render would already sit at the drifted offset and
-        // no animation would ever fire.
-        .onAppear { started = true }
-    }
-}
-
-// MARK: - Tile
-
-/// One rounded-square sleeve: generated art underneath, real cover on top.
-private struct WallTile: View {
-    let store: WelcomeWallStore
-    let artworkURL: URL?
-    let seed: Int
-    let side: CGFloat
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var image: PlatformImage?
-
-    var body: some View {
-        ZStack {
-            RecordSleeveArtwork(seed: seed, side: side)
-            if let image {
-                platformImage(image)
-                    .transition(.opacity)
+            // A slow connection shows the covers it has rather than none.
+            group.addTask {
+                try? await Task.sleep(for: .seconds(4))
+                return (-1, nil)
             }
-        }
-        .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: side * 0.23, style: .continuous))
-        .shadow(color: Color.black.opacity(0.28), radius: side * 0.07, y: side * 0.025)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: image != nil)
-        .task(id: artworkURL) {
-            // Drop the previous cover first: while the new one is in flight
-            // the generated sleeve underneath is what the tile shows.
-            image = nil
-            guard let artworkURL else { return }
-            image = await store.image(for: artworkURL)
-        }
-    }
-
-    @ViewBuilder
-    private func platformImage(_ image: PlatformImage) -> some View {
-        #if os(iOS)
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFill()
-        #else
-        Image(nsImage: image)
-            .resizable()
-            .scaledToFill()
-        #endif
-    }
-}
-
-// MARK: - Artwork store
-
-/// The chart feed and the bounded image cache behind the wall.
-///
-/// Same shape as the app's `ArtworkCache` — an `NSCache` memory tier, decodes
-/// on a background queue, `@unchecked Sendable` because `PlatformImage` is not
-/// — but deliberately independent of it: the wall's images are public CDN
-/// fetches with no playback headers, and its cache is memory-only because a
-/// first-launch surface is seen once per install.
-private final class WelcomeWallStore: @unchecked Sendable {
-    private let memory = NSCache<NSURL, PlatformImage>()
-    private let lock = NSLock()
-    private var inFlight: [URL: Task<PlatformImage?, Never>] = [:]
-    private let decodeQueue = DispatchQueue(
-        label: "app.bitchord.BitChord.welcome-wall-decode",
-        qos: .userInitiated
-    )
-
-    init() {
-        memory.totalCostLimit = 32 * 1024 * 1024
-        memory.countLimit = 96
-    }
-
-    /// The decoded cover for [url], coalescing concurrent asks for the same
-    /// URL into one download. Nil on any failure — a tile without a cover is
-    /// a tile showing its sleeve, never an error surface.
-    func image(for url: URL) async -> PlatformImage? {
-        if let hit = memory.object(forKey: url as NSURL) { return hit }
-        return await taskForImage(at: url).value
-    }
-
-    /// Atomically returns the in-flight task for [url], registering a new one
-    /// when none exists. The task populates the memory cache and clears itself
-    /// when it finishes, so a later caller either hits the cache or joins the
-    /// in-flight download — never a duplicate. Synchronous, so the lock never
-    /// appears in an async context.
-    private func taskForImage(at url: URL) -> Task<PlatformImage?, Never> {
-        lock.lock()
-        defer { lock.unlock() }
-        if let existing = inFlight[url] { return existing }
-        let task = Task { [weak self] () -> PlatformImage? in
-            guard let self else { return nil }
-            defer { self.clearInFlight(for: url) }
-            let image = await self.download(url)
-            if let image {
-                self.memory.setObject(image, forKey: url as NSURL, cost: Self.cost(of: image))
+            var pictures: [(Int, CGImage)] = []
+            var answered = 0
+            for await (index, image) in group {
+                if index < 0 { break }
+                if let image { pictures.append((index, image)) }
+                answered += 1
+                if answered == addresses.count { break }
             }
-            return image
+            group.cancelAll()
+            return pictures.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        inFlight[url] = task
-        return task
     }
 
-    private func clearInFlight(for url: URL) {
-        lock.lock()
-        defer { lock.unlock() }
-        inFlight[url] = nil
-    }
-
-    private func download(_ url: URL) async -> PlatformImage? {
-        guard let session = ProxyTransport.shared.session(for: url),
-              let (data, response) = try? await session.data(from: url),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
-              !data.isEmpty,
-              data.count <= 8 * 1024 * 1024
-        else { return nil }
-        return await withCheckedContinuation { continuation in
-            decodeQueue.async {
-                continuation.resume(returning: Self.decode(data))
+    private static func artwork() async -> [URL] {
+        let region = Locale.current.region?.identifier.lowercased() ?? "us"
+        // Not every region has a chart of its own.
+        for storefront in region == "us" ? ["us"] : [region, "us"] {
+            guard let url = URL(string: "https://rss.marketingtools.apple.com/api/v2/\(storefront)/music/most-played/100/songs.json"),
+                  let data = await data(at: url, limit: 4 << 20),
+                  let feed = try? JSONDecoder().decode(ChartFeed.self, from: data)
+            else { continue }
+            var seen: Set<String> = []
+            let found = feed.feed.results.compactMap { entry -> URL? in
+                // The feed names a 100-pixel picture; the server cuts any size asked of it.
+                guard let raw = entry.artworkUrl100,
+                      let url = URL(string: raw.replacingOccurrences(of: #"\d+x\d+bb"#, with: "440x440bb", options: .regularExpression)),
+                      url.host?.hasSuffix("mzstatic.com") == true,
+                      seen.insert(url.absoluteString).inserted
+                else { return nil }
+                return url
             }
-        }
-    }
-
-    /// Downsampled decode, so a 600×600 fetch can never pin more than a
-    /// 512px image in the cache regardless of what the CDN sends.
-    private static func decode(_ data: Data) -> PlatformImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 512,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
-        return DisplayImage.make(cg)
-    }
-
-    private static func cost(of image: PlatformImage) -> Int {
-        #if os(iOS)
-        return (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
-        #else
-        return Int(image.size.width * image.size.height * 4)
-        #endif
-    }
-
-    // MARK: Chart feed
-
-    /// Artwork URLs from the public Apple Music top-songs chart for the
-    /// device's storefront, or empty when the network has no answer. Two
-    /// endpoints — the current marketing-tools feed and the legacy iTunes RSS
-    /// — because first launch is exactly the moment a captive portal or a
-    /// flaky DNS must not matter; either way the sleeves carry the wall.
-    func fetchChartArtwork() async -> [URL] {
-        let storefront = Locale.current.region?.identifier.lowercased() ?? "us"
-        let endpoints = [
-            "https://rss.applemarketingtools.com/api/v2/\(storefront)/music/most-played/30/songs.json",
-            "https://rss.itunes.apple.com/api/v1/\(storefront)/apple-music/top-songs/all/30/explicit.json",
-        ]
-        for endpoint in endpoints {
-            guard let url = URL(string: endpoint) else { continue }
-            if let artwork = await fetchFeed(url: url) { return artwork }
+            if found.count >= 12 { return Array(found.prefix(count)) }
         }
         return []
     }
 
-    private func fetchFeed(url: URL) async -> [URL]? {
+    private static func picture(at url: URL) async -> CGImage? {
+        guard let data = await data(at: url, limit: 4 << 20),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 440,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary)
+    }
+
+    private static func data(at url: URL, limit: Int) async -> Data? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
         guard let session = ProxyTransport.shared.session(for: url),
-              let (data, response) = try? await session.data(from: url),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
-              data.count < 4 * 1024 * 1024,
-              let feed = try? JSONDecoder().decode(ChartFeed.self, from: data)
+              let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              !data.isEmpty, data.count <= limit
         else { return nil }
-        var urls: [URL] = []
-        var seen: Set<String> = []
-        for entry in feed.feed.results {
-            guard let raw = entry.artworkUrl100 else { continue }
-            // The feed serves 100×100; mzstatic serves any size by rewriting
-            // the WxH token, so ask once for the size the tiles draw at.
-            let large = raw.replacingOccurrences(
-                of: #"\d+x\d+bb"#,
-                with: "600x600bb",
-                options: .regularExpression
-            )
-            guard let url = URL(string: large),
-                  url.host?.hasSuffix("mzstatic.com") == true,
-                  seen.insert(url.absoluteString).inserted
-            else { continue }
-            urls.append(url)
-            if urls.count >= 30 { break }
-        }
-        return urls.isEmpty ? nil : urls
+        return data
     }
 }
 
-/// Both chart endpoints share this shape: `feed.results[].artworkUrl100`.
+/// The chart's shape: `feed.results[].artworkUrl100`.
 private struct ChartFeed: Decodable {
     let feed: Feed
 
@@ -426,12 +407,9 @@ private struct ChartFeed: Decodable {
 
 // MARK: - Generated sleeves
 
-/// A procedural record sleeve — the instant, offline face of a tile.
-///
-/// Everything is derived from the seed, so a slot draws the same sleeve on
-/// every pass and the column's periodicity (which the seamless drift relies
-/// on) holds for the fallback exactly as it does for real artwork. Six styles
-/// over eight palettes, with per-seed variation inside each style.
+/// A procedural record sleeve: what the wall is hung with when no chart can be
+/// read. Everything is derived from the seed. Six styles over eight palettes,
+/// with per-seed variation inside each style.
 private struct RecordSleeveArtwork: View {
     let seed: Int
     let side: CGFloat

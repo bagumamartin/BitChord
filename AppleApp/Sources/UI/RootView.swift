@@ -24,7 +24,6 @@ struct RootView: View {
     /// The window's history: the sidebar row and the pages pushed on it.
     @State private var navigator = MacNavigator()
     @State private var macColumns: NavigationSplitViewVisibility = .all
-    @State private var columnsBeforePlayer: NavigationSplitViewVisibility = .all
     private var macSide: MacSide {
         get { navigator.side }
         nonmutating set { navigator.side = newValue }
@@ -59,19 +58,13 @@ struct RootView: View {
     /// row takes an image, not a view, so it is fetched ahead.
     @State private var sidebarArtwork: [String: UIImage] = [:]
     #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
     @State private var onboardingPresented = false
-    @State private var loginAfterOnboarding = false
-
-    private func onboardingDismissed() {
-        guard loginAfterOnboarding else { return }
-        loginAfterOnboarding = false
-        auth.loginPresented = true
-    }
     /// The one selected row in the window, shared by every list.
     @State private var rowSelection = RowSelection()
 
-    @AppStorage("bitchord.signer") private var updateSigner = "ESign Reborn"
+    @AppStorage(SignerApp.key) private var updateSigner = SignerApp.esignReborn.rawValue
     @Environment(\.openURL) private var openUpdateURL
     @State private var updateDetails: AppReleaseUpdate?
 
@@ -85,26 +78,31 @@ struct RootView: View {
         .playlistPickerHost()
         #endif
         .environment(\.rowSelection, rowSelection)
+        .accessibilityHidden(onboardingPresented)
+        .overlay {
+            if onboardingPresented {
+                OnboardingView {
+                    onboardingDone = true
+                    withAnimation(.smooth(duration: reduceMotion ? 0.25 : 0.75)) { onboardingPresented = false }
+                }
+                .transition(WelcomeParting.transition(reduceMotion))
+            }
+        }
+        .onAppear {
+            // Before the first frame, so a new install opens on the welcome
+            // rather than on a glimpse of Home.
+            if !onboardingDone, !auth.signedIn { onboardingPresented = true }
+        }
         .task {
             // First run only. Someone upgrading — signed in, or with a queue
             // to come back to — has already onboarded themselves.
             guard !onboardingDone else { return }
             try? await Task.sleep(for: .milliseconds(700))
-            if auth.signedIn || !controller.queue.isEmpty {
+            if !onboardingPresented || !controller.queue.isEmpty {
                 onboardingDone = true
-            } else {
-                onboardingPresented = true
+                onboardingPresented = false
             }
         }
-        #if os(iOS)
-        .fullScreenCover(isPresented: $onboardingPresented, onDismiss: onboardingDismissed) {
-            OnboardingView { loginAfterOnboarding = true }
-        }
-        #else
-        .sheet(isPresented: $onboardingPresented, onDismiss: onboardingDismissed) {
-            OnboardingView { loginAfterOnboarding = true }
-        }
-        #endif
         .onChange(of: appModel.requestedTab) { _, requested in
             guard let requested else { return }
             selection = resolvedTab(requested).rawValue
@@ -200,7 +198,7 @@ struct RootView: View {
             get: { updateChecker.available != nil },
             set: { if !$0 { updateChecker.dismiss() } }
         ), presenting: updateChecker.available) { release in
-            if let url = IOSUpdateLink.url(ipa: release.download?.url, signer: updateSigner) {
+            if let url = SignerApp(rawValue: updateSigner)?.install(release.download?.url) {
                 Button("Update with \(updateSigner)") {
                     openUpdateURL(url) { accepted in
                         if !accepted { updateDetails = release }
@@ -213,6 +211,7 @@ struct RootView: View {
             Text("BitChord \(release.identity.label) is available. Use the same signing team and bundle ID to keep your data.")
         }
         .sheet(item: $updateDetails) { release in UpdateSheet(release: release) }
+        .modifier(RenewalPrompts(ready: onboardingDone && !onboardingPresented && whatsNew.entries.isEmpty))
         #endif
         .sheet(isPresented: Binding(
             get: { !whatsNew.entries.isEmpty },
@@ -401,21 +400,10 @@ struct RootView: View {
     /// sidebar is generated from its `Tab`s and cannot hold the listener's own
     /// playlists, which is exactly what Music puts there.
     private var macShell: some View {
-        // Keep the split view mounted while the player covers the window:
-        // removing it loses navigation paths, scroll offsets and local loaders.
-        // The player is drawn in the split view's detail column with the
-        // sidebar collapsed, not over the split view: over it, the window
-        // toolbar kept the sidebar's column section and every player control
-        // landed beside the traffic lights.
+        // The player lies over the whole split view, which stays mounted and
+        // where it is: the player grows out of the pill and goes back into it.
         macSplit
-            .onChange(of: appModel.nowPlayingPresented) { _, presented in
-                if presented {
-                    columnsBeforePlayer = macColumns
-                    macColumns = .detailOnly
-                } else {
-                    macColumns = columnsBeforePlayer
-                }
-            }
+            .overlay { MacPlayerHost() }
         .task(id: auth.sessionEpoch) { await loadMacPlaylists() }
         .onReceive(NotificationCenter.default.publisher(for: .libraryPlaylistsChanged)) { _ in
             Task { await loadMacPlaylists() }
@@ -439,20 +427,15 @@ struct RootView: View {
     private var macSplit: some View {
         NavigationSplitView(columnVisibility: $macColumns) {
             macSidebar
+                .accessibilityHidden(appModel.nowPlayingPresented)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 320)
         } detail: {
-            ZStack {
             HStack(spacing: 0) {
                 // One stack for every row, bound to the window's history, so
                 // back and forward cover a page opened on any of them.
-                // While the player is up the stack is shown its root alone: a
-                // pushed page is hosted above the rest of the detail column,
-                // so it stayed on screen over the player, with the sidebar and
-                // titlebar already hidden and no way back. The window's history
-                // is untouched; the pages return when the player closes.
                 NavigationStack(path: Binding(
-                    get: { appModel.nowPlayingPresented ? [] : navigator.path },
-                    set: { if !appModel.nowPlayingPresented { navigator.path = $0 } }
+                    get: { navigator.path },
+                    set: { navigator.path = $0 }
                 )) {
                     macDetail
                         .modifier(MacPillInset())
@@ -477,32 +460,29 @@ struct RootView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: macInspector)
             .environment(\.macInspectorSelection, $macInspector)
-            // Kept mounted under the player: removing it loses navigation
-            // paths, scroll offsets and local loaders.
-            .opacity(appModel.nowPlayingPresented ? 0 : 1)
+            // Nothing to draw under a player that fills the window.
+            .opacity(MacPlayerMorph.shared.open ? 0 : 1)
             .allowsHitTesting(!appModel.nowPlayingPresented)
             .accessibilityHidden(appModel.nowPlayingPresented)
-            if appModel.nowPlayingPresented {
-                NowPlayingView()
-            }
-            }
         }
         .navigationSplitViewStyle(.balanced)
         .overlay(alignment: .topLeading) {
-            MacWindowToolbar(isPlayerPresented: appModel.nowPlayingPresented)
+            MacWindowToolbar(
+                away: onboardingPresented || (MacPlayerMorph.shared.mounted && !MacPlayerMorph.shared.leaving),
+                covered: onboardingPresented || MacPlayerMorph.shared.open
+            )
                 .frame(width: 0, height: 0)
         }
         .toolbar {
-            if !appModel.nowPlayingPresented {
-                ToolbarItem(placement: .navigation) {
-                    MacHistoryButtons(navigator: navigator)
-                }
-                // Pages with their own trailing primaryAction items append
-                // MacWindowControls after them so Profile and Downloads stay
-                // at the right-most end of the titlebar.
-                if !macSide.hostsOwnToolbarControls || !navigator.path.isEmpty {
-                    MacWindowControls()
-                }
+            ToolbarItem(placement: .navigation) {
+                MacHistoryButtons(navigator: navigator)
+                    .disabled(appModel.nowPlayingPresented)
+            }
+            // Pages with their own trailing primaryAction items append
+            // MacWindowControls after them so Profile and Downloads stay
+            // at the right-most end of the titlebar.
+            if !macSide.hostsOwnToolbarControls || !navigator.path.isEmpty {
+                MacWindowControls()
             }
         }
     }
@@ -625,8 +605,8 @@ struct RootView: View {
             LibraryView(lockedSection: .webdav)
         case .search:
             SearchView(
-                showsMacToolbar: navigator.path.isEmpty && !appModel.nowPlayingPresented,
-                hostsWindowControls: navigator.path.isEmpty && !appModel.nowPlayingPresented
+                showsMacToolbar: navigator.path.isEmpty,
+                hostsWindowControls: navigator.path.isEmpty
             )
         case .playlist(let id, let title):
             DetailView(browseId: id, initialTitle: title)
@@ -1006,29 +986,58 @@ private struct MacSidebarRow<Icon: View>: View {
 /// sidebar button. TabView puts its toggle in the sidebar's toolbar section;
 /// that section can have no room for it when the sidebar is collapsed.
 private struct MacWindowToolbar: NSViewRepresentable {
-    let isPlayerPresented: Bool
+    /// The player has the window, and with it the titlebar's row.
+    let away: Bool
+    /// It is at rest there.
+    let covered: Bool
 
     func makeNSView(context: Context) -> MacWindowToolbarView { MacWindowToolbarView() }
     func updateNSView(_ nsView: MacWindowToolbarView, context: Context) {
-        nsView.setPlayerPresented(isPlayerPresented)
+        nsView.set(away: away, covered: covered)
     }
 }
 
 private final class MacWindowToolbarView: NSView {
-    private var isPlayerPresented = false
-    private var wasPlayerPresented = false
-    private var normalItems: [NSToolbarItem.Identifier: Bool] = [:]
+    private var away = false
+    private var covered = false
     private var observers: [NSObjectProtocol] = []
     private var updateScheduled = false
     private var isConfiguring = false
 
-    func setPlayerPresented(_ presented: Bool) {
-        guard isPlayerPresented != presented else { return }
-        isPlayerPresented = presented
-        scheduleUpdate()
-        for delay in [0.05, 0.15, 0.3] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.configureToolbar()
+    func set(away: Bool, covered: Bool) {
+        guard away != self.away || covered != self.covered else { return }
+        let fades = away != self.away
+        self.away = away
+        self.covered = covered
+        showToolbar(animated: fades)
+    }
+
+    /// The toolbar goes as one piece. Its items stay in it: taken out one by
+    /// one, the system's own sidebar button kept coming back over the player.
+    /// In full screen it is a strip with a background of its own, so there it
+    /// is folded away.
+    private func showToolbar(animated: Bool) {
+        guard let window, let bar = window.standardWindowButton(.closeButton)?.superview else { return }
+        let fullScreen = window.styleMask.contains(.fullScreen)
+        if let toolbar = window.toolbar {
+            let visible = !(fullScreen && covered)
+            if toolbar.isVisible != visible { toolbar.isVisible = visible }
+        }
+        let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map { window.standardWindowButton($0) }
+        for view in bar.subviews where !buttons.contains(where: { $0 === view }) {
+            let alpha: CGFloat = away ? 0 : 1
+            guard view.alphaValue != alpha || view.isHidden != (away && !animated) else { continue }
+            if animated {
+                view.isHidden = false
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    view.animator().alphaValue = alpha
+                } completionHandler: { [weak self, weak view] in
+                    MainActor.assumeIsolated { view?.isHidden = self?.away ?? false }
+                }
+            } else {
+                view.alphaValue = alpha
+                view.isHidden = away
             }
         }
     }
@@ -1044,9 +1053,11 @@ private final class MacWindowToolbarView: NSView {
                 self.scheduleUpdate()
             })
         }
-        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
-            self?.scheduleUpdate()
-        })
+        for name in [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                self?.scheduleUpdate()
+            })
+        }
         scheduleUpdate()
     }
 
@@ -1068,50 +1079,23 @@ private final class MacWindowToolbarView: NSView {
         guard let toolbar = window?.toolbar, !isConfiguring else { return }
         isConfiguring = true
         defer { isConfiguring = false }
-        if isPlayerPresented {
-            // Spacing and window-level controls stay visible; browse controls
-            // and the sidebar toggle are hidden while the player owns the window.
-            for item in toolbar.items where (normalItems[item.itemIdentifier] != nil || Self.isSidebarToggle(item))
-                && !Self.isSpacing(item)
-                && !Self.isWindowControl(item) {
-                item.isHidden = true
-            }
-        } else {
-            if wasPlayerPresented {
-                for item in toolbar.items {
-                    if let hidden = normalItems[item.itemIdentifier] { item.isHidden = hidden }
-                }
-            }
-            // The sidebar toggle belongs in the sidebar's own titlebar, beside
-            // the traffic lights, as in Music and Finder — not floating at the
-            // head of the content column. Keep SwiftUI's own control and
-            // action: reinserting its identifier asks the window's existing
-            // toolbar delegate for the same item.
-            if let toggleIndex = toolbar.items.firstIndex(where: Self.isSidebarToggle),
-               let dividerIndex = toolbar.items.firstIndex(where: {
-                   $0 is NSTrackingSeparatorToolbarItem
-               }), toggleIndex > dividerIndex {
-                let identifier = toolbar.items[toggleIndex].itemIdentifier
-                toolbar.removeItem(at: toggleIndex)
-                toolbar.insertItem(withItemIdentifier: identifier, at: dividerIndex)
-            }
-            if let toggle = toolbar.items.first(where: Self.isSidebarToggle) {
-                toggle.visibilityPriority = .user
-            }
-            normalItems = Dictionary(toolbar.items.map { ($0.itemIdentifier, $0.isHidden) }, uniquingKeysWith: { first, _ in first })
+        // The sidebar toggle belongs in the sidebar's own titlebar, beside
+        // the traffic lights, as in Music and Finder — not floating at the
+        // head of the content column. Keep SwiftUI's own control and
+        // action: reinserting its identifier asks the window's existing
+        // toolbar delegate for the same item.
+        if let toggleIndex = toolbar.items.firstIndex(where: Self.isSidebarToggle),
+           let dividerIndex = toolbar.items.firstIndex(where: {
+               $0 is NSTrackingSeparatorToolbarItem
+           }), toggleIndex > dividerIndex {
+            let identifier = toolbar.items[toggleIndex].itemIdentifier
+            toolbar.removeItem(at: toggleIndex)
+            toolbar.insertItem(withItemIdentifier: identifier, at: dividerIndex)
         }
-        wasPlayerPresented = isPlayerPresented
-    }
-
-    private static func isSpacing(_ item: NSToolbarItem) -> Bool {
-        item.itemIdentifier == .flexibleSpace || item.itemIdentifier == .space
-            || item.itemIdentifier.rawValue.localizedCaseInsensitiveContains("spacer")
-            || item.itemIdentifier.rawValue.localizedCaseInsensitiveContains("space")
-    }
-
-    private static func isWindowControl(_ item: NSToolbarItem) -> Bool {
-        item.itemIdentifier.rawValue == MacToolbarItemID.account
-            || item.itemIdentifier.rawValue == MacToolbarItemID.downloads
+        if let toggle = toolbar.items.first(where: Self.isSidebarToggle) {
+            toggle.visibilityPriority = .user
+        }
+        if away { showToolbar(animated: false) }
     }
 
     private static func isSidebarToggle(_ item: NSToolbarItem) -> Bool {

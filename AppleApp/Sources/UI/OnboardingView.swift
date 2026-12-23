@@ -1,374 +1,497 @@
 import SwiftUI
 import BitChordShared
 
-/// First run, immersive: a full-bleed animated artwork wall behind two pages —
-/// what to call the listener, then the account connection. Shown once; every
-/// step can be skipped and every choice changed later in Settings.
+/// The welcome: a wall of the covers being played now, and two short pages over
+/// it — what to call the listener, then the account. Shown once; both pages can
+/// be passed over and both choices changed later in Settings.
 ///
-/// The artwork wall (`WelcomeArtworkWall`, supplied in its own file) fills the
-/// whole surface. A rose-to-black shade rises from the foot so white text stays
-/// readable over any cover art; the hero copy carries a soft shadow for the same
-/// reason where the wall shows through at full strength. On wide canvases (iPad,
-/// Mac) the composition opens into a leading hero beside a trailing glass panel
-/// rather than stretching a phone column; on phones it is a single centered
-/// column that scrolls when the keyboard or Dynamic Type needs the room.
+/// It lies over the app itself rather than in a sheet, so it is the first thing
+/// on screen, the sign-in opens over it, and when it is done the covers come
+/// forward and dissolve into Home, which has been loading underneath.
+///
+/// The page is always dark: white type is what sits on artwork.
 struct OnboardingView: View {
     @Environment(AuthController.self) private var auth
     @Environment(PartyStore.self) private var party
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(OnboardingView.doneKey) private var done = false
-    @State private var step = 0
+    @Environment(\.layoutDirection) private var layoutDirection
+    @ScaledMetric(relativeTo: .largeTitle) private var typeScale = 1.0
+
+    @State private var step = Step.name
+    @State private var forward = true
     @State private var name = ""
     @FocusState private var nameFocused: Bool
 
     static let doneKey = "onboarding_done"
     /// The optional preferred name, kept on this device only.
     static let preferredNameKey = "listen_together_nickname"
+    /// Long enough for a full name.
+    private static let nameLimit = 40
 
-    /// Called when the listener chooses sign-in. The host presents the existing
-    /// protected login flow once onboarding has dismissed, so no sign-in logic
-    /// lives here.
-    let requestLogin: () -> Void
+    /// Called once the welcome is over, however it ended.
+    let onFinish: () -> Void
 
-    init(requestLogin: @escaping () -> Void = {}) {
-        self.requestLogin = requestLogin
-    }
+    private enum Step: Int { case name, account }
 
-    /// Onboarding's rose ramp, harmonised with the app's accent (`AccentColor`,
-    /// #FA2D57). Used only in the bottom shade; text is always white over the
-    /// shade or the wall.
-    private enum Rose {
-        static let deep = Color(red: 0.980, green: 0.176, blue: 0.341)    // #FA2D57
-        static let mid = Color(red: 1.000, green: 0.435, blue: 0.525)     // #FF6F86
+    /// How the two groups — the heading, and the page's form — are placed.
+    private enum Arrangement {
+        /// A phone held upright: heading at the top, form at the foot, and the
+        /// covers bright between them.
+        case tall
+        /// A phone on its side: heading beside form.
+        case short
+        /// iPad and Mac: one group, centred at the foot of the window.
+        case wide
     }
 
     var body: some View {
         GeometryReader { geo in
-            let isWide = geo.size.width >= 700
-
-            ZStack {
-                // Full-bleed animated cover wall, supplied separately.
-                WelcomeArtworkWall()
-                    .ignoresSafeArea()
-
-                Color.black.opacity(isWide ? 0.29 : 0.16).ignoresSafeArea()
-                bottomShade
-
-                Group {
-                    if isWide {
-                        ScrollView {
-                            wideComposition.frame(minHeight: geo.size.height)
-                        }
-                        .scrollBounceBehavior(.basedOnSize)
-                    } else {
-                        compactComposition(geo)
-                    }
+            let arrangement: Arrangement = geo.size.width < 640 ? .tall : geo.size.height < 460 ? .short : .wide
+            ScrollView {
+                page(arrangement)
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                    .contentShape(Rectangle())
+                    .onTapGesture { nameFocused = false }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .overlay(alignment: .topLeading) {
+                if arrangement != .tall, step == .account {
+                    backButton
+                        .padding(.leading, 24)
+                        .padding(.top, 16)
+                        .transition(.opacity)
                 }
-                .animation(Motion.once(reduceMotion, curve: .smooth(duration: 0.35)), value: step)
             }
         }
-        .onAppear { name = storedPreferredName.isEmpty ? party.nickname : storedPreferredName }
         #if os(macOS)
-        // Min-based rather than fixed: large Dynamic Type must be able to grow
-        // the window instead of clipping inside it. The ideal size opens wide
-        // enough for the two-column hero composition to breathe.
-        .frame(minWidth: 720, idealWidth: 960, minHeight: 520, idealHeight: 640)
+        // The traffic lights keep the titlebar's row.
+        .padding(.top, 36)
         #endif
+        .background {
+            ZStack {
+                WelcomeArtworkWall(turned: step == .account)
+                // Holds the brightest covers down a little everywhere.
+                Color.black.opacity(0.1)
+            }
+            .ignoresSafeArea()
+        }
+        .foregroundStyle(.white)
+        .tint(.white)
         .environment(\.colorScheme, .dark)
-        .interactiveDismissDisabled()
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        #if os(iOS)
+        .statusBarHidden()
+        #endif
+        .onAppear { name = String(storedPreferredName.prefix(Self.nameLimit)) }
+        .onChange(of: name) { _, value in
+            if value.count > Self.nameLimit { name = String(value.prefix(Self.nameLimit)) }
+        }
+        .onChange(of: auth.signedIn) { _, signedIn in
+            // The account landing is what ends the welcome.
+            guard signedIn, step == .account else { return }
+            Task {
+                // The sign-in goes down first, then the covers part.
+                try? await Task.sleep(for: .milliseconds(450))
+                onFinish()
+            }
+        }
     }
 
-    // MARK: - Compositions
+    // MARK: - Page
 
-    /// Phone and narrow windows: one centered column, hero above the page,
-    /// controls at the foot. Scrolls instead of clipping under the keyboard or
-    /// large Dynamic Type.
-    private func compactComposition(_ geo: GeometryProxy) -> some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Spacer(minLength: 64)
-                heroHeader()
-                Color.clear.frame(height: 26)
-                currentPage
-                Color.clear.frame(height: 26)
-                footControls
-                Color.clear.frame(height: 24)
+    @ViewBuilder
+    private func page(_ arrangement: Arrangement) -> some View {
+        switch arrangement {
+        case .tall:
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 22) {
+                    // The mark and the way back share a place, so the heading
+                    // stays where it is from one page to the next.
+                    ZStack(alignment: .leading) {
+                        if step == .name { mark.transition(.opacity) } else { backButton.transition(.opacity) }
+                    }
+                    .frame(height: 44)
+                    heading(size: 40, alignment: .leading)
+                }
+                .padding(.top, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background { WelcomeShade(edge: .top, reach: 130) }
+
+                Spacer(minLength: 56)
+
+                form(alignment: .leading)
+                    .padding(.bottom, 12)
+                    .background { WelcomeShade(edge: .bottom, reach: 190) }
             }
-            .frame(maxWidth: 480)
-            .frame(maxWidth: .infinity)
             .padding(.horizontal, 28)
-            .frame(minHeight: geo.size.height)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.hidden)
-    }
 
-    /// iPad and Mac: the wordmark and heading take the leading half as a large
-    /// hero; the form sits in a glass panel on the trailing half. The wide
-    /// canvas gets a composition, not a stretched column.
-    private var wideComposition: some View {
-        HStack(spacing: 0) {
-            // Leading hero — vertically centered, aligned leading.
-            VStack(alignment: .leading, spacing: 20) {
-                Spacer()
-                heroHeader(alignment: .leading)
-                Spacer()
+        case .short:
+            HStack(alignment: .center, spacing: 40) {
+                VStack(alignment: .leading, spacing: 18) {
+                    mark
+                    heading(size: 34, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                form(alignment: .leading)
+                    .frame(maxWidth: 380)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.leading, 64)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .frame(maxHeight: .infinity)
+            .background { Color.black.opacity(0.62).padding(-400) }
 
-            // Trailing panel — the page's form and controls in glass.
+        case .wide:
             VStack(spacing: 0) {
-                Spacer()
-                VStack(spacing: 28) {
-                    currentPage
-                    footControls
+                Spacer(minLength: 120)
+                VStack(spacing: 30) {
+                    VStack(spacing: 18) {
+                        mark
+                        heading(size: 52, alignment: .center)
+                            .frame(maxWidth: 760)
+                    }
+                    form(alignment: .center)
+                        .frame(maxWidth: 420)
                 }
-                .frame(maxWidth: 380)
-                .padding(36)
-                .background(.black.opacity(0.54), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.16)))
-                Spacer()
+                .padding(.horizontal, 40)
+                .padding(.bottom, 56)
+                .frame(maxWidth: .infinity)
+                .background { WelcomeShade(edge: .bottom, reach: 250) }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.trailing, 64)
-        }
-        .padding(.vertical, 40)
-    }
-
-    // MARK: - Hero header
-
-    /// The BitChord wordmark and the page's heading. On page 0 the heading is
-    /// the question; on page 1 it greets the listener by name when one was
-    /// given. White with a soft shadow so it reads over any cover art.
-    @ViewBuilder
-    private func heroHeader(alignment: HorizontalAlignment = .center) -> some View {
-        VStack(alignment: alignment, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(.bchLogo)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 40, height: 27)
-                    .foregroundStyle(.white)
-                Text("BitChord")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.white)
-            }
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("BitChord")
-
-            Text(step == 0 ? String(localized: "What should we call you?") : greetingText)
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(alignment == .center ? .center : .leading)
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
         }
     }
 
-    /// The page-1 heading: personalised when a name was entered, a plain
-    /// welcome otherwise.
-    private var greetingText: String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? String(localized: "Welcome to BitChord") : String(localized: "Welcome, \(trimmed)")
+    private var mark: some View {
+        Image(.bchLogo)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 46, height: 31)
+            .accessibilityHidden(true)
     }
 
-    // MARK: - Pages
+    /// The one line each page exists to say.
+    private func heading(size: CGFloat, alignment: TextAlignment) -> some View {
+        Text(headline)
+            .font(.system(size: size * min(typeScale, 1.5), weight: .heavy))
+            .tracking(-0.02 * size)
+            .multilineTextAlignment(alignment)
+            .lineLimit(4)
+            .minimumScaleFactor(0.6)
+            .fixedSize(horizontal: false, vertical: true)
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 2)
+            .id(step)
+            .transition(turn)
+            .accessibilityAddTraits(.isHeader)
+    }
 
-    @ViewBuilder
-    private var currentPage: some View {
-        switch step {
-        case 0: namePage
-        default: connectPage
+    private var headline: AttributedString {
+        let text: String = switch step {
+        case .name: String(localized: "Welcome to BitChord")
+        case .account: trimmedName.isEmpty
+            ? String(localized: "Connect your YouTube Music account")
+            : String(localized: "Welcome, \(trimmedName)")
         }
+        var line = AttributedString(text)
+        // The app's name in its own colour, wherever a translation puts it.
+        if step == .name, let range = line.range(of: "BitChord") { line[range].foregroundColor = WelcomeColor.rose }
+        return line
     }
 
-    /// Page 0: the optional name. A live greeting appears above the field as
-    /// the listener types, so the personalisation is visible before continuing.
-    private var namePage: some View {
-        VStack(spacing: 20) {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                Text("Hello, \(trimmed)")
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .multilineTextAlignment(.center)
-                    .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+    private func form(alignment: HorizontalAlignment) -> some View {
+        Group {
+            switch step {
+            case .name: nameForm(alignment)
+            case .account: accountForm(alignment)
             }
+        }
+        .id(step)
+        .transition(turn)
+    }
 
-            TextField("Your name (optional)", text: $name)
+    /// The pages pass each other a short way, the new one from the side it lies on.
+    private var turn: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let away: CGFloat = (forward ? 1 : -1) * (layoutDirection == .rightToLeft ? -1 : 1) * 56
+        return .asymmetric(
+            insertion: .offset(x: away).combined(with: .opacity),
+            removal: .offset(x: -away).combined(with: .opacity)
+        )
+    }
+
+    // MARK: - Name
+
+    private func nameForm(_ alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 0) {
+            Text("What should we call you?")
+                .font(.headline)
+                .padding(.horizontal, alignment == .leading ? 4 : 0)
+            nameField
+                .padding(.top, 12)
+            smallPrint("Friends see this when you Listen Together. You can change it later in Settings.", alignment)
+                .padding(.top, 12)
+            Button("Continue", action: saveNameAndContinue)
+                .buttonStyle(WelcomePill())
+                .disabled(trimmedName.isEmpty)
+                #if os(macOS)
+                .keyboardShortcut(.defaultAction)
+                #endif
+                .padding(.top, 26)
+            quietButton("Skip") {
+                name = ""
+                show(.account)
+            }
+            .accessibilityHint("Continue without a name")
+        }
+        .frame(maxWidth: .infinity, alignment: alignment == .leading ? .leading : .center)
+    }
+
+    /// The name, beside the badge friends will know it by: the initial fills in
+    /// as it is typed.
+    private var nameField: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(trimmedName.isEmpty
+                        ? AnyShapeStyle(.white.opacity(0.16))
+                        : AnyShapeStyle(LinearGradient(colors: [WelcomeColor.rose, WelcomeColor.plum],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing)))
+                if let initial = trimmedName.first {
+                    Text(String(initial).uppercased())
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .id(initial)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
+                } else {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .animation(Motion.once(reduceMotion, curve: .snappy(duration: 0.3)), value: trimmedName.first)
+            .accessibilityHidden(true)
+
+            TextField("Your name (optional)", text: $name,
+                      prompt: Text("Your name (optional)").foregroundStyle(.white.opacity(0.55)))
                 .textFieldStyle(.plain)
-                .font(.title3)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white)
-                .padding(.vertical, 16)
-                .padding(.horizontal, 20)
-                .background {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(.white.opacity(0.14))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(.white.opacity(nameFocused ? 0.65 : 0.28),
-                                lineWidth: nameFocused ? 2 : 1)
-                }
+                .font(.title2.weight(.bold))
                 .focused($nameFocused)
                 .submitLabel(.next)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textContentType(.nickname)
+                .textInputAutocapitalization(.words)
+                #endif
                 .onSubmit(saveNameAndContinue)
                 .accessibilityLabel("Preferred name, optional")
-
-            Text("Friends see this when you Listen Together. You can change it later in Settings.")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.72))
-                .multilineTextAlignment(.center)
-                .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
         }
-        .animation(Motion.once(reduceMotion, curve: .smooth(duration: 0.25)), value: name)
+        .padding(.leading, 10)
+        .padding(.trailing, 22)
+        .frame(minHeight: 64)
+        .background(.white.opacity(0.12), in: .capsule)
+        .background(.ultraThinMaterial, in: .capsule)
+        .overlay {
+            Capsule().strokeBorder(.white.opacity(nameFocused ? 0.7 : 0.22), lineWidth: nameFocused ? 1.5 : 1)
+        }
+        .animation(.easeOut(duration: 0.18), value: nameFocused)
+        .contentShape(.capsule)
+        .onTapGesture { nameFocused = true }
     }
 
-    /// Page 1: the account connection. Copy only — the actions live in the
-    /// foot controls so both compositions share them.
-    private var connectPage: some View {
-        VStack(spacing: 16) {
-            Text("Connect your YouTube Music account")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
+    // MARK: - Account
 
-            Text("Bring your library, playlists and mixes with you, and start a Listen Together party with friends.")
-                .font(.body)
-                .foregroundStyle(.white.opacity(0.82))
-                .multilineTextAlignment(.center)
-                .shadow(color: .black.opacity(0.3), radius: 6, y: 1)
-        }
-    }
-
-    // MARK: - Foot controls
-
-    /// Page dots and the page's actions, constrained to a readable measure and
-    /// centered. White text on the dark end of the shade needs no extra backing.
-    private var footControls: some View {
-        VStack(spacing: 14) {
-            pageDots
-
-            if step == 0 {
-                primaryButton(String(localized: "Continue"), action: saveNameAndContinue)
-                Button("Skip") { name = ""; step = 1 }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .font(.callout)
-                    .padding(.vertical, 6)
-                    .accessibilityHint("Continue without a name")
-            } else {
+    private func accountForm(_ alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 0) {
+            if !trimmedName.isEmpty {
+                Text("Connect your YouTube Music account")
+                    .font(.headline)
+                    .multilineTextAlignment(alignment == .leading ? .leading : .center)
+                    .padding(.horizontal, alignment == .leading ? 4 : 0)
+                    .padding(.bottom, 8)
+            }
+            smallPrint("Bring your library, playlists and mixes with you, and start a Listen Together party with friends.", alignment)
+            Button { signIn() } label: {
                 if auth.signedIn {
-                    primaryButton(String(localized: "Start Listening"), action: finish)
+                    Text("Start Listening")
                 } else {
-                    primaryButton(String(localized: "Sign in with Google")) {
-                        requestLogin()
-                        finish()
+                    HStack(spacing: 11) {
+                        Image(.googleG)
+                            .resizable()
+                            .frame(width: 21, height: 21)
+                            .accessibilityHidden(true)
+                        Text("Sign in with Google")
                     }
-                    Button("Continue as Guest", action: finish)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white.opacity(0.72))
-                        .font(.callout)
-                        .padding(.vertical, 6)
-                        .accessibilityHint("You can sign in later from Settings")
                 }
-                Button("Back") { step = 0 }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white.opacity(0.5))
-                    .font(.callout)
-                    .padding(.vertical, 4)
+            }
+            .buttonStyle(WelcomePill())
+            #if os(macOS)
+            .keyboardShortcut(.defaultAction)
+            #endif
+            .padding(.top, 26)
+            if !auth.signedIn {
+                quietButton("Continue as Guest", action: onFinish)
+                    .accessibilityHint("You can sign in later from Settings")
             }
         }
-        .frame(maxWidth: 360)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: alignment == .leading ? .leading : .center)
+    }
+
+    private func signIn() {
+        if auth.signedIn { onFinish() } else { auth.loginPresented = true }
     }
 
     // MARK: - Parts
 
-    /// The rose-to-black shade rising from the foot. Clear at the top so the
-    /// artwork wall shows at full strength behind the hero; saturated rose
-    /// through the middle; near-solid black at the foot where the controls and
-    /// their white text sit.
-    private var bottomShade: some View {
-        LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0.0),
-                .init(color: Rose.mid.opacity(0.12), location: 0.35),
-                .init(color: Rose.deep.opacity(0.50), location: 0.62),
-                .init(color: .black.opacity(0.86), location: 0.85),
-                .init(color: .black.opacity(0.95), location: 1.0),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
+    private func smallPrint(_ text: LocalizedStringKey, _ alignment: HorizontalAlignment) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(.white.opacity(0.74))
+            .multilineTextAlignment(alignment == .leading ? .leading : .center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, alignment == .leading ? 4 : 0)
     }
 
-    /// The one primary action per page: a white capsule with rose text. White
-    /// on the dark shade reads as the brightest thing on screen; rose text ties
-    /// it back to the app's accent.
-    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func quietButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.headline)
-                .foregroundStyle(Rose.deep)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background(.white, in: .capsule)
-                .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(PressScaleStyle())
+        .buttonStyle(.plain)
+        .padding(.top, 8)
     }
 
-    /// Press feedback for the capsule: a slight settle, so the custom drawing
-    /// does not feel dead next to the system's own buttons.
-    private struct PressScaleStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .animation(.smooth(duration: 0.15), value: configuration.isPressed)
+    private var backButton: some View {
+        Button { show(.name) } label: {
+            Image(systemName: "chevron.backward")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .background(.black.opacity(0.25), in: .circle)
+                .background(.ultraThinMaterial, in: .circle)
+                .overlay { Circle().strokeBorder(.white.opacity(0.22)) }
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back")
+    }
+
+    // MARK: - Moving on
+
+    private func show(_ next: Step) {
+        nameFocused = false
+        // Set before the change, so the page that leaves knows which way.
+        forward = next.rawValue > step.rawValue
+        Task { @MainActor in
+            withAnimation(Motion.once(reduceMotion, curve: .smooth(duration: 0.5))) { step = next }
         }
     }
 
-    private var pageDots: some View {
-        HStack(spacing: 8) {
-            ForEach(0..<2, id: \.self) { index in
-                Capsule()
-                    .fill(index == step ? .white : .white.opacity(0.35))
-                    .frame(width: index == step ? 20 : 7, height: 7)
-            }
-        }
-        .animation(Motion.once(reduceMotion, curve: .smooth(duration: 0.25)), value: step)
-        .accessibilityElement()
-        .accessibilityLabel("Step \(step + 1) of 2")
-    }
-
-    // MARK: - Name persistence
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The locally stored preferred name, trimmed; empty when none was chosen.
     private var storedPreferredName: String {
-        PlatformSettings.shared.getString(key: Self.preferredNameKey, default: "")
+        let stored = PlatformSettings.shared.getString(key: Self.preferredNameKey, default: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stored.isEmpty ? party.nickname : stored
     }
 
     private func saveNameAndContinue() {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            // Preserve the Listen Together setup: the party nickname keeps
-            // winning over the account name, as it does everywhere else.
-            party.setNickname(trimmed)
+        guard !trimmedName.isEmpty else { return }
+        // The party nickname keeps winning over the account name, as it does
+        // everywhere else.
+        party.setNickname(trimmedName)
+        show(.account)
+    }
+}
+
+/// The welcome's own colours, from the app's accent.
+private enum WelcomeColor {
+    static let rose = Color(red: 0.980, green: 0.176, blue: 0.341)    // #FA2D57
+    static let plum = Color(red: 0.55, green: 0.10, blue: 0.42)
+    /// What the covers sink into: near black, with the accent still in it.
+    static let ground = Color(red: 0.055, green: 0.016, blue: 0.031)
+}
+
+/// The dark the text sits on, rising out of an edge of the screen. It hangs off
+/// the text itself, so it follows the page, the type size and the keyboard.
+private struct WelcomeShade: View {
+    let edge: VerticalEdge
+    /// How far past the text it takes to fade out.
+    let reach: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let whole = geo.size.height + reach
+            let text = geo.size.height / max(whole, 1)
+            // From the clear end to the edge of the screen.
+            let stops: [Gradient.Stop] = [
+                .init(color: WelcomeColor.ground.opacity(0), location: 0),
+                .init(color: WelcomeColor.ground.opacity(0.10), location: (1 - text) * 0.3),
+                .init(color: WelcomeColor.ground.opacity(0.36), location: (1 - text) * 0.65),
+                .init(color: WelcomeColor.ground.opacity(0.66), location: 1 - text),
+                .init(color: WelcomeColor.ground.opacity(0.90), location: 1 - text * 0.72),
+                .init(color: WelcomeColor.ground.opacity(edge == .bottom ? 0.98 : 0.90), location: 1),
+            ]
+            VStack(spacing: 0) {
+                if edge == .top { WelcomeColor.ground.opacity(0.90).frame(height: 400) }
+                LinearGradient(stops: stops, startPoint: edge == .bottom ? .top : .bottom,
+                               endPoint: edge == .bottom ? .bottom : .top)
+                    .frame(height: whole)
+                if edge == .bottom { WelcomeColor.ground.opacity(0.98).frame(height: 400) }
+            }
+            // Past the sides as well: a phone's margins, an iPad's safe area.
+            .frame(width: geo.size.width + 400)
+            .offset(x: -200, y: edge == .bottom ? -reach : -400)
         }
-        step = 1
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The page's one action: a full-width white capsule, quiet until there is
+/// something to send.
+private struct WelcomePill: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .foregroundStyle(isEnabled ? Color.black : .white.opacity(0.45))
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(.white.opacity(isEnabled ? 1 : 0.16), in: .capsule)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.2), value: isEnabled)
+            .contentShape(.capsule)
+    }
+}
+
+/// The welcome leaving: the covers come forward and dissolve into Home.
+struct WelcomeParting: ViewModifier {
+    let gone: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(gone ? 1.35 : 1)
+            .blur(radius: gone ? 18 : 0)
+            .opacity(gone ? 0 : 1)
     }
 
-    private func finish() {
-        done = true
-        dismiss()
+    static func transition(_ reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(
+            insertion: .identity,
+            removal: .modifier(active: WelcomeParting(gone: true), identity: WelcomeParting(gone: false))
+        )
     }
 }
