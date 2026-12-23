@@ -14,10 +14,10 @@ final class MacUpdateManager {
     let controller: SPUStandardUpdaterController
 
     /// Chosen per check, so switching the channel takes effect without a
-    /// restart: stable leaves the baked-in feed alone.
+    /// restart: stable on Apple silicon leaves the baked-in feed alone.
     private final class FeedDelegate: NSObject, SPUUpdaterDelegate {
         func feedURLString(for updater: SPUUpdater) -> String? {
-            UpdateChannel.current == .nightly ? UpdateChannel.nightlyFeedURL : nil
+            UpdateChannel.current.macFeedURL
         }
     }
     private let feedDelegate = FeedDelegate()

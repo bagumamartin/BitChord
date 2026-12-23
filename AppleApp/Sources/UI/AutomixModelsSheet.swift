@@ -409,9 +409,9 @@ struct AutomixModelsSheet: View {
 
                         // Model Cards
                         VStack(spacing: 12) {
-                            AutomixModelCard(id: .beat, store: store)
-                            AutomixModelCard(id: .beatCoreML, store: store)
-                            AutomixModelCard(id: .vocals, store: store)
+                            ForEach(AutomixModelStore.ModelID.allCases) { id in
+                                AutomixModelCard(id: id, store: store)
+                            }
                         }
                         .padding(.horizontal, 20)
 

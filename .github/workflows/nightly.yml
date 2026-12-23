@@ -1,5 +1,5 @@
 # Builds and publishes one BitChord nightly: the same unsigned IPA and ad-hoc
-# signed Mac DMG as a stable release, but stamped for the Nightly channel,
+# signed Mac DMGs as a stable release, but stamped for the Nightly channel,
 # published as a GitHub prerelease and offered only through the nightly
 # appcast. A prerelease never answers the repository's "latest", so stable
 # listeners are not offered it; nightly listeners opted in in Version &
@@ -50,6 +50,8 @@ jobs:
 
   nightly:
     needs: check
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     if: needs.check.outputs.skip != 'true'
     # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
     runs-on: xcode-27
@@ -60,11 +62,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Normalise the version
+        id: version
         run: |
           v="${VERSION#nightly-}"
           v="${v#v}"
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 1.2.2, got '$VERSION'"; exit 1; }
           echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "TAG=nightly-v$v" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
@@ -98,7 +102,7 @@ jobs:
 
       - name: Install Rust targets and tools
         run: |
-          rustup target add aarch64-apple-darwin aarch64-apple-ios
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
           brew install xcodegen create-dmg
 
       - uses: actions/cache@v4
@@ -132,6 +136,7 @@ jobs:
             --notes-file "$GITHUB_WORKSPACE/release-notes/$VERSION.md" \
             BitChord-$VERSION-build*-ios-unsigned.ipa \
             BitChord-$VERSION-build*-mac-arm64.dmg \
+            BitChord-$VERSION-build*-mac-intel.dmg \
             release.json SHA256.txt INSTALL.md
 
       - name: Sign the nightly appcast and commit it to main
@@ -152,19 +157,40 @@ jobs:
           # script travels with the tag, and main may not have this branch's
           # version of it yet.
           scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-arm64.dmg "$RUNNER_TEMP/nightly-notes.md" appcast-nightly.xml
-          cp appcast-nightly.xml "$RUNNER_TEMP/appcast-nightly.xml"
+          scripts/generate-mac-appcast.sh "$TAG" build/release/BitChord-$VERSION-build*-mac-intel.dmg "$RUNNER_TEMP/nightly-notes.md" appcast-nightly-intel.xml
+          cp appcast-nightly.xml appcast-nightly-intel.xml "$RUNNER_TEMP/"
           rm -f "$key"
           # The signed copy is safe in RUNNER_TEMP; restore the working tree
           # so the branch switch below cannot collide with main's own copy of
           # the file — main carries the last published nightly's appcast while
           # the tagged checkout carries the one before it, and a dirty file
           # that differs between the two aborts the checkout.
-          git checkout -- appcast-nightly.xml
+          git checkout -- appcast-nightly.xml appcast-nightly-intel.xml
           git fetch origin main
           git checkout -B main origin/main
-          cp "$RUNNER_TEMP/appcast-nightly.xml" appcast-nightly.xml
+          cp "$RUNNER_TEMP/appcast-nightly.xml" "$RUNNER_TEMP/appcast-nightly-intel.xml" .
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add appcast-nightly.xml
+          git add appcast-nightly.xml appcast-nightly-intel.xml
           git commit -m "release: nightly appcast for $VERSION"
           git push origin main
+
+  # The runner above is Apple silicon and cannot open the Intel app, so a real
+  # Intel Mac does. Run the workflow in build mode first: this comes after
+  # publishing in the others.
+  intel-launch:
+    needs: nightly
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BitChord-nightly-${{ needs.nightly.outputs.version }}
+          path: build/release
+      - run: scripts/check-intel-launch.sh build/release/BitChord-*-mac-intel.dmg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-launch
+          path: build/intel-launch/

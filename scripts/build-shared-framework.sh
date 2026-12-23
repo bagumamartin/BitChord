@@ -31,7 +31,14 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 # every framework twice for a release copy nobody copied.
 CFG="${CONFIG:-debug}"
 VARIANT="$(printf '%s' "${CFG:0:1}" | tr '[:lower:]' '[:upper:]')${CFG:1}"
-./gradlew ":shared:assembleBitChordShared${VARIANT}XCFramework"
+# BITCHORD_MAC_INTEL=1 builds the Intel Mac framework instead, into its own folder.
+FRAMEWORKS=AppleApp/Frameworks
+GRADLE_ARGS=()
+if [ "${BITCHORD_MAC_INTEL:-0}" = 1 ]; then
+  FRAMEWORKS=AppleApp/Frameworks-intel
+  GRADLE_ARGS=(-Pbitchord.macIntel=true)
+fi
+./gradlew ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"} ":shared:assembleBitChordShared${VARIANT}XCFramework"
 
 # KGP emits separate debug/ and release/ xcframeworks, and
 # `xcodebuild -create-xcframework` refuses two libraries with the same
@@ -39,8 +46,8 @@ VARIANT="$(printf '%s' "${CFG:0:1}" | tr '[:lower:]' '[:upper:]')${CFG:1}"
 # xcframework. Package one configuration (debug by default — right for
 # development; use CONFIG=release for distribution builds).
 SRC="shared/build/XCFrameworks/$CFG/BitChordShared.xcframework"
-DEST="AppleApp/Frameworks/BitChordShared.xcframework"
-mkdir -p AppleApp/Frameworks
+DEST="$FRAMEWORKS/BitChordShared.xcframework"
+mkdir -p "$FRAMEWORKS"
 rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
 echo "OK: $DEST (configuration: $CFG)"

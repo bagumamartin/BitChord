@@ -96,7 +96,8 @@ struct AppReleaseUpdate: Identifiable {
                 guard name == prefix + suffix || name.hasPrefix(prefix + "-") else { return false }
             }
             return name.hasPrefix("bitchord-") && name.hasSuffix(suffix) && asset.size > 0 && asset.url != nil
-                && !name.contains("x64") && !name.contains("x86") && !name.contains("intel")
+                && !name.contains("x64") && !name.contains("x86")
+                && name.contains("intel") == (platform == "macos-intel")
                 && !name.contains("debug") && !name.contains("simulator")
         }
         return matches.count == 1 ? matches[0] : nil

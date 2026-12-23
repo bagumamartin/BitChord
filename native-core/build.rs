@@ -73,6 +73,16 @@ fn main() {
                 String::from_utf8(output.stdout).unwrap().trim(),
             );
             cfg.define("CMAKE_OSX_ARCHITECTURES", "arm64");
+        } else {
+            // Cross-compiled for Intel on Apple silicon, so name the slice.
+            cfg.define(
+                "CMAKE_OSX_ARCHITECTURES",
+                if target.starts_with("x86_64") {
+                    "x86_64"
+                } else {
+                    "arm64"
+                },
+            );
         }
     }
     cfg.define("CMAKE_POLICY_VERSION_MINIMUM", "3.5");

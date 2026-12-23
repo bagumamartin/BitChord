@@ -21,6 +21,10 @@ import Foundation
   precondition(AppReleaseUpdate.legacyAsset(platform: "ios", assets: [good])?.name == good.name)
   precondition(AppReleaseUpdate.legacyAsset(platform: "ios", assets: [good,good]) == nil)
   precondition(AppReleaseUpdate.legacyAsset(platform: "macos", assets: [good]) == nil)
+  let macs = ["arm64", "intel"].map { ReleaseAsset(name: "BitChord-1.0.4-build13-mac-\($0).dmg", browser_download_url: "https://github.com/bagumamartin/BitChord/releases/download/v1.0.4/BitChord-1.0.4-build13-mac-\($0).dmg", size: 1) }
+  precondition(AppReleaseUpdate.legacyAsset(platform: "macos", assets: macs)?.name == macs[0].name)
+  precondition(AppReleaseUpdate.legacyAsset(platform: "macos-intel", assets: macs)?.name == macs[1].name)
+  precondition(AppReleaseUpdate.legacyAsset(platform: "macos-intel", assets: [macs[0]]) == nil)
   precondition(AppReleaseUpdate.legacyAsset(platform: "ios", assets: [good], version: "1.0.5") == nil)
   let artifact = ReleaseManifest.Artifact(platform: "ios", name: good.name, sha256: String(repeating: "a", count: 64), minimumOS: "iOS 18", installation: "sign-and-install")
   let manifest = ReleaseManifest(schema: 1, version: "1.0.4", build: 13, revision: "abc1234", artifacts: [artifact])

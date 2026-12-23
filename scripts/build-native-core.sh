@@ -25,6 +25,12 @@ export IPHONESIMULATOR_DEPLOYMENT_TARGET=18.0
 # NATIVE_TARGETS="aarch64-apple-darwin aarch64-apple-ios" skips the Simulator
 # slice (it is ~1/3 of the build time and disk).
 read -r -a TARGETS <<< "${NATIVE_TARGETS:-aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim}"
+FRAMEWORKS="$ROOT/AppleApp/Frameworks"
+# BITCHORD_MAC_INTEL=1 builds the Intel Mac framework instead, into its own folder.
+if [ "${BITCHORD_MAC_INTEL:-0}" = 1 ]; then
+  TARGETS=(x86_64-apple-darwin)
+  FRAMEWORKS="$ROOT/AppleApp/Frameworks-intel"
+fi
 
 
 for t in "${TARGETS[@]}"; do
@@ -40,8 +46,8 @@ BINDINGS="$ROOT/native-core/bindings"
 rm -rf "$BINDINGS/swift" "$BINDINGS/kotlin"
 mkdir -p "$BINDINGS/swift" "$BINDINGS/kotlin"
 
-# Bindings are target-independent; generate from the host build.
-HOST_LIB="target/aarch64-apple-darwin/release/libnative_core.a"
+# Bindings are target-independent; generate from the first one built.
+HOST_LIB="target/${TARGETS[0]}/release/libnative_core.a"
 "${BINDGEN[@]}" generate --library "$HOST_LIB" --language swift --out-dir "$BINDINGS/swift"
 "${BINDGEN[@]}" generate --library "$HOST_LIB" --language kotlin --out-dir "$BINDINGS/kotlin" || \
   echo "warning: Kotlin binding generation failed (non-fatal at milestone 1)" >&2
@@ -66,14 +72,14 @@ STAGE="$ROOT/native-core/build-xcframework"
 rm -rf "$STAGE"
 CREATE_ARGS=()
 
-platform_dir_for() { case "$1" in aarch64-apple-darwin) echo macos ;; aarch64-apple-ios) echo ios ;; *) echo ios-simulator ;; esac; }
-min_os_for()       { case "$1" in aarch64-apple-darwin) echo 15.0 ;; *) echo 18.0 ;; esac; }
-platform_name_for(){ case "$1" in aarch64-apple-darwin) echo MacOSX ;; aarch64-apple-ios) echo iPhoneOS ;; *) echo iPhoneSimulator ;; esac; }
+platform_dir_for() { case "$1" in *-apple-darwin) echo macos ;; aarch64-apple-ios) echo ios ;; *) echo ios-simulator ;; esac; }
+min_os_for()       { case "$1" in *-apple-darwin) echo 15.0 ;; *) echo 18.0 ;; esac; }
+platform_name_for(){ case "$1" in *-apple-darwin) echo MacOSX ;; aarch64-apple-ios) echo iPhoneOS ;; *) echo iPhoneSimulator ;; esac; }
 
 for t in "${TARGETS[@]}"; do
   FW="$STAGE/$(platform_dir_for "$t")/NativeCoreFFI.framework"
 
-  if [ "$t" = "aarch64-apple-darwin" ]; then
+  if [[ "$t" == *-apple-darwin ]]; then
     # macOS frameworks need the versioned layout for module resolution.
     CONTENT="$FW/Versions/A"
     mkdir -p "$CONTENT/Headers" "$CONTENT/Modules" "$CONTENT/Resources"
@@ -111,13 +117,13 @@ for t in "${TARGETS[@]}"; do
   CREATE_ARGS+=(-framework "$FW")
 done
 
-mkdir -p "$ROOT/AppleApp/Frameworks"
-rm -rf "$ROOT/AppleApp/Frameworks/NativeCoreFFI.xcframework"
+mkdir -p "$FRAMEWORKS"
+rm -rf "$FRAMEWORKS/NativeCoreFFI.xcframework"
 xcodebuild -create-xcframework "${CREATE_ARGS[@]}" \
-  -output "$ROOT/AppleApp/Frameworks/NativeCoreFFI.xcframework"
+  -output "$FRAMEWORKS/NativeCoreFFI.xcframework"
 
 # Generated Swift bindings join the app target's sources (see project.yml).
 mkdir -p "$ROOT/AppleApp/Generated"
 cp "$BINDINGS/swift/NativeCore.swift" "$ROOT/AppleApp/Generated/NativeCore.swift"
 
-echo "OK: AppleApp/Frameworks/NativeCoreFFI.xcframework + AppleApp/Generated/NativeCore.swift"
+echo "OK: ${FRAMEWORKS#"$ROOT"/}/NativeCoreFFI.xcframework + AppleApp/Generated/NativeCore.swift"

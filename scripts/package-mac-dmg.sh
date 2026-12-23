@@ -9,7 +9,7 @@ Usage:
   scripts/package-mac-dmg.sh <version> <export-folder> [options]
 
 Options:
-  --output-dir DIR  Write BitChord-VERSION-buildBUILD-mac-arm64.dmg to DIR (default: export-folder)
+  --output-dir DIR  Write BitChord-VERSION-buildBUILD-mac-arm64.dmg (or -mac-intel.dmg) to DIR (default: export-folder)
   --overwrite       Replace an existing local DMG with the same name
   --no-dsyms        Package without archiving debug symbols (local test builds only)
   --publish         Upload an asset to an existing GitHub release
@@ -59,11 +59,17 @@ mkdir -p "$output_dir"; output_dir="$(cd "$output_dir" && pwd)"
 input_plist="$app_source/Contents/Info.plist"
 build_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$input_plist")"
 [[ "$build_version" =~ ^[0-9]+$ ]] || fail 'export has no numeric build number'
-dmg_name="BitChord-$version-build$build_version-mac-arm64.dmg"
+arch="$(lipo -archs "$app_source/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$input_plist")")"
+case "$arch" in
+  arm64) arch_name=mac-arm64 ;;
+  x86_64) arch_name=mac-intel ;;
+  *) fail "the app must be built for one kind of Mac, Apple silicon or Intel; this one has: $arch" ;;
+esac
+dmg_name="BitChord-$version-build$build_version-$arch_name.dmg"
 dmg_path="$output_dir/$dmg_name"
 [[ ! -e "$dmg_path" || "$overwrite" -eq 1 ]] || fail "DMG already exists: $dmg_path (pass --overwrite to replace it)"
 dsym_source="$export_dir/dSYMs"
-dsym_zip_path="$output_dir/BitChord-$version-build$build_version-mac-arm64.dSYMs.zip"
+dsym_zip_path="$output_dir/BitChord-$version-build$build_version-$arch_name.dSYMs.zip"
 [[ "$skip_dsyms" -eq 1 || ! -e "$dsym_zip_path" || "$overwrite" -eq 1 ]] || fail "dSYM archive already exists: $dsym_zip_path (pass --overwrite to replace it)"
 [[ -z "$notes_file" || -f "$notes_file" ]] || fail "release notes file does not exist: $notes_file"
 [[ -z "$notes_file" || "$publish" -eq 1 || "$create_release" -eq 1 ]] || fail "--notes requires --publish or --create-release"
@@ -101,8 +107,8 @@ if [[ "$skip_dsyms" -eq 0 ]]; then
   [[ -d "$dsym_source" ]] || fail "no dSYMs in the export: copy the archive's dSYMs folder to $dsym_source, or pass --no-dsyms for a local test build"
   # Signing and install_name_tool below leave the Mach-O UUID alone, so the
   # export's UUID is the one a crash report or sample of the shipped app will carry.
-  app_uuid="$(dwarfdump --uuid "$app_executable" | awk '/arm64/ {print $2; exit}')"
-  [[ -n "$app_uuid" ]] || fail "could not read the arm64 UUID of $app_executable"
+  app_uuid="$(dwarfdump --uuid "$app_executable" | awk '{print $2; exit}')"
+  [[ -n "$app_uuid" ]] || fail "could not read the UUID of $app_executable"
   dsym_uuids="$(find "$dsym_source" -type f -path '*.dSYM/Contents/Resources/DWARF/*' -exec dwarfdump --uuid {} + | awk '{print $2}')"
   grep -Fxq "$app_uuid" <<<"$dsym_uuids" || fail "no dSYM in $dsym_source matches the app (UUID $app_uuid)"
 fi
@@ -229,7 +235,11 @@ while IFS= read -r -d '' code_bundle; do
 done < <(find "$app/Contents" -depth \( -name '*.appex' -o -name '*.framework' -o -name '*.xpc' -o -name '*.app' \) -print0)
 codesign --force --sign - --timestamp=none --entitlements "$safe_entitlements" "$app"
 codesign --verify --deep --strict "$app"
-lipo -verify_arch arm64 "$app/Contents/MacOS/$executable"
+# The widget and any framework must run on the same kind of Mac as the app.
+while IFS= read -r -d '' binary; do
+  file -b "$binary" | grep -q 'Mach-O' || continue
+  lipo "$binary" -verify_arch "$arch" || fail "${binary#"$app"/} has no $arch code"
+done < <(find "$app/Contents" -type f \( -perm -u+x -o -name '*.dylib' \) -print0)
 signature_info="$(codesign -dv --verbose=4 "$app" 2>&1)"
 grep -Fq 'Signature=adhoc' <<<"$signature_info" || fail 'staged app is not ad-hoc signed'
 grep -Fq 'TeamIdentifier=not set' <<<"$signature_info" || fail 'ad-hoc app unexpectedly has a Team ID'

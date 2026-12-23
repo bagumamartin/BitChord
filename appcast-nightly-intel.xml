@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>BitChord Nightly for Intel Macs</title>
+        <link>https://github.com/bagumamartin/BitChord</link>
+        <description>Early access prereleases of BitChord for Intel Macs from the Nightly branch.</description>
+        <language>en</language>
+        <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
+    </channel>
+</rss>

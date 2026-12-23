@@ -2,6 +2,7 @@
 // Apple-only targets for now; androidMain exists as a dormant placeholder for
 // the future Android reunification (§10 non-goals).
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
@@ -10,16 +11,21 @@ plugins {
     id("com.rickclephas.kmp.nativecoroutines")
 }
 
+// The Intel Mac framework is a build of its own, on an older Kotlin; see
+// settings.gradle.kts.
+val macIntel = providers.gradleProperty("bitchord.macIntel").orNull == "true"
+
 kotlin {
     // One combined XCFramework consumed by AppleApp (spec §1.1).
     val xcf = XCFramework("BitChordShared")
 
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64(),
-        macosArm64(),
-        // Add macosX64()/iosX64() only if Intel support becomes a requirement (§1.1).
-    ).forEach { target ->
+    val targets = if (macIntel) {
+        // By name: Kotlin 2.5 refuses to compile a script that mentions the call.
+        listOf(javaClass.getMethod("macosX64").invoke(this) as KotlinNativeTarget)
+    } else {
+        listOf(iosArm64(), iosSimulatorArm64(), macosArm64())
+    }
+    targets.forEach { target ->
         target.binaries.framework {
             baseName = "BitChordShared"
             binaryOption("bundleId", "app.bitchord.BitChord.shared")
@@ -42,7 +48,7 @@ kotlin {
             implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.3")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-            implementation("com.rickclephas.kmp:kmp-nativecoroutines-core:1.0.8")
+            implementation("com.rickclephas.kmp:kmp-nativecoroutines-core:${if (macIntel) "1.0.7" else "1.0.8"}")
             // sqldelight: add only if upstream Room usage is confirmed (spec §1.1).
         }
 

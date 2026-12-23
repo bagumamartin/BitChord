@@ -60,7 +60,16 @@ final class AutomixModelStore {
         /// cover. Karaoke's stems graph is deliberately not among them: it is
         /// downloaded only when Karaoke is switched on, so adding it here
         /// would change what the other models do.
-        static var allCases: [ModelID] { [.beat, .beatCoreML, .vocals] }
+        ///
+        /// Intel Macs have no Neural Engine, so the graph compiled for it is not
+        /// offered there; the standard beat graph finds the same beats.
+        static var allCases: [ModelID] {
+            #if arch(x86_64) && os(macOS)
+            [.beat, .vocals]
+            #else
+            [.beat, .beatCoreML, .vocals]
+            #endif
+        }
 
         /// Every model, including the on-demand stems graph. Used where the
         /// store reconciles or accounts for what is on disk.

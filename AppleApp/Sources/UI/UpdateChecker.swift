@@ -119,6 +119,8 @@ import UIKit
         guard ReleaseIdentity(version: version, build: nil).compared(to: currentIdentity) != nil else { return nil }
         #if os(iOS)
         let platform = "ios"
+        #elseif arch(x86_64)
+        let platform = "macos-intel"
         #else
         let platform = "macos"
         #endif

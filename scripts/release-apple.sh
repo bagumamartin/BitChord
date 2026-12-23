@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build one Apple release from a clean checkout: the unsigned IPA, the ad-hoc
-# signed Mac DMG with its dSYMs, and release.json / SHA256.txt / INSTALL.md.
+# signed Mac DMGs (Apple silicon and Intel) with their dSYMs, and release.json / SHA256.txt / INSTALL.md.
 # The same script runs on a developer Mac and on the GitHub release workflow.
 # It never uploads anything; publishing is a separate, explicit step.
 #
@@ -79,15 +79,27 @@ mkdir -p "$export_dir"
 ditto "$archive/Products/Applications/BitChord.app" "$export_dir/BitChord.app"
 ditto "$archive/dSYMs" "$export_dir/dSYMs"
 scripts/package-mac-dmg.sh "$version" "$export_dir" --output-dir "$output_dir" --overwrite
+rm -rf "$archive" "$export_dir" "$work/DerivedData-mac"
+
+intel_args=()
+[[ "$skip_prereqs" -eq 0 ]] || intel_args=(--skip-prereqs)
+scripts/build-mac-intel.sh "$archive" "$work/DerivedData-mac-intel" ${intel_args[@]+"${intel_args[@]}"} \
+  BITCHORD_BUILD_REVISION="$revision" BITCHORD_UPDATE_CHANNEL="$channel"
+mkdir -p "$export_dir"
+ditto "$archive/Products/Applications/BitChord.app" "$export_dir/BitChord.app"
+ditto "$archive/dSYMs" "$export_dir/dSYMs"
+scripts/package-mac-dmg.sh "$version" "$export_dir" --output-dir "$output_dir" --overwrite
 
 ipa="$output_dir/BitChord-$version-build$spec_build-ios-unsigned.ipa"
 dmg="$output_dir/BitChord-$version-build$spec_build-mac-arm64.dmg"
+intel_dmg="$output_dir/BitChord-$version-build$spec_build-mac-intel.dmg"
 [[ -f "$ipa" ]] || fail "expected IPA not found: $ipa"
 [[ -f "$dmg" ]] || fail "expected DMG not found: $dmg"
-python3 scripts/prepare-apple-release.py --ipa "$ipa" --dmg "$dmg" --output-dir "$output_dir"
+[[ -f "$intel_dmg" ]] || fail "expected Intel DMG not found: $intel_dmg"
+python3 scripts/prepare-apple-release.py --ipa "$ipa" --dmg "$dmg" --intel-dmg "$intel_dmg" --output-dir "$output_dir"
 
 rm -rf "$work"
 printf '\nRelease files in %s:\n' "$output_dir"
-for f in "$ipa" "$dmg" "$output_dir/release.json" "$output_dir/SHA256.txt" "$output_dir/INSTALL.md"; do
+for f in "$ipa" "$dmg" "$intel_dmg" "$output_dir/release.json" "$output_dir/SHA256.txt" "$output_dir/INSTALL.md"; do
   printf '  %s\n' "$(basename "$f")"
 done
