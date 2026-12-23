@@ -388,7 +388,7 @@ struct AutomixModelsSheet: View {
                                     .frame(width: 64, height: 64)
                                     .shadow(color: Color.purple.opacity(0.3), radius: 12, y: 6)
 
-                                Image(systemName: "waveform.badge.sparkles")
+                                Image(systemName: "wand.and.sparkles")
                                     .scaledFont(size: 28, weight: .semibold)
                                     .foregroundStyle(.white)
                             }
