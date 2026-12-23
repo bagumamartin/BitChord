@@ -43,17 +43,14 @@ struct HomeView: View {
                     ToolbarItem(placement: .topBarTrailing) { TopBarAccountButton() }
                     #elseif os(macOS)
                     // The window's own controls are appended after the page's
-                    // items, so this sits ahead of them in the titlebar. Hidden
-                    // while the player covers the page, as Search's items are.
-                    if !appModel.nowPlayingPresented {
-                        if let recap = feed.recap, let entry = RecapStore.fresh(in: recap) {
-                            RecapBadgeToolbarItem(entry: entry, page: recap)
-                        }
-                        ToolbarItem(id: "bitchord.home.customize", placement: .primaryAction) {
-                            CustomizeHomeButton(isPresented: $homeEditorPresented)
-                        }
-                        MacWindowControls()
+                    // items, so this sits ahead of them in the titlebar.
+                    if let recap = feed.recap, let entry = RecapStore.fresh(in: recap) {
+                        RecapBadgeToolbarItem(entry: entry, page: recap)
                     }
+                    ToolbarItem(id: "bitchord.home.customize", placement: .primaryAction) {
+                        CustomizeHomeButton(isPresented: $homeEditorPresented)
+                    }
+                    MacWindowControls()
                     #endif
                 }
                 .sheet(isPresented: $homeEditorPresented) {

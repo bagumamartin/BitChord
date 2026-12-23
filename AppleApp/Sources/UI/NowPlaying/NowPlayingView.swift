@@ -36,9 +36,10 @@ struct NowPlayingView: View {
     // from unexpectedly dropping a listener into lyrics.
     @State var pane: PlayerPane = PlayerPane.restored
     #if os(macOS)
-    /// The trailing spacer that puts AirPlay as far from the right edge as
-    /// Back is from the left.
-    @State var trailingInset: CGFloat = 0
+    /// A drag that began on the player itself, not on a list beside it.
+    @State var pulls: Bool?
+    /// No traffic lights to leave room for.
+    @State var macFullScreen = false
     #endif
     @State var lyricsControlsOpen = true
     @State var queueControlsOpen = true
@@ -89,6 +90,10 @@ struct NowPlayingView: View {
     @State var mixViewOpen = false
     /// A visual mix is drawn over the sleeve and the video card.
     @State var pictureMixing = false
+    /// The music video has a frame up, so the stage has its shape.
+    @State var pictureUp = false
+    /// The video's card, which outlasts the video by its way back to the cover.
+    @State var cardMounted = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.
@@ -142,7 +147,7 @@ struct NowPlayingView: View {
         .statusBarHidden(hideStatusBarInPlayer)
         #endif
         .modifier(KeepAwakeModifier(enabled: keepScreenOn))
-        .overlay { MixViewOverlay(isPresented: $mixViewOpen) }
+        .overlay { MixViewOverlay(isPresented: $mixViewOpen).playerChrome() }
         .sheet(isPresented: $showPipeline) {
             NavigationStack {
                 AudioPipelineSheet()
@@ -264,10 +269,10 @@ struct NowPlayingView: View {
     /// The picture owns the artwork's place — from the tap, while it loads,
     /// and while it shows. The phone's backdrop is then the blurred sleeve, as
     /// on Mac and iPad: the cover continued under the hero fought the video
-    /// for contrast. Driven by `presents` so the backdrop changes on the tap,
-    /// not only once the first frame is up.
+    /// for contrast. It changes with the cover's shape, when the first frame is
+    /// up, so a search that finds nothing changes nothing.
     var videoShowing: Bool {
-        VideoPlayback.shared.presents
+        VideoPlayback.shared.presents && pictureUp
     }
 
     /// A regular-width window: an iPad, or a Max phone on its side. The player

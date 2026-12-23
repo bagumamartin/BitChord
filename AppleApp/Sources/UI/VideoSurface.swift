@@ -26,7 +26,7 @@ struct VideoSurface<Fallback: View>: View {
             .overlay {
                 // From the tap, not from the first frame: a paused player lands its
                 // seek only once a layer draws it.
-                if video.presents, !video.drawnLarge {
+                if video.presents, !video.drawnLarge || video.sharesPicture, !video.pictureInPictureActive {
                     ZStack {
                         VideoLayerView(
                             player: video.player,
@@ -140,60 +140,13 @@ struct VideoSurfaceRegistration: ViewModifier {
     }
 }
 
-/// Picture in Picture outlives the surface that started it. A layer whose
-/// view leaves the screen while PiP runs must not be unregistered on the
-/// spot: unregistering the layer PiP is attached to stops PiP immediately.
-/// The unregister is deferred until PiP ends, and layers that left in the
-/// meantime are released then.
-@MainActor
-enum PiPTeardown {
-    nonisolated static func layerLeft(_ layer: AVPlayerLayer) {
-        Task { @MainActor in
-            leaveOnMain(layer)
-        }
-    }
-
-    private static var pending: [AVPlayerLayer] = []
-    private static var drainTask: Task<Void, Never>?
-
-    private static func leaveOnMain(_ layer: AVPlayerLayer) {
-        let video = VideoPlayback.shared
-        guard video.pictureInPictureActive else {
-            video.unregisterPictureInPictureLayer(layer)
-            return
-        }
-        pending.append(layer)
-        drainWhenPiPEnds()
-    }
-
-    /// Releases the layers that left while PiP ran, once PiP has ended.
-    private static func drainWhenPiPEnds() {
-        guard drainTask == nil else { return }
-        drainTask = Task { @MainActor in
-            while !Task.isCancelled, VideoPlayback.shared.pictureInPictureActive {
-                try? await Task.sleep(for: .milliseconds(400))
-            }
-            let layers = pending
-            pending.removeAll()
-            drainTask = nil
-            guard !Task.isCancelled else { return }
-            for layer in layers {
-                VideoPlayback.shared.unregisterPictureInPictureLayer(layer)
-            }
-        }
-    }
-}
-
 #if os(iOS)
 struct VideoLayerView: UIViewRepresentable {
     let player: AVPlayer
     var gravity: AVLayerVideoGravity = .resizeAspect
-    /// Only the large surfaces (the card and the full-screen player) own the
-    /// Picture in Picture controller. The pill and mini-player thumbnails
-    /// register no layer: they are short-lived and usually mount first, and
-    /// keep-first registration would hand them a controller they must never
-    /// hold — PiP would die with the thumbnail.
-    var ownsPictureInPicture = false
+    /// The Picture in Picture window opens from and returns to the large
+    /// surfaces, never a thumbnail.
+    var anchorsPictureInPicture = false
     /// Raised when the layer has a real frame to display, and again when it
     /// stops having one (a track change): surfaces fade the picture in only
     /// once a frame is actually up.
@@ -203,25 +156,21 @@ struct VideoLayerView: UIViewRepresentable {
         let view = VideoLayerHost()
         view.player = player
         view.gravity = gravity
-        view.ownsPictureInPicture = ownsPictureInPicture
+        view.anchorsPictureInPicture = anchorsPictureInPicture
         view.onReadyForDisplayChange = onReadyForDisplayChange
-        if ownsPictureInPicture {
-            VideoPlayback.shared.registerPictureInPictureLayer(view.playerLayer)
+        if anchorsPictureInPicture {
+            VideoPlayback.shared.anchorPicture(to: view)
         }
         return view
     }
     func updateUIView(_ view: VideoLayerHost, context: Context) {
         view.player = player
         view.gravity = gravity
-        view.ownsPictureInPicture = ownsPictureInPicture
+        view.anchorsPictureInPicture = anchorsPictureInPicture
         view.onReadyForDisplayChange = onReadyForDisplayChange
-        if ownsPictureInPicture {
-            VideoPlayback.shared.registerPictureInPictureLayer(view.playerLayer)
+        if anchorsPictureInPicture {
+            VideoPlayback.shared.anchorPicture(to: view)
         }
-    }
-    static func dismantleUIView(_ view: VideoLayerHost, coordinator: ()) {
-        guard view.ownsPictureInPicture else { return }
-        PiPTeardown.layerLeft(view.playerLayer)
     }
 }
 
@@ -229,7 +178,7 @@ final class VideoLayerHost: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 
-    var ownsPictureInPicture = false
+    var anchorsPictureInPicture = false
     var onReadyForDisplayChange: ((Bool) -> Void)? {
         didSet { onReadyForDisplayChange?(playerLayer.isReadyForDisplay) }
     }
@@ -258,9 +207,9 @@ final class VideoLayerHost: UIView {
 struct VideoLayerView: NSViewRepresentable {
     let player: AVPlayer
     var gravity: AVLayerVideoGravity = .resizeAspect
-    /// Only the large surfaces (the card and the full-screen player) own the
-    /// Picture in Picture controller; the thumbnails never register a layer.
-    var ownsPictureInPicture = false
+    /// The Picture in Picture window opens from and returns to the large
+    /// surfaces, never a thumbnail.
+    var anchorsPictureInPicture = false
     /// Raised when the layer has a real frame to display, and again when it
     /// stops having one (a track change).
     var onReadyForDisplayChange: ((Bool) -> Void)? = nil
@@ -269,32 +218,28 @@ struct VideoLayerView: NSViewRepresentable {
         let view = VideoLayerHost()
         view.player = player
         view.gravity = gravity
-        view.ownsPictureInPicture = ownsPictureInPicture
+        view.anchorsPictureInPicture = anchorsPictureInPicture
         view.onReadyForDisplayChange = onReadyForDisplayChange
-        if ownsPictureInPicture {
-            VideoPlayback.shared.registerPictureInPictureLayer(view.playerLayer)
+        if anchorsPictureInPicture {
+            VideoPlayback.shared.anchorPicture(to: view)
         }
         return view
     }
     func updateNSView(_ view: VideoLayerHost, context: Context) {
         view.player = player
         view.gravity = gravity
-        view.ownsPictureInPicture = ownsPictureInPicture
+        view.anchorsPictureInPicture = anchorsPictureInPicture
         view.onReadyForDisplayChange = onReadyForDisplayChange
-        if ownsPictureInPicture {
-            VideoPlayback.shared.registerPictureInPictureLayer(view.playerLayer)
+        if anchorsPictureInPicture {
+            VideoPlayback.shared.anchorPicture(to: view)
         }
-    }
-    static func dismantleNSView(_ view: VideoLayerHost, coordinator: ()) {
-        guard view.ownsPictureInPicture else { return }
-        PiPTeardown.layerLeft(view.playerLayer)
     }
 }
 
 final class VideoLayerHost: NSView {
     let playerLayer = AVPlayerLayer()
 
-    var ownsPictureInPicture = false
+    var anchorsPictureInPicture = false
     var onReadyForDisplayChange: ((Bool) -> Void)? {
         didSet { onReadyForDisplayChange?(playerLayer.isReadyForDisplay) }
     }

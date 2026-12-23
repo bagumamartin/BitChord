@@ -27,9 +27,15 @@ protocol VisualMixSource: AnyObject {
     /// The texture for this frame, or nil when no frame is ready yet. The
     /// renderer falls back to the ordinary dissolve when either side is nil.
     func texture(for time: CFTimeInterval, renderer: VisualMixRenderer) -> MTLTexture?
+    /// The same picture without the GPU, for Picture in Picture in the
+    /// background on iOS.
+    func image(for time: CFTimeInterval) -> CGImage?
 }
 
-extension VisualMixSource { func finish() {} }
+extension VisualMixSource {
+    func finish() {}
+    func image(for time: CFTimeInterval) -> CGImage? { nil }
+}
 
 /// A still cover as a mix source, its texture made up front so the first frame
 /// of a blend never waits for a decode. Always square, cropped at the sides the
@@ -38,6 +44,7 @@ final class StillCoverSource: VisualMixSource, @unchecked Sendable {
     let aspect: Double = 1
     let isVideo = false
     private let texture: MTLTexture
+    private let still: CGImage
 
     nonisolated init?(image: CGImage, renderer: VisualMixRenderer) {
         let side = min(image.width, image.height)
@@ -45,9 +52,11 @@ final class StillCoverSource: VisualMixSource, @unchecked Sendable {
         guard side > 0, let cropped = image.cropping(to: square),
               let texture = renderer.texture(from: cropped) else { return nil }
         self.texture = texture
+        still = cropped
     }
 
     func texture(for time: CFTimeInterval, renderer: VisualMixRenderer) -> MTLTexture? { texture }
+    func image(for time: CFTimeInterval) -> CGImage? { still }
 }
 
 /// A playing video as a mix source. Its frames are taken from the decoder that
@@ -58,6 +67,8 @@ final class VideoPlayerSource: VisualMixSource {
     private let item: AVPlayerItem
     private let output: AVPlayerItemVideoOutput
     private var last: MTLTexture?
+    private var buffer: CVPixelBuffer?, drawn: CVPixelBuffer?
+    private var copied: (of: CVPixelBuffer, image: CGImage)?
     /// Reused for every frame that has bars to lose.
     private var trimmed: MTLTexture?
     /// How much of the frame's height is picture; the bars around it are cut
@@ -76,20 +87,48 @@ final class VideoPlayerSource: VisualMixSource {
     }
 
     func texture(for time: CFTimeInterval, renderer: VisualMixRenderer) -> MTLTexture? {
-        let at = output.itemTime(forHostTime: time)
-        if at.isValid, output.hasNewPixelBuffer(forItemTime: at),
-           let buffer = output.copyPixelBuffer(forItemTime: at, itemTimeForDisplay: nil) {
-            if let frame = renderer.texture(from: buffer) {
-                last = share < 1 ? renderer.trim(frame, share: share, into: &trimmed) : frame
-            }
+        advance(to: time)
+        if let fresh = buffer, fresh !== drawn, let frame = renderer.texture(from: fresh) {
+            drawn = fresh
+            last = share < 1 ? renderer.trim(frame, share: share, into: &trimmed) : frame
         }
         return last
+    }
+
+    private func advance(to time: CFTimeInterval) {
+        let at = output.itemTime(forHostTime: time)
+        guard at.isValid, output.hasNewPixelBuffer(forItemTime: at),
+              let fresh = output.copyPixelBuffer(forItemTime: at, itemTimeForDisplay: nil) else { return }
+        buffer = fresh
+    }
+
+    func image(for time: CFTimeInterval) -> CGImage? {
+        advance(to: time)
+        guard let buffer else { return nil }
+        if let copied, copied.of === buffer { return copied.image }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let row = CVPixelBufferGetBytesPerRow(buffer), kept = max(2, Int(Double(height) * share))
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.advanced(by: (height - kept) / 2 * row),
+              let provider = CGDataProvider(data: Data(bytes: base, count: row * kept) as CFData),
+              let image = CGImage(
+                width: width, height: kept, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+              ) else { return nil }
+        copied = (buffer, image)
+        return image
     }
 
     func finish() {
         item.remove(output)
         last = nil
         trimmed = nil
+        buffer = nil
+        drawn = nil
+        copied = nil
     }
 }
 
@@ -278,6 +317,8 @@ final class VisualMixRenderer {
     ///   - incoming: the incoming source's texture.
     ///   - uniforms: the style, progress and geometry for this frame.
     ///   - destination: the texture to render into.
+    ///   - over: draws onto what `destination` already holds.
+    ///   - completed: called when the GPU is done, with whether it managed.
     ///   - drawable: the CAMetalDrawable to present after rendering, when
     ///     rendering to a layer's drawable.
     /// - Returns: true when the frame was encoded; false when the pipeline is
@@ -285,11 +326,12 @@ final class VisualMixRenderer {
     func render(outgoing: MTLTexture, incoming: MTLTexture,
                 uniforms: VisualMixUniforms,
                 into destination: MTLTexture,
-                present drawable: CAMetalDrawable? = nil) -> Bool {
+                present drawable: CAMetalDrawable? = nil,
+                over: Bool = false, completed: (@Sendable (Bool) -> Void)? = nil) -> Bool {
         guard let pipelineState else { return false }
         let passDescriptor = MTLRenderPassDescriptor()
         passDescriptor.colorAttachments[0].texture = destination
-        passDescriptor.colorAttachments[0].loadAction = .clear
+        passDescriptor.colorAttachments[0].loadAction = over ? .load : .clear
         passDescriptor.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         passDescriptor.colorAttachments[0].storeAction = .store
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -304,6 +346,9 @@ final class VisualMixRenderer {
         encoder.endEncoding()
         if let drawable {
             commandBuffer.present(drawable)
+        }
+        if let completed {
+            commandBuffer.addCompletedHandler { completed($0.status == .completed) }
         }
         commandBuffer.commit()
         return true

@@ -170,22 +170,37 @@ struct ResolvedVideoSide: Sendable {
 /// it opens at what the line carries instead of climbing there on screen.
 final class VideoThroughput: @unchecked Sendable {
     static let shared = VideoThroughput()
+    private static let key = "video_line_bits"
     private let lock = NSLock()
     private var bits = 0.0
+    /// Whether what is measured is also what the next launch starts from.
+    private var keeps = false
 
     var bitsPerSecond: Double { lock.withLock { bits } }
 
     func record(bytes: Int, seconds: Double) {
         guard bytes >= 512 * 1024, seconds > 0.01 else { return }
         let sample = Double(bytes) * 8 / seconds
-        lock.withLock { bits = bits == 0 ? sample : bits * 0.5 + sample * 0.5 }
+        let kept = lock.withLock {
+            bits = bits == 0 ? sample : bits * 0.5 + sample * 0.5
+            return keeps ? bits : nil
+        }
+        if let kept { UserDefaults.standard.set(kept, forKey: Self.key) }
+    }
+    /// The network at launch. An unmetered one starts from half of what the
+    /// last measured there, so the first picture opens at its size too.
+    func launched(metered: Bool) {
+        lock.withLock {
+            keeps = !metered
+            if keeps, bits == 0 { bits = UserDefaults.standard.double(forKey: Self.key) / 2 }
+        }
     }
     /// The picture ran dry: whatever was measured was too hopeful.
     func ranDry(at bitrate: Double) {
         lock.withLock { bits = min(bits == 0 ? .infinity : bits, max(300_000, bitrate)) }
     }
     /// Another network: nothing measured so far applies.
-    func forget() { lock.withLock { bits = 0 } }
+    func forget(metered: Bool = true) { lock.withLock { bits = 0; keeps = !metered } }
 }
 
 /// Which renditions a picture is offered, and which it opens at.

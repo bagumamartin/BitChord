@@ -300,6 +300,7 @@ struct PlaybackPill: View {
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .fixedSize(horizontal: false, vertical: true)
+        .background { MacMorphMarker(place: .pill) }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { pillWidth = $0 })
     }
 

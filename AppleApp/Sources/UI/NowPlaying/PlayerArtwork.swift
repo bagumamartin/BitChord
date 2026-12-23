@@ -48,6 +48,8 @@ struct SleeveArt: View {
     var isPlaying: Bool
     var canvasActive = true
     var side: CGFloat
+    /// Another shape for the cover to take, which it fills: a music video's.
+    var size: CGSize? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The square header shows the square motion cover when the provider
@@ -73,6 +75,8 @@ struct SleeveArt: View {
             )
         }
         .frame(width: side, height: side)
+        .scaleEffect(max(shape.width, shape.height) / max(side, 1))
+        .frame(width: shape.width, height: shape.height)
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
         .artworkDockRest(entry: entry, side: side, radius: 12)
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
@@ -81,7 +85,41 @@ struct SleeveArt: View {
             reduceMotion ? nil : .spring(response: 0.85, dampingFraction: 0.75),
             value: isPlaying
         )
-        .frame(width: side, height: side)
+        .frame(width: shape.width, height: shape.height)
+    }
+
+    private var shape: CGSize { size ?? CGSize(width: side, height: side) }
+}
+
+/// The cover in the full-screen player, for a song without a video: at the size
+/// and place the mix leaves it, moving when the song has animated artwork, over
+/// its own blur so a wide screen is not mostly black.
+struct TheaterCover: View {
+    var entry: QueueEntry?
+    var canvasURL: URL?
+    var fallbackURL: URL?
+    var isPlaying: Bool
+    var shown: Bool
+    var side: CGFloat
+
+    var body: some View {
+        ZStack {
+            FullArtworkBlurBackdrop(entry: entry)
+                .animation(.easeInOut(duration: 0.4)) { $0.opacity(shown ? 1 : 0) }
+            ZStack {
+                DissolvingArtwork(entry: entry, side: side)
+                CanvasPlayer(
+                    url: canvasURL, fallbackURL: fallbackURL,
+                    identityToken: canvasIdentityToken(for: entry),
+                    isPlaying: isPlaying && shown
+                )
+            }
+            .frame(width: side, height: side)
+            .clipped()
+            .opacity(shown ? 1 : 0)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -135,6 +173,9 @@ struct HeroArtwork: View {
     /// the player sits over the raw mesh rather than the pre-darkened blurred
     /// backdrop — see `NowPlayingView.needsReadabilityScrim`.
     var readabilityScrim = false
+    /// Its foot melts into the backdrop. A cover on its way to a video's shape
+    /// has edges instead.
+    var melted = true
 
     private let fadeFraction: CGFloat = 0.42
     /// The scrim comes in with the backdrop it runs on into. Ahead of it, the
@@ -164,15 +205,18 @@ struct HeroArtwork: View {
             .compositingGroup()
             .artworkDockRest(entry: entry, side: max(geo.size.width, geo.size.height), radius: 0)
             .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .white, location: 0),
-                        .init(color: .white, location: 1 - fadeFraction),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                ZStack {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white, location: 0),
+                            .init(color: .white, location: 1 - fadeFraction),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    Color.white.opacity(melted ? 0 : 1)
+                }
             }
             // After the mask, so the scrim also darkens what shows through
             // the dissolved bottom; under the Best Part pill, which the
@@ -185,7 +229,7 @@ struct HeroArtwork: View {
                         endPoint: .bottom
                     )
                     .frame(height: geo.size.height * 0.38)
-                    .opacity(settled ? 1 : 0)
+                    .opacity(settled && melted ? 1 : 0)
                     .allowsHitTesting(false)
                 }
             }

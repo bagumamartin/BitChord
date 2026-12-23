@@ -350,7 +350,13 @@ private struct ArtworkDockRest: ViewModifier {
             .opacity(ArtworkDock.shared.inFlight ? 0 : 1)
             .background(ArtworkDockMarker(place: place, entry: entry, side: side, radius: radius))
         #else
-        content
+        if place == .pill {
+            content
+                .opacity(MacPlayerMorph.shared.carriesCover ? 0 : 1)
+                .background { MacMorphMarker(place: .thumbnail) }
+        } else {
+            content
+        }
         #endif
     }
 }

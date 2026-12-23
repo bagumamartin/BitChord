@@ -222,22 +222,20 @@ struct UnifiedSongsView: View {
         }
         #else
         .toolbar {
-            if !appModel.nowPlayingPresented {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        pickFolder()
-                    } label: {
-                        Image(.bchPlus)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 15)
-                    }
-                    .help("Scan a folder")
-                    .accessibilityLabel("Scan a Folder")
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    pickFolder()
+                } label: {
+                    Image(.bchPlus)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 15)
                 }
-                if hostsWindowControls {
-                    MacWindowControls()
-                }
+                .help("Scan a folder")
+                .accessibilityLabel("Scan a Folder")
+            }
+            if hostsWindowControls {
+                MacWindowControls()
             }
         }
         #endif

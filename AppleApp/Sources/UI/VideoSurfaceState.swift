@@ -26,7 +26,7 @@ struct VideoSurfaceState: Equatable {
 
     /// Whether a video-side request is allowed at all.
     var canRequest: Bool {
-        (enabled || autoVideoId == trackId) && (surfaces > 0 || pictureInPictureActive) &&
+        (enabled || autoVideoId == trackId || pictureInPictureActive) && (surfaces > 0 || pictureInPictureActive) &&
             (active || pictureInPictureActive) && !(trackId ?? "").isEmpty
     }
 

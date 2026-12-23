@@ -1,0 +1,479 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import BitChordShared
+
+/// Carries the full player out of the pill and back into it.
+///
+/// Everything on the way is a function of one number, `progress`: the player's
+/// backdrop is cut down to the pill's own outline, its controls fade, and the
+/// cover or the video itself, not a picture of it, travels to the thumbnail.
+/// The same number is under a drag, a trackpad swipe and the spring after them.
+@MainActor
+@Observable
+final class MacPlayerMorph {
+    static let shared = MacPlayerMorph()
+    private init() {}
+
+    enum Place { case pill, thumbnail, art }
+
+    /// Where everything rests, in the window, from its top left corner.
+    struct Trip {
+        var window = CGRect.zero
+        var pill = CGRect.zero
+        var thumbnail: CGRect?
+        var art: CGRect?
+        /// The window's own corners; none in full screen.
+        var corner: CGFloat = 0
+    }
+
+    /// The player exists.
+    private(set) var mounted = false
+    /// It is at rest over the whole window, with nothing to draw beneath it.
+    private(set) var open = false
+    /// It is leaving, or has left, so the window's toolbar is wanted again.
+    private(set) var leaving = false
+    /// Laid out and measured: until then nothing of it shows.
+    private(set) var ready = false
+    /// It has reached the pill and hands the cover back.
+    private(set) var landed = false
+    private(set) var trip = Trip()
+    /// 0 fills the window, 1 is the pill.
+    private(set) var progress: CGFloat = 1
+
+    /// The thumbnail in the pill is the travelling cover for now.
+    var carriesCover: Bool { mounted && !landed && ready && trip.art != nil && trip.thumbnail != nil }
+
+    @ObservationIgnored private var markers: [Place: [Weak]] = [:]
+    @ObservationIgnored private var run = 0
+    @ObservationIgnored private var preparing: Task<Void, Never>?
+    @ObservationIgnored private var pulling = false
+    /// How fast it was let go, in progress per second.
+    @ObservationIgnored private var thrown: CGFloat = 0
+
+    private struct Weak { weak var view: MacMorphMarker.MarkerView? }
+
+    fileprivate func register(_ view: MacMorphMarker.MarkerView) {
+        markers[view.place] = (markers[view.place] ?? []).filter { $0.view != nil && $0.view !== view } + [Weak(view: view)]
+    }
+
+    /// The most recent one on screen: every page of the browse stack has a pill.
+    private func rect(_ place: Place) -> CGRect? {
+        for case let view? in (markers[place] ?? []).reversed().map(\.view) {
+            guard let content = view.window?.contentView, view.bounds.width > 1, !view.isHiddenOrHasHiddenAncestor else { continue }
+            let base = view.convert(view.bounds, to: nil)
+            let rect = CGRect(x: base.minX, y: content.bounds.height - base.maxY, width: base.width, height: base.height)
+            if content.bounds.intersects(rect) { return rect }
+        }
+        return nil
+    }
+
+    private func measure() {
+        guard let window = (markers[.art] ?? []).compactMap(\.view?.window).last
+            ?? (markers[.pill] ?? []).compactMap(\.view?.window).last,
+              let content = window.contentView else { return }
+        var next = Trip()
+        next.window = CGRect(origin: .zero, size: content.bounds.size)
+        next.pill = rect(.pill) ?? CGRect(x: next.window.midX - 300, y: next.window.maxY - 72, width: 600, height: 60)
+        next.thumbnail = rect(.thumbnail)
+        next.art = rect(.art)
+        next.corner = window.styleMask.contains(.fullScreen) ? 0 : 16
+        trip = next
+    }
+
+    private var plain: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            || PlatformSettings.shared.getBoolean(key: "reduce_animation", default: false)
+    }
+
+    // MARK: Opening and closing
+
+    func present() {
+        run += 1
+        let turn = run
+        leaving = false
+        if mounted, ready {
+            landed = false
+            go(to: 0, turn: turn)
+            return
+        }
+        mounted = true
+        landed = false
+        open = false
+        ready = false
+        progress = 1
+        VideoPlayback.shared.sharesPicture = true
+        preparing?.cancel()
+        preparing = Task {
+            // Laid out first, and with the picture on its layer, so the first
+            // frame that moves is already the right one.
+            let deadline = ContinuousClock.now + .milliseconds(260)
+            var turns = 0
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(16))
+                turns += 1
+                if turns >= 2, rect(.art) != nil, !VideoPlayback.shared.showsVideo || VideoPlayback.shared.cardShowsPicture { break }
+            }
+            guard !Task.isCancelled, turn == run else { return }
+            measure()
+            ready = true
+            // One turn at the pill, or the change would have nowhere to start.
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, turn == run else { return }
+            go(to: 0, turn: turn)
+        }
+    }
+
+    func dismiss() {
+        guard mounted, !leaving else { return }
+        run += 1
+        preparing?.cancel()
+        if !pulling { measure() }
+        pulling = false
+        leaving = true
+        open = false
+        ready = true
+        VideoPlayback.shared.sharesPicture = true
+        go(to: 1, turn: run)
+    }
+
+    private func go(to end: CGFloat, turn: Int) {
+        let left = end - progress
+        let push = abs(left) > 0.01 ? min(max(thrown / left, 0), 12) : 0
+        thrown = 0
+        let motion: Animation = plain ? .easeInOut(duration: 0.22)
+            : .interpolatingSpring(duration: end == 0 ? 0.46 : 0.42, bounce: 0.04, initialVelocity: push)
+        withAnimation(motion, completionCriteria: .logicallyComplete) {
+            progress = end
+        } completion: { [weak self] in
+            guard let self, self.run == turn else { return }
+            if end == 0 { self.settleOpen() } else { self.settleAway(turn) }
+        }
+    }
+
+    private func settleOpen() {
+        open = true
+        VideoPlayback.shared.sharesPicture = false
+    }
+
+    private func settleAway(_ turn: Int) {
+        withAnimation(.easeOut(duration: 0.14)) { landed = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(170))
+            guard turn == run else { return }
+            mounted = false
+            ready = false
+            VideoPlayback.shared.sharesPicture = false
+        }
+    }
+
+    // MARK: By hand
+
+    /// Takes hold of the player. False when it is not at rest.
+    func beginPull() -> Bool {
+        guard open, !pulling, !plain else { return false }
+        measure()
+        pulling = true
+        open = false
+        VideoPlayback.shared.sharesPicture = true
+        return true
+    }
+
+    /// `down` is how far the pointer or the fingers have gone, in points.
+    func pull(_ down: CGFloat) {
+        guard pulling else { return }
+        progress = min(max(down / max(trip.pill.minY, 1), 0), 1)
+    }
+
+    /// Lets go, at `speed` points a second. True when it should close.
+    func endPull(speed: CGFloat) -> Bool {
+        guard pulling else { return false }
+        thrown = speed / max(trip.pill.minY, 1)
+        if abs(speed) > 500 ? speed > 0 : progress > 0.28 { return true }
+        pulling = false
+        run += 1
+        go(to: 0, turn: run)
+        return false
+    }
+
+    // MARK: Where things are
+
+    static func ease(_ value: CGFloat) -> CGFloat {
+        let t = min(max(value, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    static func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
+
+    /// The player's outline on its way: its top stays under the hand, and its
+    /// sides come in as it nears the pill.
+    func outline(at progress: CGFloat) -> CGRect {
+        let near = Self.ease(progress), whole = trip.window, pill = trip.pill
+        let left = Self.mix(0, pill.minX, near), right = Self.mix(whole.maxX, pill.maxX, near)
+        let top = Self.mix(0, pill.minY, progress), bottom = Self.mix(whole.maxY, pill.maxY, near)
+        return CGRect(x: left, y: top, width: max(right - left, 1), height: max(bottom - top, 1))
+    }
+
+    /// The cover's place on its way from where it rests to the thumbnail.
+    func cover(at progress: CGFloat) -> (centre: CGPoint, near: CGFloat)? {
+        guard let art = trip.art, let thumbnail = trip.thumbnail else { return nil }
+        let near = Self.ease(progress)
+        let drop = progress * trip.pill.minY
+        return (CGPoint(x: Self.mix(art.midX, thumbnail.midX, Self.ease((progress - 0.15) / 0.85)),
+                        y: min(Self.mix(art.midY + drop, thumbnail.midY, near), max(art.midY, thumbnail.midY))), near)
+    }
+}
+
+// MARK: - The pieces of the player
+
+/// The player's backdrop, cut to the outline on its way to the pill.
+struct MacPlayerShell: ViewModifier {
+    func body(content: Content) -> some View {
+        content.modifier(Cut(progress: MacPlayerMorph.shared.progress))
+    }
+
+    private struct Cut: ViewModifier, Animatable {
+        var progress: CGFloat
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            let morph = MacPlayerMorph.shared
+            let resting = progress <= 0
+            content
+                .clipShape(Outline(
+                    rect: resting ? nil : morph.outline(at: progress),
+                    radius: MacPlayerMorph.mix(morph.trip.corner, 18, MacPlayerMorph.ease(progress))
+                ))
+                .opacity(morph.ready ? 1 - MacPlayerMorph.ease((progress - 0.6) / 0.38) : 0)
+                .background {
+                    // The library under it comes up out of the dark.
+                    Color.black.opacity(morph.ready ? 0.4 * (1 - min(max(progress, 0), 1)) : 0)
+                }
+        }
+    }
+
+    private struct Outline: Shape {
+        let rect: CGRect?
+        let radius: CGFloat
+        func path(in whole: CGRect) -> Path {
+            guard let rect else { return Path(whole) }
+            return Path(roundedRect: rect, cornerRadius: min(radius, rect.height / 2), style: .continuous)
+        }
+    }
+}
+
+/// Everything on the player but the backdrop and the cover: it goes down with
+/// the player and is gone well before the pill.
+struct MacPlayerChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        content.modifier(Fade(progress: MacPlayerMorph.shared.progress))
+    }
+
+    private struct Fade: ViewModifier, Animatable {
+        var progress: CGFloat
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            content
+                .opacity(1 - MacPlayerMorph.ease(progress / 0.42))
+                .offset(y: max(progress, 0) * MacPlayerMorph.shared.trip.pill.minY)
+        }
+    }
+}
+
+/// The cover, or the video in its place, on its way to the thumbnail.
+struct MacArtFlight: ViewModifier {
+    /// The picture's size, centred in the view.
+    let size: CGSize
+    /// How large it is drawn at rest: a paused cover is drawn smaller.
+    let drawn: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(Flight(progress: MacPlayerMorph.shared.progress, size: size, drawn: drawn))
+            .background {
+                MacMorphMarker(place: .art).frame(width: size.width, height: size.height)
+            }
+    }
+
+    private struct Flight: ViewModifier, Animatable {
+        var progress: CGFloat
+        let size: CGSize
+        let drawn: CGFloat
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            let morph = MacPlayerMorph.shared
+            let place = progress > 0 ? morph.cover(at: progress) : nil
+            let near = place?.near ?? 0
+            let side = morph.trip.thumbnail?.width ?? 40
+            let scale = MacPlayerMorph.mix(1, side / max(min(size.width, size.height) * drawn, 1), near)
+            let width = MacPlayerMorph.mix(size.width * drawn, side, near)
+            let height = MacPlayerMorph.mix(size.height * drawn, side, near)
+            let art = morph.trip.art ?? .zero
+            // At rest the cut is far outside, so shadows and controls are whole.
+            let slack: CGFloat = place == nil ? 4000 : 0
+            content
+                .mask {
+                    RoundedRectangle(cornerRadius: place == nil ? 0 : MacPlayerMorph.mix(12 * drawn, 8, near) / scale, style: .continuous)
+                        .frame(width: width / scale + slack, height: height / scale + slack)
+                }
+                .scaleEffect(scale)
+                .offset(x: place.map { $0.centre.x - art.midX } ?? 0, y: place.map { $0.centre.y - art.midY } ?? 0)
+                .shadow(color: .black.opacity(place == nil ? 0 : 0.35 * (1 - near)), radius: 20, y: 10)
+                .opacity(opacity(morph))
+        }
+
+        private func opacity(_ morph: MacPlayerMorph) -> Double {
+            guard morph.ready, !morph.landed else { return 0 }
+            // No thumbnail to land on: it leaves with the controls.
+            return morph.trip.thumbnail == nil ? 1 - MacPlayerMorph.ease(progress / 0.42) : 1
+        }
+    }
+}
+
+/// Marks where something rests, for [MacPlayerMorph].
+struct MacMorphMarker: NSViewRepresentable {
+    let place: MacPlayerMorph.Place
+
+    func makeNSView(context: Context) -> MarkerView {
+        let view = MarkerView()
+        view.place = place
+        return view
+    }
+
+    func updateNSView(_ view: MarkerView, context: Context) {}
+
+    final class MarkerView: NSView {
+        var place = MacPlayerMorph.Place.pill
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { MacPlayerMorph.shared.register(self) }
+        }
+    }
+}
+
+/// The player over the whole window. Outside the split view, so neither the
+/// sidebar nor the window's toolbar is part of it.
+struct MacPlayerHost: View {
+    @Environment(AppModel.self) private var appModel
+    private var morph: MacPlayerMorph { .shared }
+
+    var body: some View {
+        ZStack {
+            if morph.mounted {
+                NowPlayingView()
+                    .allowsHitTesting(!morph.leaving)
+                    .accessibilityHidden(morph.leaving)
+            }
+        }
+        .onChange(of: appModel.nowPlayingPresented, initial: true) { _, presented in
+            if presented { morph.present() } else { morph.dismiss() }
+        }
+    }
+}
+
+/// A two-finger swipe down on the player, which a drag does not see.
+struct MacPlayerSwipe: NSViewRepresentable {
+    /// Whether a swipe that starts here, from the window's top left, is the
+    /// player's and not a list's.
+    let takes: (CGPoint, CGSize) -> Bool
+    let close: () -> Void
+
+    func makeNSView(context: Context) -> SwipeView { SwipeView() }
+    func updateNSView(_ view: SwipeView, context: Context) {
+        view.takes = takes
+        view.close = close
+    }
+    static func dismantleNSView(_ view: SwipeView, coordinator: ()) { view.stop() }
+
+    final class SwipeView: NSView {
+        var takes: (CGPoint, CGSize) -> Bool = { _, _ in false }
+        var close: () -> Void = {}
+        private var monitor: Any?
+        private enum Phase { case idle, deciding, pulling, ignoring }
+        private var phase = Phase.idle
+        private var down: CGFloat = 0, across: CGFloat = 0
+        private var speed: CGFloat = 0
+        private var last: TimeInterval = 0
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                MainActor.assumeIsolated { self?.handle(event) == true ? nil : event }
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func handle(_ event: NSEvent) -> Bool {
+            guard event.window === window, let content = window?.contentView, event.hasPreciseScrollingDeltas else { return false }
+            if event.phase == .began || event.phase == .mayBegin {
+                let point = event.locationInWindow, size = content.bounds.size
+                phase = takes(CGPoint(x: point.x, y: size.height - point.y), size) ? .deciding : .ignoring
+                down = 0
+                across = 0
+                speed = 0
+                last = event.timestamp
+            }
+            guard phase == .deciding || phase == .pulling else { return false }
+            // The fingers' own direction, whichever way scrolling is set.
+            let step = event.isDirectionInvertedFromDevice ? event.scrollingDeltaY : -event.scrollingDeltaY
+            down += step
+            across += abs(event.scrollingDeltaX)
+            let dt = max(event.timestamp - last, 0.004)
+            if event.phase == .changed { speed = speed * 0.6 + step / dt * 0.4 }
+            last = event.timestamp
+            if phase == .deciding, abs(down) + across > 6 {
+                phase = down > across && MacPlayerMorph.shared.beginPull() ? .pulling : .ignoring
+            }
+            guard phase == .pulling else { return false }
+            MacPlayerMorph.shared.pull(down * 1.4)
+            if event.phase == .ended || event.phase == .cancelled {
+                phase = .idle
+                if MacPlayerMorph.shared.endPull(speed: event.phase == .ended ? speed : 0) { close() }
+            }
+            return true
+        }
+    }
+}
+#endif
+
+import SwiftUI
+
+extension View {
+    /// Part of the player that leaves with it, on the Mac.
+    func playerChrome() -> some View {
+        #if os(macOS)
+        modifier(MacPlayerChrome())
+        #else
+        self
+        #endif
+    }
+
+    /// The cover's place, from which it leaves for the pill on the Mac.
+    func artFlight(size: CGSize, drawn: CGFloat) -> some View {
+        #if os(macOS)
+        modifier(MacArtFlight(size: size, drawn: drawn))
+        #else
+        self
+        #endif
+    }
+}

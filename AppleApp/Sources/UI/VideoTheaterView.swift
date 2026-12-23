@@ -233,11 +233,20 @@ struct VideoTheaterView: View {
     private func pictureLayer(size: CGSize) -> some View {
         ZStack {
             let shown = filled(size)
+            TheaterCover(
+                entry: controller.current,
+                canvasURL: controller.canvasSquareURL ?? controller.canvasURL,
+                fallbackURL: controller.canvasFallbackURL,
+                isPlaying: controller.isPlaying,
+                shown: !video.presents && !mixCovers,
+                side: min(size.width, size.height)
+            )
+            .frame(width: size.width, height: size.height)
             Group {
                 VideoLayerView(
                     player: video.player,
                     gravity: .resizeAspect,
-                    ownsPictureInPicture: true,
+                    anchorsPictureInPicture: true,
                     onReadyForDisplayChange: { layerReady = $0; if $0 { video.findBars() } }
                 )
                 .opacity(layerReady && video.frameIsCurrent ? 1 : 0)
@@ -253,7 +262,7 @@ struct VideoTheaterView: View {
             // is told the frame's own margins to keep the picture's size.
             let margin = max(0, (size.width - size.height * video.aspectRatio) / 2)
             PictureMixLayer(picture: .init(inset: margin, fills: fill), theater: true, covering: $mixCovers)
-            if spinnerVisible && !frameReady {
+            if spinnerVisible && !frameReady && video.presents {
                 ProgressView()
                     .tint(.white)
                     .scaleEffect(1.3)

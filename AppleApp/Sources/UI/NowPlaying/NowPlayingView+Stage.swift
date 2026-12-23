@@ -137,6 +137,7 @@ extension NowPlayingView {
             VStack(spacing: 0) {
                 if pane == .lyrics {
                     lyricsHeader
+                        .playerChrome()
                         .padding(.top, paneInset)
                 } else if pane == .main {
                     if isIPad {
@@ -157,6 +158,7 @@ extension NowPlayingView {
                         .padding(.top, pane == .queue ? paneInset : 0)
                         // Puts the words under the header's own leading edge.
                         .padding(.horizontal, pane == .lyrics && !isIPad ? 12 : 0)
+                        .playerChrome()
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
@@ -227,48 +229,46 @@ extension NowPlayingView {
             .accessibilityLabel("Back to player")
             .padding(.top, 8)
             .padding(.bottom, 4)
-        } else if hero {
-            // The cover stays mounted under the card: when the picture goes
-            // away the cover is in place before the card has faded, so the
-            // swap never flashes black. The cover's crown, mask and scrim
-            // give way to the blurred-sleeve backdrop behind.
-            let presents = VideoPlayback.shared.presents
-            ZStack {
-                HeroArtwork(
-                    entry: controller.current,
-                    canvasURL: controller.canvasURL,
-                    fallbackURL: controller.canvasFallbackURL,
-                    isPlaying: controller.isPlaying,
-                    canvasActive: !presents,
-                    readabilityScrim: needsReadabilityScrim(width: side)
+        } else {
+            // The cover and the picture are one thing with one shape. The cover
+            // is always there; the picture lies over it, and as it comes up the
+            // two take its shape together, and give it back when it goes.
+            let video = VideoPlayback.shared
+            let presents = video.presents
+            let up = presents && pictureUp
+            GeometryReader { geo in
+                let full = Self.pictureSize(
+                    aspect: CGFloat(video.aspectRatio / video.shownShare), side: side, width: geo.size.width - 24
                 )
-                .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
-                .opacity(presents || pictureMixing ? 0 : 1)
-                // Hiding follows the swap's spring; reappearing is instant,
-                // underneath the card that is still fading out.
-                .animation(
-                    presents
-                        ? (motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85))
-                        : nil,
-                    value: presents
-                )
-                .accessibilityHidden(presents)
-                if presents {
-                    VideoCard(horizontalInset: 12, controlsEnabled: controlsEnabled)
+                let size = up ? full : CGSize(width: side, height: side)
+                ZStack {
+                    stageCover(side: side, size: size, hero: hero, up: up)
                         .opacity(pictureMixing ? 0 : 1)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .accessibilityHidden(up)
+                    if presents || cardMounted {
+                        VideoCard(size: size, fullHeight: full.height, pictureUp: $pictureUp, controlsEnabled: controlsEnabled)
+                            .opacity(pictureMixing ? 0 : 1)
+                            .allowsHitTesting(presents)
+                    }
+                    PictureMixLayer(cover: .init(radius: hero ? 0 : 12), covering: $pictureMixing)
+                        .frame(height: side)
                 }
-                PictureMixLayer(covering: $pictureMixing)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .artFlight(size: size, drawn: up || controller.isPlaying ? 1 : 0.86)
+                .animation(
+                    motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.88),
+                    value: MorphShape(up: up, aspect: up ? full.width / max(full.height, 1) : 1)
+                )
             }
-            // Hero size is the actual viewport width, independent of the
-            // remaining height above the controls.
-            .frame(width: side, height: side)
-            .animation(
-                motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85),
-                value: presents
-            )
+            .frame(height: side)
+            .task(id: presents) {
+                // The card stays for the way back to the cover.
+                if presents { cardMounted = true; return }
+                try? await Task.sleep(for: .milliseconds(650))
+                if !Task.isCancelled { cardMounted = false }
+            }
             .overlay(alignment: .top) {
-                if !presents, let caption = playbackOriginCaption {
+                if hero, !up, let caption = playbackOriginCaption {
                     Text(caption)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.92))
@@ -276,69 +276,68 @@ extension NowPlayingView {
                         .padding(.top, 22)
                 }
             }
+            .padding(.top, hero ? 0 : 12)
+            .padding(.bottom, hero ? 0 : 20)
             .overlay(alignment: .bottom) {
                 BestPartPill()
-                    .padding(.bottom, 16)
+                    .padding(.bottom, hero ? 16 : 28)
+                    .playerChrome()
             }
             .overlay {
-                if let notice = VideoPlayback.shared.notice {
+                if let notice = video.notice {
                     VideoNoticeCaption(notice: notice)
+                        .playerChrome()
                 }
             }
             .accessibilityLabel(controller.current?.title ?? String(localized: "Nothing playing"))
-        } else {
-            // The sleeve stays mounted under the card: when the picture goes
-            // away the sleeve is in place before the card has faded, so the
-            // swap never flashes black. The card takes the sleeve's place:
-            // the picture's own shape, spanning the player's width, centred
-            // where the sleeve sits.
-            let presents = VideoPlayback.shared.presents
-            ZStack {
-                SleeveArt(
-                    entry: controller.current,
-                    canvasURL: controller.canvasURL,
-                    fallbackURL: controller.canvasFallbackURL,
-                    isPlaying: controller.isPlaying,
-                    canvasActive: !presents,
-                    side: side
-                )
-                .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
-                .opacity(presents || pictureMixing ? 0 : 1)
-                // Hiding follows the swap's spring; reappearing is instant,
-                // underneath the card that is still fading out.
-                .animation(
-                    presents
-                        ? (motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85))
-                        : nil,
-                    value: presents
-                )
-                .accessibilityHidden(presents)
-                if presents {
-                    VideoCard(horizontalInset: 12, controlsEnabled: controlsEnabled)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .frame(height: side)
-                        .opacity(pictureMixing ? 0 : 1)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                }
-                PictureMixLayer(cover: .init(radius: 12), covering: $pictureMixing)
-                    .frame(height: side)
-            }
-            .animation(
-                motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85),
-                value: presents
+        }
+    }
+
+    /// What has to change for the shape to be worth animating: not the window.
+    private struct MorphShape: Equatable {
+        let up: Bool
+        let aspect: CGFloat
+    }
+
+    /// The picture's own shape without the bars inside its frame, kept inside
+    /// sane bounds, as large as the cover's height and the player's width allow.
+    private static func pictureSize(aspect: CGFloat, side: CGFloat, width: CGFloat) -> CGSize {
+        let shape = min(max(aspect, 0.5), 2.8)
+        let wide = max(min(width, side * shape), 1)
+        return CGSize(width: wide, height: wide / shape)
+    }
+
+    @ViewBuilder
+    private func stageCover(side: CGFloat, size: CGSize, hero: Bool, up: Bool) -> some View {
+        // Animated artwork goes on until a picture really covers it, not from
+        // the moment one is looked for.
+        let moves = !up && !VideoTheaterHost.shared.presented
+        if hero {
+            HeroArtwork(
+                entry: controller.current,
+                canvasURL: controller.canvasURL,
+                fallbackURL: controller.canvasFallbackURL,
+                isPlaying: controller.isPlaying,
+                canvasActive: moves,
+                readabilityScrim: needsReadabilityScrim(width: side),
+                melted: !up
             )
-            .padding(.top, 12)
-            .padding(.bottom, 20)
-            .overlay(alignment: .bottom) {
-                BestPartPill()
-                    .padding(.bottom, 28)
-            }
-            .overlay {
-                if let notice = VideoPlayback.shared.notice {
-                    VideoNoticeCaption(notice: notice)
-                }
-            }
-            .accessibilityLabel(controller.current?.title ?? String(localized: "Nothing playing"))
+            .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
+            .frame(width: side, height: side)
+            .scaleEffect(max(size.width, size.height) / max(side, 1))
+            .frame(width: size.width, height: size.height)
+            .clipShape(.rect(cornerRadius: up ? 12 : 0, style: .continuous))
+        } else {
+            SleeveArt(
+                entry: controller.current,
+                canvasURL: controller.canvasURL,
+                fallbackURL: controller.canvasFallbackURL,
+                isPlaying: controller.isPlaying || up,
+                canvasActive: moves,
+                side: side,
+                size: size
+            )
+            .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
         }
     }
 

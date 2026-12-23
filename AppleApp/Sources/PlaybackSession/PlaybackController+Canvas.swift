@@ -102,6 +102,7 @@ extension PlaybackController {
         case .miss:
             // Cached negative: provider misses are often temporary, but not
             // worth re-hitting every few seconds.
+            PlaybackDebugLog.shared.record("cover: no animated artwork (looked up lately)", about: entryID)
             NSLog("[BitChord] no animated artwork for '%@' by '%@' (cached miss)", query.title, query.artist)
             return
         case .absent:
@@ -110,16 +111,21 @@ extension PlaybackController {
         let payload = await CanvasLookupStore.shared.coalesced(key: key) {
             await Self.lookupValidatedCanvas(query: query)
         }
-        guard canvasLookupGeneration == generation,
-              let active = current,
+        // The album arriving starts a second lookup. What this one found still
+        // counts for the same song when that one has nothing better.
+        let overtaken = canvasLookupGeneration != generation
+        guard let active = current,
               active.id == entryID,
-              canvasIdentity == identity else { return }
+              canvasIdentity == identity,
+              !overtaken || (canvasURL == nil && NetworkQuality.shared.canvasAllowed) else { return }
         if let payload {
             CanvasLookupStore.shared.store(payload, for: key)
+            let generation = canvasLookupGeneration
             applyCanvas(payload, query: query, entryID: entryID, identity: identity, generation: generation,
                         afterAlbumMetadataArrived: afterAlbumMetadataArrived)
         } else {
             CanvasLookupStore.shared.store(nil, for: key)
+            PlaybackDebugLog.shared.record("cover: no animated artwork found", about: entryID)
             NSLog("[BitChord] no animated artwork found for '%@' by '%@'%@",
                   query.title, query.artist,
                   afterAlbumMetadataArrived ? " after album metadata arrived" : "")
@@ -182,6 +188,7 @@ extension PlaybackController {
             canvasSquareURL: canvasSquareURL,
             canvasBackdropURL: canvasBackdropURL
         )
+        PlaybackDebugLog.shared.record("cover: animated artwork from \(payload.source)", about: entryID)
         NSLog("[BitChord] animated artwork source=%@ host=%@ for '%@'%@",
               payload.source, url.host ?? "unknown", query.title,
               afterAlbumMetadataArrived ? " after album metadata arrived" : "")

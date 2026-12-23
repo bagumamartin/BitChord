@@ -116,6 +116,18 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
+            Toggle("Picture in Picture", isOn: Binding(
+                get: { VideoPlayback.shared.pictureInPictureActive },
+                set: { on in
+                    if on { VideoPlayback.shared.startPictureInPicture() }
+                    else { VideoPlayback.shared.returnFromPictureInPicture() }
+                }
+            ))
+            .keyboardShortcut("p", modifiers: [.command, .control])
+            .disabled(!VideoPlayback.shared.canStartPictureInPicture && !VideoPlayback.shared.pictureInPictureActive)
+
+            Divider()
+
             // A check mark rather than a control, as Music does it: the menu
             // states whether shuffle is on, and picking it turns it over.
             Toggle("Shuffle", isOn: Binding(

@@ -138,6 +138,13 @@ final class VideoSideController {
         self.clock = clock
     }
 
+    /// The Picture in Picture window takes its frames from this player while the
+    /// app itself is away.
+    var keepsPlayingInBackground = false { didSet { applyBackgroundPolicy() } }
+    private func applyBackgroundPolicy() {
+        player.audiovisualBackgroundPlaybackPolicy = keepsPlayingInBackground ? .continuesIfPossible : .pauses
+    }
+
     private static func makePlayer() -> AVPlayer {
         let player = AVPlayer()
         player.isMuted = true
@@ -228,6 +235,7 @@ final class VideoSideController {
         let deck = Deck(player: player, aspect: side.aspectRatio ?? 16.0 / 9.0, share: share, loader: loader)
         forgetItem()
         player = Self.makePlayer()
+        applyBackgroundPolicy()
         self.side = nil
         timeMap = nil
         state = .idle

@@ -47,7 +47,7 @@ struct VisualMixClock {
     private var shown = 0.0
 
     mutating func progress(
-        now: CFTimeInterval, mix: VisualMixCoordinator.Mix,
+        now: CFTimeInterval, timing: VisualMixTiming, style: VisualMixStyle,
         mixBeat: () -> MixBeat?, blendProgress: () -> Double?
     ) -> Double {
         if sample == nil || now - sampledAt >= 0.25 {
@@ -61,14 +61,14 @@ struct VisualMixClock {
         var value = shown
         if let sample, sample.fadeSeconds > 0 {
             let since = sample.playing ? now - sampledAt : 0
-            value = mix.timing.map(
-                sample.progress + since / sample.fadeSeconds, style: mix.style,
+            value = timing.map(
+                sample.progress + since / sample.fadeSeconds, style: style,
                 fadeSeconds: sample.fadeSeconds, beatSeconds: sample.beatSeconds,
                 sinceBeat: sample.sinceBeat + since
             )
         } else if let fallback = blendProgress() {
-            value = mix.timing.map(
-                fallback, style: mix.style, fadeSeconds: 0, beatSeconds: nil, sinceBeat: 0
+            value = timing.map(
+                fallback, style: style, fadeSeconds: 0, beatSeconds: nil, sinceBeat: 0
             )
         }
         shown = min(1, max(shown, value))
@@ -135,7 +135,7 @@ final class VisualMixDrawer: NSObject {
 
     @objc private func draw() {
         let now = CACurrentMediaTime()
-        var progress = clock.progress(now: now, mix: mix, mixBeat: mixBeat, blendProgress: blendProgress)
+        var progress = clock.progress(now: now, timing: mix.timing, style: mix.style, mixBeat: mixBeat, blendProgress: blendProgress)
         guard layer.drawableSize.width >= 1,
               let from = mix.outgoing.texture(for: now, renderer: mix.renderer),
               let drawable = layer.nextDrawable()

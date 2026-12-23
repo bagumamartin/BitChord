@@ -28,7 +28,7 @@ import AppKit
 /// a tap that lands while warming is in flight joins that work.
 @MainActor
 @Observable
-final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
+final class VideoPlayback: NSObject {
     static let shared = VideoPlayback()
 
     private(set) var side: ResolvedVideoSide?
@@ -38,6 +38,8 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     let controller = VideoSideController(clock: VideoClock(position: { 0 }, isPlaying: { false }))
 
     private var gate = VideoSurfaceState()
+    /// The song the picture side is working for.
+    var trackedId: String? { gate.trackId }
     var hasShelfRequest: Bool { gate.autoVideoId != nil }
     @ObservationIgnored private var mountedId: String?
     @ObservationIgnored private var resolvedId: String?
@@ -215,11 +217,11 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     @ObservationIgnored private var asked = false
 
     private func handOffPicture() {
-        guard showsVideo, activeLivePlayer == nil, !pictureInPictureActive, gate.active else { return }
+        guard showsVideo, activeLivePlayer == nil, gate.active || pictureInPictureActive else { return }
         endOutgoingDeck()
         guard let deck = controller.handOff(share: pictureShare) else { return }
         let mixing = hooks?.mixing() == true
-        let drawn = mixing && mixStages > 0 && VisualMixCoordinator.available
+        let drawn = mixing && (mixStages > 0 || pictureInPictureActive) && VisualMixCoordinator.available
         if !mixing { deck.player.pause() }
         outgoingDeck = deck
         PlaybackDebugLog.shared.record("video: holding the outgoing picture (mixing=\(mixing) drawn=\(drawn))", about: gate.trackId)
@@ -242,6 +244,20 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
                     return
                 }
             }
+        }
+    }
+
+    /// Switched off: the last frame stays up, so the cover can grow out of it
+    /// instead of out of nothing.
+    private func letPictureGo() {
+        guard showsVideo, activeLivePlayer == nil, drawnLarge,
+              let deck = controller.handOff(share: pictureShare) else { return }
+        deck.player.pause()
+        outgoingDeck = deck
+        deckTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
+            self?.endOutgoingDeck()
         }
     }
 
@@ -325,6 +341,11 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     @ObservationIgnored private var theaters = 0
     /// A large surface is drawing the picture; the thumbnails stand down.
     private(set) var drawnLarge = false
+    /// The large picture is on its way to or from a thumbnail, which has to
+    /// have the picture up by the time it arrives.
+    var sharesPicture = false
+    /// The player's card has a real frame up.
+    @ObservationIgnored var cardShowsPicture = false
 
     func largePicture(theater: Bool, shown: Bool) {
         if theater { theaters = max(0, theaters + (shown ? 1 : -1)) }
@@ -363,6 +384,8 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         if holdsDeck, let outgoingDeck { return outgoingDeck.aspect }
         return side?.aspectRatio ?? expectedAspect ?? 16.0 / 9.0
     }
+    /// This song's picture alone, whatever is still held over it.
+    var ownAspect: Double { side?.aspectRatio ?? expectedAspect ?? 16.0 / 9.0 }
     /// The share of the frame that is picture, for whichever picture is shown.
     var shownShare: Double {
         if holdsDeck, let outgoingDeck { return outgoingDeck.share }
@@ -395,8 +418,6 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     /// A short answer when the toggle found nothing, so it does not look dead.
     private(set) var notice: String?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
-    @ObservationIgnored private var pictureInPictureController: AVPictureInPictureController?
-    @ObservationIgnored private weak var pictureInPictureLayer: AVPlayerLayer?
     private(set) var pictureInPictureActive = false
     @ObservationIgnored private var networkAllowed = true
 
@@ -440,7 +461,7 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         if on { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastUsedKey) }
         if !on {
             endOutgoingDeck()
-            pictureInPictureController?.stopPictureInPicture()
+            if pictureInPictureActive { pictureInPicture.stop() } else { letPictureGo() }
         }
         reconcile()
     }
@@ -496,7 +517,7 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
         gate.setActive(active)
         // Background: the parked item is released and warming stops.
         if !active {
-            endOutgoingDeck()
+            if !pictureInPictureActive { endOutgoingDeck() }
             controller.releasePark()
             parkedFor = nil
         }
@@ -514,8 +535,8 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
             controller.releasePark()
             parkedFor = nil
         }
+        // An open Picture in Picture window goes on with the covers.
         if !allowed {
-            pictureInPictureController?.stopPictureInPicture()
             controller.releasePark()
             parkedFor = nil
         }
@@ -542,81 +563,87 @@ final class VideoPlayback: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     var pictureInPictureSupported: Bool {
+        #if os(macOS)
+        true
+        #else
         AVPictureInPictureController.isPictureInPictureSupported()
+        #endif
     }
 
     var canStartPictureInPicture: Bool {
         // A parked item must not become visible through PiP while the switch
         // is off: the gate decides, not the mere presence of a loaded item.
-        pictureInPictureSupported && gate.canRequest &&
-            pictureInPictureController?.isPictureInPicturePossible == true
+        pictureInPictureSupported && showsVideo && !pictureInPictureActive
     }
 
-    func registerPictureInPictureLayer(_ layer: AVPlayerLayer) {
-        guard pictureInPictureSupported else { return }
-        // Keep PiP attached to the first stable player surface. Theater and
-        // secondary surfaces share the same player but can be short lived.
-        guard pictureInPictureLayer == nil else { return }
-        guard let pip = AVPictureInPictureController(playerLayer: layer) else { return }
-        pip.delegate = self
-        pictureInPictureLayer = layer
-        pictureInPictureController = pip
-    }
+    /// Where the picture is drawn large, for the window to open from and
+    /// return to.
+    @ObservationIgnored private(set) weak var pictureAnchor: PlatformView?
+    func anchorPicture(to view: PlatformView) { pictureAnchor = view }
 
-    func unregisterPictureInPictureLayer(_ layer: AVPlayerLayer) {
-        guard pictureInPictureLayer === layer else { return }
-        pictureInPictureController?.stopPictureInPicture()
-        pictureInPictureController?.delegate = nil
-        pictureInPictureController = nil
-        pictureInPictureLayer = nil
-    }
+    @ObservationIgnored private lazy var pictureInPicture = PictureInPictureStage(hooks: .init(
+        started: { [weak self] in self?.didStartPictureInPicture() },
+        stopped: { [weak self] in self?.didStopPictureInPicture() },
+        failed: { [weak self] message in
+            PlaybackDebugLog.shared.record("video: PiP failed to start: \(message)", about: self?.gate.trackId)
+        },
+        restore: { [weak self] in await self?.showPlayerForReturn() }
+    ))
+    /// The full-screen player opened the window, so that is what it returns to.
+    @ObservationIgnored private var returnsToTheater = false
 
     func startPictureInPicture() {
         guard canStartPictureInPicture else { return }
-        pictureInPictureController?.startPictureInPicture()
+        returnsToTheater = VideoTheaterHost.shared.presented
+        pictureInPicture.start(from: pictureAnchor, aspect: side.map { _ in aspectRatio / shownShare } ?? 16.0 / 9)
     }
 
-    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor [weak self] in
-            self?.didStartPictureInPicture()
+    /// Brings the picture back into the app, as the window's own button does.
+    func returnFromPictureInPicture() {
+        guard pictureInPictureActive else { return }
+        Task {
+            await showPlayerForReturn()
+            pictureInPicture.stop()
         }
     }
 
-    @MainActor
     private func didStartPictureInPicture() {
         pictureInPictureActive = true
+        controller.keepsPlayingInBackground = true
+        endOutgoingDeck()
+        VideoTheaterHost.shared.close()
         syncPictureSize()
         gate.setPictureInPictureActive(true)
         reconcile()
     }
 
-    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor [weak self] in
-            self?.didStopPictureInPicture()
-        }
-    }
-
-    @MainActor
     private func didStopPictureInPicture() {
         pictureInPictureActive = false
+        controller.keepsPlayingInBackground = false
+        endOutgoingDeck()
         syncPictureSize()
         gate.setPictureInPictureActive(false)
         reconcile()
     }
 
-    nonisolated func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        failedToStartPictureInPictureWithError error: Error
-    ) {
-        let message = error.localizedDescription
-        Task { @MainActor [weak self] in
-            self?.didFailToStartPictureInPicture(message: message)
+    /// The player has to be on screen before the window shrinks back into it.
+    private func showPlayerForReturn() async {
+        #if os(macOS)
+        NSApp.activate()
+        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.contains(MacMainWindow.sceneID) == true }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else if let link = URL(string: "bitchord://open-player") {
+            NSWorkspace.shared.open(link)
         }
-    }
-
-    @MainActor
-    private func didFailToStartPictureInPicture(message: String) {
-        PlaybackDebugLog.shared.record("video: PiP failed to start: \(message)", about: gate.trackId)
+        #endif
+        let app = AppServices.shared.appModel
+        let wasOpen = app.nowPlayingPresented
+        app.settingsPresented = false
+        app.nowPlayingPresented = true
+        if returnsToTheater { VideoTheaterHost.shared.open(origin: .card) }
+        returnsToTheater = false
+        try? await Task.sleep(for: .milliseconds(wasOpen ? 60 : 450))
     }
 
     /// A surface asked to show a track: resolve only the one it needs, and only

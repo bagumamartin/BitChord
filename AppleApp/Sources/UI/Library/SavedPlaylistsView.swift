@@ -233,15 +233,13 @@ struct SavedPlaylistsView: View {
         }
         #else
         .toolbar {
-            if !appModel.nowPlayingPresented {
-                if auth.signedIn {
-                    ToolbarItem(placement: .primaryAction) { newPlaylistButton }
-                    ToolbarItem(placement: .primaryAction) { spotifyImportButton }
-                }
-                ToolbarItem(placement: .primaryAction) { importFileButton }
-                if hostsWindowControls {
-                    MacWindowControls()
-                }
+            if auth.signedIn {
+                ToolbarItem(placement: .primaryAction) { newPlaylistButton }
+                ToolbarItem(placement: .primaryAction) { spotifyImportButton }
+            }
+            ToolbarItem(placement: .primaryAction) { importFileButton }
+            if hostsWindowControls {
+                MacWindowControls()
             }
         }
         #endif

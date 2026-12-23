@@ -32,7 +32,7 @@ struct PictureMixLayer: View {
         return "\(current.id)→\(next.id)"
     }
 
-    private var takesPart: Bool { VideoTheaterHost.shared.presented == theater }
+    private var takesPart: Bool { VideoTheaterHost.shared.presented == theater && !video.pictureInPictureActive }
 
     var body: some View {
         ZStack {

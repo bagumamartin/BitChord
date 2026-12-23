@@ -7,37 +7,35 @@ import UIKit
 import AppKit
 #endif
 
-/// The last shape seen for a track, so a card that re-appears (a pane
-/// closed, the switch flipped back) starts at the shape it already had
-/// instead of springing from square again.
-@MainActor
-private final class CardAspectMemory {
-    static let shared = CardAspectMemory()
-    var trackId: String?
-    var aspect: CGFloat?
-}
-
-/// The inline music-video card: the picture in its own shape, never cropped,
-/// spanning the width it is offered and centred where the sleeve sits. The
-/// cover fills the card from the moment the picture is wanted; the picture
-/// fades in over it once the player layer has a real frame to display.
+/// The inline music video. It lies over the cover and has its size: square like
+/// the sleeve until there is a frame to show, then the two take the picture's
+/// own shape together while the picture comes up over the cover, and go back
+/// the same way. The stage owns the shape; this only says when it is time.
 struct VideoCard: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.videoTheaterZoomNamespace) private var zoomNamespace
 
-    /// Side insets from the width the card is offered.
-    var horizontalInset: CGFloat = 12
+    /// The size the stage gives the cover and the picture now.
+    var size: CGSize
+    /// The picture's size once it is up, for choosing how sharp it has to be.
+    var fullHeight: CGFloat
+    /// A real picture is up.
+    @Binding var pictureUp: Bool
     /// False where the card sits beside an open pane: the picture stays, the
     /// controls stand down.
     var controlsEnabled = true
 
     @State private var controlsVisible = true
     @State private var controlActivity = 0
-    @State private var layerReady = false
+    /// The player whose layer has a frame; a new song brings a new player.
+    @State private var readyPlayer: ObjectIdentifier?
+    private var layerReady: Bool { readyPlayer == ObjectIdentifier(video.player) }
     /// A picture is up: this track's, or the last one held until it is.
-    private var frameReady: Bool { (layerReady && video.frameIsCurrent) || video.holdsDeck }
+    private var frameReady: Bool { !away && ((layerReady && video.frameIsCurrent) || video.holdsDeck) }
+    /// The picture is in the Picture in Picture window, not here.
+    private var away: Bool { video.pictureInPictureActive }
     @State private var spinnerVisible = false
     @State private var lastTapAt = Date.distantPast
     /// The controls' state before the first tap of a double tap, restored on
@@ -46,63 +44,54 @@ struct VideoCard: View {
     #if os(macOS)
     @State private var hovering = false
     #endif
-    /// The shape the card is drawn at; starts square like the sleeve it
-    /// replaces and springs to the picture's own shape.
-    @State private var displayedAspect: CGFloat = 1
-
     private var video: VideoPlayback { .shared }
-    /// The picture's own shape without the black bars inside its frame, kept
-    /// inside sane bounds.
-    private var aspect: CGFloat { CGFloat(min(max(video.aspectRatio / video.shownShare, 0.5), 2.8)) }
 
     var body: some View {
-        GeometryReader { geo in
-            let width = max(0, min(geo.size.width - horizontalInset * 2, geo.size.height * displayedAspect))
-            cardContent
-                .frame(width: width, height: width / displayedAspect)
-                .onChange(of: width / aspect / video.shownShare, initial: true) { _, height in
-                    video.pictureDrawn(height: height)
-                }
-                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        cardContent
+            .frame(width: size.width, height: size.height)
+            .onChange(of: fullHeight / video.shownShare, initial: true) { _, height in
+                video.pictureDrawn(height: height)
+            }
+            .task(id: frameReady) { await showSpinnerIfSlow() }
+            .task(id: controlActivity) { await hideControlsIfIdle() }
+            .onChange(of: frameReady, initial: true) { _, up in
+                pictureUp = up
+                video.cardShowsPicture = up
+                if up { controlActivity += 1 }
+            }
+            .onAppear { video.largePicture(theater: false, shown: true) }
+            .onDisappear {
+                video.largePicture(theater: false, shown: false)
+                video.cardShowsPicture = false
+                pictureUp = false
+            }
+    }
+
+    /// One player's picture, filling the card however wide it is just now.
+    private struct Picture: Identifiable {
+        let player: AVPlayer
+        let aspect: Double
+        let share: Double
+        let current: Bool
+        var id: ObjectIdentifier { ObjectIdentifier(player) }
+
+        /// How much larger than a plain fill it has to be for the bars in its
+        /// frame to stay outside a card of this shape.
+        func zoom(in size: CGSize) -> CGFloat {
+            guard size.height > 0, aspect > 0, share > 0 else { return 1 }
+            let covered = max(1, size.width / size.height / aspect)
+            return max(1, 1 / (share * covered))
         }
-        .task(id: frameReady) { await showSpinnerIfSlow() }
-        .task(id: controlActivity) { await hideControlsIfIdle() }
-        .onDisappear { video.largePicture(theater: false, shown: false) }
-        .onAppear {
-            video.largePicture(theater: false, shown: true)
-            // A shape already known for this track starts at directly: no
-            // spring from square on every appearance, and no collapse when
-            // the next picture is already prepared. A new track starts at
-            // the sleeve's size and goes straight to its shape in one spring.
-            let memory = CardAspectMemory.shared
-            if memory.trackId == controller.current?.id, let known = memory.aspect {
-                displayedAspect = known
-                return
-            }
-            memory.trackId = controller.current?.id
-            displayedAspect = 1
-            guard !reduceMotion else {
-                displayedAspect = aspect
-                memory.aspect = aspect
-                return
-            }
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-                displayedAspect = aspect
-            }
-            memory.aspect = aspect
+    }
+
+    /// The song's picture, and over it the last one while that is still held.
+    /// The held one keeps the layer it had, so it never blinks.
+    private var pictures: [Picture] {
+        var all = [Picture(player: video.player, aspect: video.ownAspect, share: video.pictureShare, current: true)]
+        if video.holdsDeck, let deck = video.outgoingDeck {
+            all.append(Picture(player: deck.player, aspect: deck.aspect, share: deck.share, current: false))
         }
-        .onChange(of: aspect) { _, newAspect in
-            let memory = CardAspectMemory.shared
-            memory.trackId = controller.current?.id
-            memory.aspect = newAspect
-            // The real shape arriving equal to the one on screen (or to the
-            // spring's own target) is not a second resize.
-            guard abs(newAspect - displayedAspect) > 0.001 else { return }
-            guard !reduceMotion else { displayedAspect = newAspect; return }
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-                displayedAspect = newAspect
-            }
-        }
+        return all
     }
 
     private var cardContent: some View {
@@ -110,41 +99,51 @@ struct VideoCard: View {
             // The picture layer owns the tap: the controls sit above it as
             // siblings, so a tap on a button never reaches this gesture.
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.black)
-                if !frameReady {
-                    // The song's own cover, softened: a wait is never a black box.
-                    // Laid over an empty layer: filling the card, a square cover
-                    // is taller than it and would stretch it over the title.
-                    Color.clear
-                        .overlay {
-                            ArtworkView(url: controller.current?.thumbnailUrl, data: controller.current?.artworkData,
-                                        side: nil, fill: true)
+                ForEach(pictures) { picture in
+                    VideoLayerView(
+                        player: picture.player,
+                        gravity: .resizeAspectFill,
+                        anchorsPictureInPicture: picture.current,
+                        onReadyForDisplayChange: { ready in
+                            if ready { readyPlayer = picture.id; if picture.current { video.findBars() } }
+                            else if readyPlayer == picture.id { readyPlayer = nil }
                         }
-                        .blur(radius: 18, opaque: true)
-                        .clipped()
-                        .overlay(Color.black.opacity(0.25))
-                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
-                        .allowsHitTesting(false)
+                    )
+                    .scaleEffect(picture.zoom(in: size))
+                    .opacity(!picture.current || (layerReady && video.frameIsCurrent && !away) ? 1 : 0)
+                    .animation(picture.current ? .easeInOut(duration: 0.3) : nil, value: layerReady && video.frameIsCurrent && !away)
+                    .zIndex(picture.current ? 0 : 1)
+                    // Up at once, gone in a fade over what is beneath.
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    .allowsHitTesting(false)
                 }
-                VideoLayerView(
-                    player: video.player,
-                    gravity: .resizeAspect,
-                    ownsPictureInPicture: true,
-                    onReadyForDisplayChange: { layerReady = $0; if $0 { video.findBars() } }
-                )
-                .scaleEffect(1 / video.pictureShare)
-                .opacity(layerReady && video.frameIsCurrent ? 1 : 0)
-                .allowsHitTesting(false)
-                OutgoingPicture()
-                if spinnerVisible && !frameReady {
+                .animation(.easeInOut(duration: 0.35), value: video.holdsDeck)
+                if away {
+                    Color.black.opacity(0.5).transition(.opacity)
+                    VStack(spacing: 8) {
+                        Image(systemName: "pip.exit").scaledFont(size: 28, weight: .medium)
+                        Text("Playing in Picture in Picture").font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .transition(.opacity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Brings the video back here")
+                }
+                if spinnerVisible && !frameReady && !away {
                     ProgressView()
+                        .controlSize(.small)
                         .tint(.white)
+                        .modifier(VideoGlassDisc())
+                        .transition(.opacity)
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { handleTap() }
-            if controlsEnabled && controlsVisible {
+            .onTapGesture { if away { video.returnFromPictureInPicture() } else { handleTap() } }
+            .animation(.easeInOut(duration: 0.25), value: away)
+            if controlsEnabled && controlsVisible && frameReady && video.presents {
                 // A light top gradient under the glass, so the controls keep
                 // their contrast on a bright frame.
                 VStack(spacing: 0) {
@@ -160,7 +159,6 @@ struct VideoCard: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
         #if os(macOS)
         .onHover { hovering in
             self.hovering = hovering

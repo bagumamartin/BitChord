@@ -595,7 +595,8 @@ struct SearchView: View {
                     focusTheField()
                     appModel.focusSearch = false
                 }
-                .onChange(of: appModel.pendingSearchQuery) { _, pending in
+                // Asked for before this page was ever shown, too.
+                .onChange(of: appModel.pendingSearchQuery, initial: true) { _, pending in
                     guard let pending, !pending.isEmpty else { return }
                     query = pending
                     appModel.pendingSearchQuery = nil
@@ -755,7 +756,7 @@ struct SearchView: View {
     #if os(macOS)
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
-        if showsMacToolbar && !appModel.nowPlayingPresented {
+        if showsMacToolbar {
             if !searchedTerm.isEmpty {
                 // Ahead of the field, so it does not split the search
                 // field from its catalogue switcher.

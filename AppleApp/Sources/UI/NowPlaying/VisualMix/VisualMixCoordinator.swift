@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import BitChordShared
+import MediaAccessibility
 #if os(iOS)
 import UIKit
 #else
@@ -137,6 +138,31 @@ final class VisualMixCoordinator {
         covers = [:]
     }
 
+    /// A style for a blend drawn elsewhere: the Picture in Picture window.
+    static func style(for plan: TransitionPlanRec, from outgoing: String, to incoming: String) -> VisualMixStyle? {
+        guard wanted, !reduceMotion else { return nil }
+        director.mode = mode
+        let fade = plan.fadeSeconds > 0
+            ? plan.fadeSeconds
+            : Double(PlatformSettings.shared.getInt(key: "crossfade_seconds", default: 0))
+        return director.choose(
+            technique: VisualMixTechnique(plan.style),
+            isLoopMix: plan.loopmixTotalBars > 0 && plan.loopmixOutLoopEnd > plan.loopmixOutLoopStart,
+            fadeSeconds: fade, outgoingID: outgoing, incomingID: incoming,
+            sameCover: false, isGapless: plan.style == .gapless,
+            reduceMotion: false, dimFlashingLights: dimsFlashes
+        )
+    }
+
+    private static var reduceMotion: Bool {
+        #if os(iOS)
+        UIAccessibility.isReduceMotionEnabled
+        #else
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        #endif
+    }
+    private static var dimsFlashes: Bool { MADimFlashingLightsEnabled() }
+
     // MARK: - Private
 
     private static var mode: VisualMixMode {
@@ -157,7 +183,7 @@ final class VisualMixCoordinator {
         return mode != .crossfade && !device.isLowPowerModeEnabled && device.thermalState != .critical
     }
 
-    private static func picture(_ entry: QueueEntry, pixels: Int) async -> CGImage? {
+    static func picture(_ entry: QueueEntry, pixels: Int) async -> CGImage? {
         let image: PlatformImage?
         let sized = entry.thumbnailUrl.map { SharedArtwork.sized($0, pixels) ?? $0 }
         if let sized, let sharp = ArtworkCache.shared.get(sized) {

@@ -187,6 +187,7 @@ extension NowPlayingView {
             if (pane != .lyrics || lyricsControlsOpen || keepsLyricsPlaybackDeckVisible),
                queuePlaybackDeckVisible {
                 deck
+                    .playerChrome()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -228,6 +229,7 @@ extension NowPlayingView {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
                 playerActionRow
+                    .playerChrome()
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, gutter)
@@ -248,6 +250,7 @@ extension NowPlayingView {
                 }
             }
             .frame(maxWidth: .infinity)
+            .playerChrome()
             .animation(.easeInOut(duration: 0.2), value: pane)
         }
         .frame(maxWidth: PlayerLayout.landscapeMaxWidth)
@@ -314,6 +317,7 @@ extension NowPlayingView {
                     #endif
                 }
                 .frame(maxWidth: leftColumnMaximum - 40)
+                .playerChrome()
 
                 Spacer(minLength: 0)
             }
@@ -340,6 +344,7 @@ extension NowPlayingView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.bottom, 72)
                 .padding(.trailing, gutter)
+                .playerChrome()
                 .transition(.opacity)
             }
         }
@@ -349,6 +354,7 @@ extension NowPlayingView {
             landscapePaneSwitcher
                 .padding(.trailing, gutter)
                 .padding(.bottom, 12)
+                .playerChrome()
         }
         .animation(.easeInOut(duration: 0.2), value: pane)
     }
