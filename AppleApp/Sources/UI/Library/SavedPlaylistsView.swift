@@ -374,7 +374,7 @@ struct SavedPlaylistsView: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
@@ -404,7 +404,7 @@ struct SavedPlaylistsView: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }

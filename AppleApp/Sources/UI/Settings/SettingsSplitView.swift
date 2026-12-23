@@ -81,7 +81,7 @@ struct SettingsSplitView<Section: Hashable & Identifiable, SidebarLabel: View, D
             .toolbar {
                 if let onBack {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onBack) { Label("Back", systemImage: "chevron.left") }
+                        Button(action: onBack) { Label("Back", systemImage: "chevron.backward") }
                     }
                 }
             }

@@ -129,11 +129,13 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
-            Button("Volume Up") { controller.volume = min(1, controller.volume + 0.05) }
+            Button("Volume Up") { controller.stepSliderVolume(direction: 1) }
                 .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(controller.volumeSliderDisabled)
 
-            Button("Volume Down") { controller.volume = max(0, controller.volume - 0.05) }
+            Button("Volume Down") { controller.stepSliderVolume(direction: -1) }
                 .keyboardShortcut(.downArrow, modifiers: .command)
+                .disabled(controller.volumeSliderDisabled)
         }
 
         // Everything that acts on the song that is playing, reachable from

@@ -115,7 +115,13 @@ extension PlaybackController {
 
     var recommendationContext: AutoplayRefreshState.Context? {
         guard autoplayEnabled, repeatMode != .all, let current,
-              let id = youtubeVideoID(for: current), state != .stopped else { return nil }
+              let id = youtubeVideoID(for: current), state != .stopped,
+              // Hold autoplay while a Spotify context still has matches
+              // pending: recommendations must not insert ahead of tracks the
+              // feeder has not released yet. The sentinel is only ever set for
+              // Spotify contexts, so other contexts are unaffected.
+              playbackContextContinuation != SpotifyPlaybackPolicy.pendingContinuationSentinel
+        else { return nil }
         return .init(
             source: "yt:\(id)", index: playingIndex, playbackGeneration: playGeneration,
             queueEditRevision: queueEditRevision, sessionGeneration: PageSession.generation()

@@ -207,6 +207,8 @@ struct ArtworkContinuation: View {
     var entry: QueueEntry?
     var seam: CGFloat
     @State private var texture: Texture?
+    @Environment(PlaybackController.self) private var controller: PlaybackController?
+    @State private var blend = ArtworkBlendModel()
 
     private final class Texture {
         let key: String
@@ -216,7 +218,7 @@ struct ArtworkContinuation: View {
 
     var body: some View {
         GeometryReader { geo in
-            DissolveStack(item: texture, key: texture?.key) { texture in
+            DissolveStack(item: texture, key: texture?.key, blendProgress: blend.progress) { texture in
                 if let edge = texture.image.cropping(to: CGRect(x: 0, y: 0, width: texture.image.width, height: 1)) {
                     VStack(spacing: 0) {
                         Image(decorative: edge, scale: 1).resizable()
@@ -233,6 +235,7 @@ struct ArtworkContinuation: View {
             guard let entry, let made = await Self.texture(for: entry), !Task.isCancelled else { return }
             texture = made
         }
+        .artworkBlendWiring(controller: controller, model: blend)
     }
 
     init(entry: QueueEntry?, seam: CGFloat) {
@@ -348,6 +351,8 @@ struct FullArtworkBlurBackdrop: View {
     let entry: QueueEntry?
     @State private var cover: Cover?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PlaybackController.self) private var controller: PlaybackController?
+    @State private var blend = ArtworkBlendModel()
 
     private struct Cover { let key: String; let image: PlatformImage }
 
@@ -375,7 +380,7 @@ struct FullArtworkBlurBackdrop: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                DissolveStack(item: cover, key: cover?.key) { cover in
+                DissolveStack(item: cover, key: cover?.key, blendProgress: blend.progress) { cover in
                     #if os(iOS)
                     let picture = Image(uiImage: cover.image)
                     #else
@@ -416,6 +421,7 @@ struct FullArtworkBlurBackdrop: View {
             guard !Task.isCancelled else { return }
             cover = prepared.map { Cover(key: Self.cacheKey(entry), image: $0) }
         }
+        .artworkBlendWiring(controller: controller, model: blend)
         .accessibilityHidden(true)
     }
 }
@@ -620,6 +626,8 @@ struct ArtworkDocking: ViewModifier, Animatable {
     let viewOrigin: CGPoint
     let target: CGRect
 
+    @Environment(\.layoutDirection) private var layoutDirection
+
     var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
@@ -633,6 +641,7 @@ struct ArtworkDocking: ViewModifier, Animatable {
         let ramp = min(1, max(0, progress / 0.12))
         let solid = ramp * ramp * (3 - 2 * ramp)
         content
+            .environment(\.layoutDirection, layoutDirection)
             .opacity(solid < 1 ? 1 : 0)
             .overlay(alignment: .topLeading) {
                 if progress > 0 {
@@ -647,5 +656,7 @@ struct ArtworkDocking: ViewModifier, Animatable {
             .scaleEffect(scale, anchor: .topLeading)
             .offset(x: x, y: y)
             .opacity(1 - Double(max(0, min(1, (progress - 0.75) / 0.25))))
+            // Measured frames are physical, offsets and anchors mirror.
+            .leftToRightAlways()
     }
 }

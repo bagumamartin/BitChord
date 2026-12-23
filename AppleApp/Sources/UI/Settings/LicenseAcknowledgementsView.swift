@@ -75,6 +75,13 @@ struct LicenseAcknowledgementsView: View {
             url: "https://github.com/sparkle-project/Sparkle/blob/2.10.0/LICENSE"
         ),
         .init(
+            name: "SMBClient (iOS)",
+            detail: "Pure-Swift SMB 2.x client used to read files from network shares on iPhone and iPad, where apps cannot mount volumes. Speaks SMB 2.0.2 and 2.1; SMB 3 encryption and DFS are not supported.",
+            license: "MIT",
+            file: "SMBClient-LICENSE.txt",
+            url: "https://github.com/kishikawakatsumi/SMBClient/blob/0.3.1/LICENSE"
+        ),
+        .init(
             name: "YouTube player solver",
             detail: "The embedded yt-dlp/ejs scripts run locally. The core is Unlicense; the bundled library includes meriyah and astring notices.",
             license: "Unlicense, ISC and MIT",
@@ -82,8 +89,8 @@ struct LicenseAcknowledgementsView: View {
             url: "https://github.com/bagumamartin/BitChord/blob/main/THIRD_PARTY_NOTICES.md"
         ),
         .init(
-            name: "Automix model weights",
-            detail: "The Beat This! and open-unmix vocal graphs, and the Core ML compilation of the same Beat This! checkpoint, are downloaded on demand from the project's GitHub releases; all are MIT-licensed. Beat This! notes that some training data may carry separate terms.",
+            name: "Automix and Karaoke model weights",
+            detail: "The Beat This! and open-unmix vocal graphs, and the Core ML compilation of the same Beat This! checkpoint, are downloaded on demand from the project's GitHub releases, and the SCNet graph for Karaoke from upstream BitChord's; all are MIT-licensed. Beat This! notes that some training data may carry separate terms.",
             license: "MIT",
             file: "MIT-Model-Weights.txt",
             url: "https://github.com/bagumamartin/BitChord/blob/main/THIRD_PARTY_NOTICES.md"

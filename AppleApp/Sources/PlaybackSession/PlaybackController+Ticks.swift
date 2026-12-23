@@ -77,18 +77,6 @@ extension PlaybackController {
         )
     }
 
-    func pollWidgetCommands() {
-        guard let defaults = UserDefaults(suiteName: "group.app.bitchord.BitChord"),
-              let cmd = defaults.string(forKey: "widget.command") else { return }
-        defaults.removeObject(forKey: "widget.command")
-        switch cmd {
-        case "toggle": togglePlayPause()
-        case "next": next()
-        case "previous": previous()
-        default: break
-        }
-    }
-
     func pauseForBackground() {
         if isPlaying || isBuffering { pausePlayback() }
     }

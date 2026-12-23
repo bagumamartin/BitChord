@@ -76,6 +76,7 @@ struct MiniPlayerView: View {
                 }
                 transportButton("forward.fill", help: String(localized: "Next")) { controller.next() }
             }
+            .leftToRightAlways()
             .frame(maxWidth: .infinity)
             if compact {
                 Divider()

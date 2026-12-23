@@ -16,6 +16,7 @@ struct SettingsPlaybackPersist: ViewModifier {
     @Binding var automixPerf: String
     @Binding var skipSilence: Bool
     @Binding var playbackSpeed: Double
+    @Binding var hapticFeedback: Bool
     /// Raised when Automix goes on. The models are what make Automix's timing real,
     /// so switching it on with none installed is the one moment the question is
     /// worth asking again.
@@ -50,6 +51,9 @@ struct SettingsPlaybackPersist: ViewModifier {
             .onChange(of: playbackSpeed) { _, value in
                 AppSettings.shared.setPlaybackSpeed(value: Float(value))
                 controller.updateSpeed(Float(value))
+            }
+            .onChange(of: hapticFeedback) { _, value in
+                PlatformSettings.shared.putBoolean(key: "haptic_feedback_enabled", value: value)
             }
     }
 }
@@ -158,6 +162,9 @@ struct SettingsExtrasPersist: ViewModifier {
             .onChange(of: syllableSync) { _, value in AppSettings.shared.setPrioritizeSyllableSync(value: value) }
             .onChange(of: language) { _, value in
                 PlatformSettings.shared.putString(key: "app_language", value: value)
+                InnertubeLocaleSync.sync(appLanguage: value)
+                HomePrefs.shared.languageDidChange()
+                HomeLocalRowsStore.shared.clear()
                 appModel.appLanguage = value
             }
             .onChange(of: spotifyCookie) { _, value in AppSettings.shared.setSpotifySpdc(value: value) }

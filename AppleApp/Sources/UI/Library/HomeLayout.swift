@@ -45,6 +45,18 @@ struct HomeLayout: Codable, Hashable {
     /// The dedicated Recently played shelf, which has its own switch too.
     static let recents = "recents"
 
+    /// Locally built rows — "Jump Back In", "On Repeat", "More like …" —
+    /// carry their own keys so the editor lists them like any feed shelf.
+    /// See HomeLocalRows.
+    static let jumpBackIn = "local:jump_back_in"
+    static let onRepeat = "local:on_repeat"
+    static let moreLike = "local:more_like"
+
+    /// Whether a key names one of the locally built rows.
+    static func isLocalRow(_ key: String) -> Bool {
+        key == jumpBackIn || key == onRepeat || key == moreLike
+    }
+
     private static let shelfPrefix = "shelf:"
 
     /// The key a YouTube shelf is known by: its title, case-folded.
@@ -147,21 +159,57 @@ extension HomeLayout {
         shelves: [FeedShelf],
         showsTopPicks: Bool,
         showsFindYourMood: Bool = true,
-        recentsTitle: String = "Recents"
+        recentsTitle: String = "Recents",
+        localRows: [(key: String, shelf: FeedShelf)] = []
     ) -> [HomeSectionPref] {
         var result: [HomeSectionPref] = []
         if showsTopPicks {
             result.append(HomeSectionPref(key: topPicks, title: "Top Picks"))
         }
+
+        // Local rows are spread through the feed rather than stacked on top:
+        // On Repeat sits near the top (it is the listener's current obsession),
+        // and the other two land between feed shelves so the page reads as one
+        // mixed feed rather than "local block, then YouTube block".
+        let localByKey = Dictionary(uniqueKeysWithValues: localRows.map { ($0.key, $0.shelf) })
+        let onRepeat = localByKey[onRepeat].map { (onRepeat, $0) }
+        let jumpBack = localByKey[jumpBackIn].map { (jumpBackIn, $0) }
+        let moreLike = localByKey[moreLike].map { (moreLike, $0) }
+
+        if let onRepeat { result.append(HomeSectionPref(key: onRepeat.0, title: onRepeat.1.title)) }
+
         var seen = Set<String>()
-        for (index, pair) in keyedShelves(shelves, recentsTitle: recentsTitle).enumerated() {
+        var placedJumpBack = false
+        var placedMoreLike = false
+        let keyed = keyedShelves(shelves, recentsTitle: recentsTitle)
+        for (index, pair) in keyed.enumerated() {
             let (key, shelf) = pair
+            // Spread positions are checked before the duplicate guard: a
+            // `continue` on a repeated title must not silently drop a local
+            // row because the feed happened to repeat a shelf at index 1 or 3.
+            if index == 1, let jumpBack, !placedJumpBack {
+                result.append(HomeSectionPref(key: jumpBack.0, title: jumpBack.1.title))
+                placedJumpBack = true
+            }
+            if index == 3, let moreLike, !placedMoreLike {
+                result.append(HomeSectionPref(key: moreLike.0, title: moreLike.1.title))
+                placedMoreLike = true
+            }
             guard seen.insert(key).inserted else { continue }
             result.append(HomeSectionPref(key: key, title: shelf.title))
             // Find Your Mood follows the lead shelf, as on Apple Music's Home.
             if index == 0 && showsFindYourMood {
                 result.append(HomeSectionPref(key: findYourMood, title: "Find Your Mood"))
             }
+        }
+        // Any local row the spread positions never reached — a short feed, or
+        // every shelf at the spread index being a duplicate — is appended
+        // rather than silently dropped.
+        if !placedJumpBack, let jumpBack {
+            result.append(HomeSectionPref(key: jumpBack.0, title: jumpBack.1.title))
+        }
+        if !placedMoreLike, let moreLike {
+            result.append(HomeSectionPref(key: moreLike.0, title: moreLike.1.title))
         }
         if shelves.isEmpty && showsFindYourMood {
             result.append(HomeSectionPref(key: findYourMood, title: "Find Your Mood"))
@@ -196,31 +244,88 @@ extension HomeLayout {
 final class HomePrefs {
     static let shared = HomePrefs()
 
-    private static let layoutKey = "home_layout"
+    private static let layoutKeyPrefix = "home_layout"
     private static let speedDialKey = "home_speed_dial"
+
+    /// Named rows carry stable keys that do not change with the interface
+    /// language; only title-derived shelf keys do. The layout is therefore
+    /// stored per language, and named-row preferences are carried across a
+    /// language change so hiding Top Picks in English also hides it in German.
+    private static func layoutKey(for language: String) -> String {
+        "\(layoutKeyPrefix):\(language)"
+    }
+
+    /// The current app language tag, used to scope the layout.
+    private var currentLanguage: String {
+        let lang = PlatformSettings.shared.getString(key: "app_language", default: "")
+        return lang.isEmpty ? Locale.autoupdatingCurrent.identifier : lang
+    }
 
     private(set) var layout: HomeLayout = .default
     private(set) var speedDialEnabled: Bool = false
 
+    /// The language the currently loaded layout belongs to.
+    private var loadedLanguage: String?
+
     private init() { reload() }
 
     func reload() {
-        let json = PlatformSettings.shared.getString(key: Self.layoutKey, default: "")
+        let language = currentLanguage
+        loadLayout(for: language)
+        loadedLanguage = language
+        speedDialEnabled = PlatformSettings.shared.getBoolean(key: Self.speedDialKey, default: false)
+    }
+
+    /// Loads the layout for `language`, carrying named-row preferences over
+    /// from the previously loaded language when this language has no saved
+    /// layout of its own yet.
+    private func loadLayout(for language: String) {
+        var json = PlatformSettings.shared.getString(key: Self.layoutKey(for: language), default: "")
+        // One layout for every language is how it used to be kept. It belongs
+        // to whichever language is in use at the first launch after that.
+        let old = PlatformSettings.shared.getString(key: Self.layoutKeyPrefix, default: "")
+        if !old.isEmpty {
+            if json.isEmpty {
+                json = old
+                PlatformSettings.shared.putString(key: Self.layoutKey(for: language), value: old)
+            }
+            PlatformSettings.shared.putString(key: Self.layoutKeyPrefix, value: "")
+        }
         if !json.isEmpty,
            let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(HomeLayout.self, from: data) {
             layout = decoded
         } else {
-            layout = .default
+            // No layout saved for this language yet. Start from default, but
+            // carry over the named rows (stable keys) from whatever layout was
+            // previously loaded, so a language change does not reset the
+            // listener's choices for Top Picks, Recents, Find Your Mood or the
+            // local rows.
+            let carried = layout.sections.filter { !HomeLayout.isShelfKey($0.key) }
+            layout = HomeLayout(sections: carried)
         }
-        speedDialEnabled = PlatformSettings.shared.getBoolean(key: Self.speedDialKey, default: false)
+    }
+
+    /// Called when the app language changes: saves the current layout under
+    /// the old language's key, then loads the new language's layout.
+    func languageDidChange() {
+        if let loadedLanguage {
+            saveLayout(layout, for: loadedLanguage)
+        }
+        let language = currentLanguage
+        loadLayout(for: language)
+        loadedLanguage = language
     }
 
     func setLayout(_ newValue: HomeLayout) {
         layout = newValue
-        if let data = try? JSONEncoder().encode(newValue),
+        saveLayout(newValue, for: currentLanguage)
+    }
+
+    private func saveLayout(_ value: HomeLayout, for language: String) {
+        if let data = try? JSONEncoder().encode(value),
            let json = String(data: data, encoding: .utf8) {
-            PlatformSettings.shared.putString(key: Self.layoutKey, value: json)
+            PlatformSettings.shared.putString(key: Self.layoutKey(for: language), value: json)
         }
     }
 

@@ -95,7 +95,7 @@ struct HomeRecapFeature: View {
                     }
                     HStack(spacing: 5) {
                         Text(actionLabel)
-                        Image(systemName: "arrow.right")
+                        Image(systemName: "arrow.forward")
                             .font(.caption.weight(.bold))
                     }
                     .font(.callout.weight(.semibold))
@@ -264,7 +264,7 @@ struct RecapDetailView: View {
         } else if let fallback = fallbackItem {
             if let browseId = fallback.browseId, !browseId.isEmpty {
                 PushLink(destination: DetailView(browseId: browseId, initialTitle: fallback.title)) {
-                    actionPill(String(localized: "Open Recap"), systemImage: "arrow.right")
+                    actionPill(String(localized: "Open Recap"), systemImage: "arrow.forward")
                 }
                 .buttonStyle(.plain)
             } else if let videoId = fallback.videoId, !videoId.isEmpty {

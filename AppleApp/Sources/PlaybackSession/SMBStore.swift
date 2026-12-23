@@ -3,6 +3,8 @@ import Observation
 #if os(macOS)
 import AppKit
 import Darwin
+#else
+import UIKit
 #endif
 
 /// The audio extensions a share scan accepts — the local scanner's list plus
@@ -11,20 +13,33 @@ private let smbAudioExtensions: Set<String> = [
     "mp3", "flac", "m4a", "mp4", "aac", "ogg", "opus", "wav", "aiff", "aif", "webm", "wma",
 ]
 
-/// What counts as a cover filed beside the tracks, as in the shared module's
-/// `WebDavConfig.imageExtensions`.
+/// What counts as a cover filed beside the tracks.
 private let smbImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp"]
 
-/// One scanned audio file on a network share.
+/// How a share reaches the app.
 ///
-/// SMB on Apple platforms is a file-system question rather than a networking
-/// one — the shared module's `RemoteArtReader` carries the note: upstream reads
-/// `smb://` URLs through a JVM library this platform cannot run, and a share
-/// mounted by Finder or connected in the Files app is a local library as far as
-/// the app is concerned. A track here is therefore shaped like a [LocalTrack]
-/// and plays through the same local-file path in the engine.
+/// - `mounted`: the system already reads it — Finder mounted it under
+///   `/Volumes` on Mac, or the listener picked it in the Files app on iOS.
+/// - `direct`: the app connected to the server itself. On Mac the share is
+///   mounted through NetFS and then reads as `mounted`; on iPhone and iPad,
+///   where apps cannot mount, the app speaks SMB directly and serves files to
+///   the engine over a loopback HTTP listener.
+enum SMBShareKind: Equatable {
+    case mounted
+    case direct(host: String, port: UInt16, share: String, folder: String, username: String, domain: String?)
+}
+
+/// One scanned audio file on a network share.
 struct SMBTrack: Identifiable, Hashable {
+    /// The display path and stable id. A local path for `mounted` shares, an
+    /// `smb://host[:port]/share/path` URL for `direct` shares.
     let path: String
+    /// What the engine opens. Equals [path] for `mounted` shares; for
+    /// `direct` shares this is the stable `smb://` URL that `resolveSource`
+    /// turns into a loopback URL at load time.
+    let source: String
+    /// The share record's own UUID, for resolving direct shares.
+    let shareRecordID: String?
     var title: String
     var artist: String
     var album: String
@@ -32,34 +47,37 @@ struct SMBTrack: Identifiable, Hashable {
     var trackNumber: UInt32 = 0
     let dateAdded: Date?
     let dateModified: Date?
-    /// The embedded cover, as a `LocalArtwork` reference so the shared artwork
-    /// pipeline reads it off the file on demand rather than at scan time.
     var artworkURL: String? = nil
 
     var id: String { path }
+
+    init(path: String, source: String? = nil, shareRecordID: String? = nil, title: String,
+         artist: String, album: String, durationSeconds: Double, trackNumber: UInt32 = 0,
+         dateAdded: Date?, dateModified: Date?, artworkURL: String? = nil) {
+        self.path = path
+        self.source = source ?? path
+        self.shareRecordID = shareRecordID
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.durationSeconds = durationSeconds
+        self.trackNumber = trackNumber
+        self.dateAdded = dateAdded
+        self.dateModified = dateModified
+        self.artworkURL = artworkURL
+    }
 }
 
 /// One folder's worth of tracks on a share, with the cover filed beside them.
-///
-/// Albums are the parent folder, the same grouping the WebDAV library uses:
-/// it is what turns a `Music/Artist/Album/track.flac` share into releases
-/// without reading a single tag.
 struct SMBAlbum: Identifiable, Equatable {
-    /// The folder's path.
     let id: String
-    /// The folder's name — the share's name for tracks at its root.
     let name: String
-    /// An image file filed in the folder (`cover.jpg` and friends), when one
-    /// exists. Read on demand by the view, never at scan time.
     let coverPath: String?
-    /// The first track's embedded-cover reference, the fallback when no
-    /// picture was filed beside the tracks.
     let coverReference: String?
     let songs: [SMBTrack]
 }
 
-/// A network share the listener has granted the app access to, as one
-/// observable value.
+/// A network share the listener has added, as one observable value.
 struct SMBShare: Identifiable, Equatable {
     enum State: Equatable {
         case loading
@@ -68,16 +86,21 @@ struct SMBShare: Identifiable, Equatable {
         case failed(String)
     }
 
+    /// The share record's own UUID. Clients, the Keychain password and the
+    /// loopback server registration are all keyed by this — never by
+    /// `smb:host/share`, because a listener can add two folders of one share
+    /// or the same share under two users.
     let id: String
     var name: String
+    var kind: SMBShareKind
     /// The folder as last resolved — a `/Volumes` path on Mac, a
-    /// security-scoped Files URL on iOS.
+    /// security-scoped Files URL on iOS, or the share-relative library root
+    /// folder for a direct connection.
     var folderPath: String
     var state: State = .loading
     var albums: [SMBAlbum] = []
     var trackCount = 0
 
-    /// A short label for a shelf tile or a share row.
     var stateLabel: String {
         switch state {
         case .loading: String(localized: "Scanning…")
@@ -97,25 +120,25 @@ struct SMBMountedVolume: Identifiable {
 
 /// The SMB libraries, as one observable value.
 ///
-/// # Why the platform's own mounting, not a protocol client
+/// ## Identity
 ///
-/// Upstream talks SMB directly (`smb://` URLs through a JVM library). That
-/// library cannot run on Darwin, and shipping a Java runtime to read files the
-/// system already reads would be a worse answer than not having the feature.
-/// So a share reaches the app the way the listener already reaches it:
+/// Every share record has its own UUID. The Keychain password, the SMB client
+/// and the loopback server registration are keyed by that UUID — removing one
+/// record clears only its own password and connection, never another record
+/// that happens to point at the same server and share.
 ///
-/// - **Mac:** Finder mounts the share under `/Volumes` (Go → Connect to
-///   Server). The app is unsandboxed there and reads it directly; the store
-///   also lists mounted `smbfs` volumes so one tap adds one.
-/// - **iPhone and iPad:** the Files app's connected servers appear in the
-///   system document picker, and the picked folder arrives as a
-///   security-scoped URL.
+/// ## Paths
 ///
-/// Either way the folder is persisted as a security-scoped bookmark and held
-/// open with a [SecurityScopedResourceLease] for as long as the share is
-/// configured, which is what lets the scan, the artwork reader and the
-/// playback engine all open paths under it — the scope is process-wide, so the
-/// Rust engine reading a path directly is covered by the same lease.
+/// Every path in a direct share is share-relative from the share root. The
+/// record's `folder` is the library root within the share; scans list from
+/// there and the entries already carry the full share-relative path. Nothing
+/// prepends `folder` again.
+///
+/// ## Restore
+///
+/// A saved direct share is registered with the loopback server immediately at
+/// restore, connecting lazily — pressing play right after launch works. The
+/// first actual connection happens on first use, not at restore.
 @MainActor
 @Observable
 final class SMBStore {
@@ -123,17 +146,22 @@ final class SMBStore {
 
     private(set) var shares: [SMBShare] = []
 
-    /// Whether any share is configured — the landing shelf's condition.
     var isConfigured: Bool { !shares.isEmpty }
 
-    /// Bookmarks and leases are kept beside the shares they belong to, keyed
-    /// by share id, so removing a share releases exactly its own grant.
     private var bookmarks: [String: String] = [:]
     private var leases: [String: SecurityScopedResourceLease] = [:]
     private var scanTasks: [String: Task<Void, Never>] = [:]
     private var restored = false
 
+    /// Direct-connection clients, keyed by share record UUID. iOS only.
+    #if os(iOS)
+    private var directClients: [String: SMBDirectClient] = [:]
+    private var loopbackServer: SMBLoopbackServer?
+    private var loopbackStartTask: Task<Void, Never>?
+    #endif
+
     private static let defaultsKey = "smb_shares_v1"
+    private static let directDefaultsKey = "smb_direct_shares_v1"
 
     private struct PersistedShare: Codable {
         let id: String
@@ -142,55 +170,94 @@ final class SMBStore {
         let bookmark: String
     }
 
+    private struct PersistedDirectShare: Codable {
+        let id: String
+        let name: String
+        let host: String
+        let port: UInt16
+        let share: String
+        let folder: String
+        let username: String
+        let domain: String?
+    }
+
     init() {
         restore()
     }
 
     // MARK: - Persistence
 
-    /// Resolves the persisted bookmarks, takes the scopes out again and
-    /// rescans. Runs once, on first access to the shared store: the landing
-    /// page and the SMB page both touch it, so the grants are live before any
-    /// share row can be drawn or played.
-    ///
-    /// A restored playback session that names an SMB path before the first
-    /// access would still race this — the app delegate should call
-    /// `SMBStore.shared.restore()` at startup next to
-    /// `LocalLibrary.shared.restore()` to close that window.
     func restore() {
         guard !restored else { return }
         restored = true
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let records = try? JSONDecoder().decode([PersistedShare].self, from: data)
-        else { return }
-        for record in records {
-            guard let bookmark = Data(base64Encoded: record.bookmark),
-                  let resolved = Self.resolve(bookmark)
-            else { continue }
-            let id = record.id
-            bookmarks[id] = record.bookmark
-            leases[id] = SecurityScopedResourceLease(url: resolved.url)
-            shares.append(SMBShare(id: id, name: record.name, folderPath: resolved.url.path))
-            if resolved.stale { refreshBookmark(for: id, url: resolved.url) }
-            scan(shareID: id)
+
+        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+           let records = try? JSONDecoder().decode([PersistedShare].self, from: data) {
+            for record in records {
+                guard let bookmark = Data(base64Encoded: record.bookmark),
+                      let resolved = Self.resolve(bookmark)
+                else { continue }
+                let id = record.id
+                bookmarks[id] = record.bookmark
+                leases[id] = SecurityScopedResourceLease(url: resolved.url)
+                shares.append(SMBShare(
+                    id: id, name: record.name, kind: .mounted,
+                    folderPath: resolved.url.path
+                ))
+                if resolved.stale { refreshBookmark(for: id, url: resolved.url) }
+                scan(shareID: id)
+            }
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.directDefaultsKey),
+           let records = try? JSONDecoder().decode([PersistedDirectShare].self, from: data) {
+            for record in records {
+                let kind = SMBShareKind.direct(
+                    host: record.host, port: record.port, share: record.share,
+                    folder: record.folder, username: record.username, domain: record.domain
+                )
+                shares.append(SMBShare(
+                    id: record.id, name: record.name, kind: kind,
+                    folderPath: record.folder
+                ))
+                // Register immediately, connect lazily: the client is created
+                // now but the TCP connection happens on first use, so pressing
+                // play right after launch resolves a working loopback URL.
+                #if os(iOS)
+                registerDirect(recordID: record.id)
+                scan(shareID: record.id)
+                #else
+                // Until it is mounted there is no path to scan.
+                Task { await connectDirect(shareID: record.id) }
+                #endif
+            }
         }
     }
 
     private func persist() {
-        let records = shares.compactMap { share -> PersistedShare? in
-            guard let bookmark = bookmarks[share.id] else { return nil }
+        let mounted = shares.compactMap { share -> PersistedShare? in
+            guard share.kind == .mounted, let bookmark = bookmarks[share.id] else { return nil }
             return PersistedShare(
                 id: share.id, name: share.name, path: share.folderPath, bookmark: bookmark
             )
         }
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        if let data = try? JSONEncoder().encode(mounted) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+
+        let direct = shares.compactMap { share -> PersistedDirectShare? in
+            guard case .direct(let host, let port, let shareName, let folder, let username, let domain) = share.kind
+            else { return nil }
+            return PersistedDirectShare(
+                id: share.id, name: share.name, host: host, port: port,
+                share: shareName, folder: folder, username: username, domain: domain
+            )
+        }
+        if let data = try? JSONEncoder().encode(direct) {
+            UserDefaults.standard.set(data, forKey: Self.directDefaultsKey)
+        }
     }
 
-    /// Security-scoped first: a folder picked through the system's open panel
-    /// or document picker keeps its grant across launches only as a scoped
-    /// bookmark. The unscoped form is the fallback for plain paths — a
-    /// Finder-mounted volume in an unsandboxed Mac app needs no grant at all.
     private static func bookmark(for url: URL) -> Data? {
         #if os(macOS)
         if let data = try? url.bookmarkData(options: [.withSecurityScope]) { return data }
@@ -198,8 +265,6 @@ final class SMBStore {
         return try? url.bookmarkData(options: [])
     }
 
-    /// Scoped resolution first, then the plain form, so bookmarks written by
-    /// either path keep resolving.
     private static func resolve(_ data: Data) -> (url: URL, stale: Bool)? {
         var stale = false
         #if os(macOS)
@@ -225,8 +290,6 @@ final class SMBStore {
 
     // MARK: - Adding and removing shares
 
-    /// Adds a folder as a share: takes the security-scoped grant, persists the
-    /// bookmark and scans. Safe to call with a folder that is already added.
     func addShare(url: URL) {
         let standardized = url.standardizedFileURL
         guard !shares.contains(where: { $0.folderPath == standardized.path }) else { return }
@@ -234,14 +297,160 @@ final class SMBStore {
         let name = standardized.lastPathComponent.isEmpty ? "Share" : standardized.lastPathComponent
         leases[id] = SecurityScopedResourceLease(url: standardized)
         refreshBookmark(for: id, url: standardized)
-        shares.append(SMBShare(id: id, name: name, folderPath: standardized.path))
+        shares.append(SMBShare(
+            id: id, name: name, kind: .mounted, folderPath: standardized.path
+        ))
         persist()
         scan(shareID: id)
     }
 
+    /// Adds a direct-connection share. The password is stored in the Keychain
+    /// under the share record's own UUID.
+    ///
+    /// On a failed FIRST add, the share, its password and its record are all
+    /// removed again — the sheet stays open showing the reason, and retrying
+    /// must not make duplicates.
+    func addDirectShare(
+        address: SMBClientConfig.Address,
+        username: String,
+        password: String,
+        domain: String?
+    ) async -> SMBError? {
+        // Duplicate check compares the .direct kind values, not folderPath —
+        // on Mac, folderPath is overwritten with the mounted path after a
+        // successful mount, so comparing it would never match.
+        let duplicate = shares.contains { share in
+            guard case .direct(let h, let p, let s, let f, let u, let d) = share.kind else { return false }
+            return h == address.host && p == address.port && s == address.share
+                && f == address.folder && u == username && d == domain
+        }
+        if duplicate { return nil }
+
+        let id = UUID().uuidString
+        let name: String = address.folder.isEmpty
+            ? address.share
+            : address.folder.split(separator: "/").last.map(String.init) ?? address.share
+
+        // Store the password under the record's own UUID.
+        if !password.isEmpty {
+            Keychain.put("smb_password_\(id)", password)
+        }
+
+        let kind = SMBShareKind.direct(
+            host: address.host, port: address.port, share: address.share,
+            folder: address.folder, username: username, domain: domain
+        )
+        shares.append(SMBShare(
+            id: id, name: name, kind: kind, folderPath: address.folder
+        ))
+        persist()
+
+        let error = await connectDirect(shareID: id)
+        if let error {
+            // Failed first add: remove the share, its password and its record.
+            removeShare(id: id)
+            return error
+        }
+        return nil
+    }
+
+    /// Creates and registers the client for a direct share record. Called at
+    /// restore (connecting lazily) and after a successful add.
+    private func registerDirect(recordID: String) {
+        #if os(iOS)
+        guard let share = shares.first(where: { $0.id == recordID }),
+              case .direct(let host, let port, let shareName, _, let username, let domain) = share.kind
+        else { return }
+        let password = Keychain.get("smb_password_\(recordID)") ?? ""
+        let client = SMBDirectClient(
+            host: host, port: port, share: shareName,
+            username: username, password: password, domain: domain
+        )
+        directClients[recordID] = client
+        Task {
+            await ensureLoopbackServer()
+            loopbackServer?.register(recordID: recordID, client: client)
+        }
+        #endif
+    }
+
+    /// Connects a direct share: mounts on Mac, opens a client session on iOS,
+    /// then scans. Returns nil on success or the reason it failed.
+    ///
+    /// The share row is looked up by id after every await — shares can be
+    /// removed while an await is in flight, and holding an index across an
+    /// await would read or write the wrong row.
+    @discardableResult
+    func connectDirect(shareID: String) async -> SMBError? {
+        guard let share = shares.first(where: { $0.id == shareID }),
+              case .direct(let host, let port, let shareName, let folder, let username, let domain) = share.kind
+        else { return nil }
+
+        let password = Keychain.get("smb_password_\(shareID)") ?? ""
+        shares.firstIndex { $0.id == shareID }.map { shares[$0].state = .loading }
+
+        #if os(macOS)
+        let result = await SMBMount.mount(
+            host: host, port: port, share: shareName,
+            username: username, password: password, domain: domain
+        )
+        // Re-lookup after the await: the share may have been removed.
+        guard let index = shares.indices.first(where: { shares[$0].id == shareID }) else {
+            return nil
+        }
+        if let error = result.error {
+            shares[index].state = .failed(error.localizedDescription)
+            return error
+        }
+        guard let mountPath = result.mountPath else {
+            shares[index].state = .failed(SMBError.unreachable.localizedDescription)
+            return .unreachable
+        }
+        let folderURL = folder.isEmpty
+            ? URL(fileURLWithPath: mountPath, isDirectory: true)
+            : URL(fileURLWithPath: mountPath, isDirectory: true).appendingPathComponent(folder)
+        shares[index].folderPath = folderURL.path
+        leases[shareID] = SecurityScopedResourceLease(url: folderURL)
+        persist()
+        scan(shareID: shareID)
+        return nil
+        #else
+        // iOS: the client was already registered at add/restore time. Test the
+        // connection by listing the library root, then scan.
+        guard let client = directClients[shareID] else {
+            registerDirect(recordID: shareID)
+            guard let client = directClients[shareID] else {
+                return .unreachable
+            }
+            return await connectAndScan(shareID: shareID, client: client, folder: folder)
+        }
+        return await connectAndScan(shareID: shareID, client: client, folder: folder)
+        #endif
+    }
+
+    #if os(iOS)
+    private func connectAndScan(shareID: String, client: SMBDirectClient, folder: String) async -> SMBError? {
+        do {
+            _ = try await client.listDirectory(folder)
+        } catch let error as SMBError {
+            if let index = shares.indices.first(where: { shares[$0].id == shareID }) {
+                shares[index].state = .failed(error.localizedDescription)
+            }
+            return error
+        } catch {
+            if let index = shares.indices.first(where: { shares[$0].id == shareID }) {
+                shares[index].state = .failed(SMBError.unreachable.localizedDescription)
+            }
+            return .unreachable
+        }
+        // Re-lookup after the await.
+        guard shares.contains(where: { $0.id == shareID }) else { return nil }
+        scan(shareID: shareID)
+        return nil
+    }
+    #endif
+
     #if os(macOS)
-    /// Prompts for a folder on a mounted share. Finder mounts SMB volumes
-    /// under `/Volumes` (Go → Connect to Server), so the panel starts there.
     func chooseShare() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -255,10 +464,24 @@ final class SMBStore {
     #endif
 
     /// Forgets a share and releases its grant. The files on the share are
-    /// never touched — this only removes the app's access.
+    /// never touched — this only removes the app's access. On Mac the volume
+    /// is NEVER unmounted: it may be in use by Finder or another app.
     func removeShare(id: String) {
         scanTasks[id]?.cancel()
         scanTasks.removeValue(forKey: id)
+
+        if let share = shares.first(where: { $0.id == id }),
+           case .direct = share.kind {
+            // Clear only this record's own password and client.
+            Keychain.clear("smb_password_\(id)")
+            #if os(iOS)
+            if let client = directClients.removeValue(forKey: id) {
+                Task { await client.invalidate() }
+            }
+            loopbackServer?.unregister(recordID: id)
+            #endif
+        }
+
         leases.removeValue(forKey: id)
         bookmarks.removeValue(forKey: id)
         shares.removeAll { $0.id == id }
@@ -266,21 +489,21 @@ final class SMBStore {
     }
 
     func rescan(_ id: String) {
+        guard let share = shares.first(where: { $0.id == id }) else { return }
+        if case .direct = share.kind {
+            Task { await connectDirect(shareID: id) }
+            return
+        }
         scan(shareID: id)
     }
 
     func rescanAll() {
-        for share in shares { scan(shareID: share.id) }
+        for share in shares { rescan(share.id) }
     }
 
     // MARK: - Mounted volumes (macOS)
 
     #if os(macOS)
-    /// The SMB volumes Finder has mounted under `/Volumes`.
-    ///
-    /// Read with `statfs` rather than guessed from the volume name: a share
-    /// called "Music" says nothing, and `smbfs` in the filesystem type is the
-    /// one fact that says this volume is a network share.
     static func mountedSMBVolumes() -> [SMBMountedVolume] {
         let root = URL(fileURLWithPath: "/Volumes", isDirectory: true)
         let volumes = (try? FileManager.default.contentsOfDirectory(
@@ -299,7 +522,6 @@ final class SMBStore {
         }
     }
 
-    /// Mounted SMB volumes that are not already a share, or inside one.
     func unaddedMountedVolumes() -> [SMBMountedVolume] {
         Self.mountedSMBVolumes().filter { volume in
             !shares.contains { share in
@@ -307,6 +529,55 @@ final class SMBStore {
                     || share.folderPath.hasPrefix(volume.url.path + "/")
             }
         }
+    }
+    #endif
+
+    // MARK: - Loopback server (iOS)
+
+    #if os(iOS)
+    private func ensureLoopbackServer() async {
+        if loopbackServer != nil { return }
+        if let task = loopbackStartTask { await task.value; return }
+        let task = Task {
+            let server = SMBLoopbackServer()
+            do {
+                try await server.start()
+                loopbackServer = server
+                for share in shares {
+                    guard case .direct = share.kind,
+                          let client = directClients[share.id]
+                    else { continue }
+                    server.register(recordID: share.id, client: client)
+                }
+            } catch {
+                NSLog("[BitChord] SMB loopback server failed to start: %@", error.localizedDescription)
+            }
+        }
+        loopbackStartTask = task
+        await task.value
+        loopbackStartTask = nil
+    }
+
+    /// Resolves a stable `smb://` source to the loopback URL the engine can
+    /// read, for the current launch. Uses the app's own resolver: the share
+    /// record whose folder contains the path wins.
+    func resolveLoopbackURL(for source: String) async -> String? {
+        guard source.hasPrefix("smb://") else { return nil }
+        await ensureLoopbackServer()
+        guard let server = loopbackServer else { return nil }
+
+        let identities = shares.compactMap { share -> SMBDirectLibrary.ShareIdentity? in
+            guard case .direct(let host, let port, let shareName, let folder, _, _) = share.kind
+            else { return nil }
+            return SMBDirectLibrary.ShareIdentity(
+                recordID: share.id, host: host, port: port,
+                share: shareName, folder: folder
+            )
+        }
+        guard let resolved = SMBDirectLibrary.resolve(source: source, shares: identities) else {
+            return nil
+        }
+        return await server.url(for: resolved.recordID, path: resolved.path)
     }
     #endif
 
@@ -319,12 +590,21 @@ final class SMBStore {
     }
 
     private func scan(shareID: String) {
-        guard let index = shares.indices.first(where: { shares[$0].id == shareID }) else { return }
-        let share = shares[index]
+        guard let share = shares.first(where: { $0.id == shareID }) else { return }
+        shares.firstIndex(where: { $0.id == shareID }).map { shares[$0].state = .loading }
+        scanTasks[shareID]?.cancel()
+
+        switch share.kind {
+        case .mounted:
+            scanMounted(shareID: shareID, share: share)
+        case .direct:
+            scanDirect(shareID: shareID, share: share)
+        }
+    }
+
+    private func scanMounted(shareID: String, share: SMBShare) {
         let folder = URL(fileURLWithPath: share.folderPath).standardizedFileURL
         let shareName = share.name
-        shares[index].state = .loading
-        scanTasks[shareID]?.cancel()
         let access = leases[shareID]
         let work = Task.detached(priority: .utility) { () -> ScanOutcome in
             withExtendedLifetime(access) { Self.readShare(folder: folder, shareName: shareName) }
@@ -336,6 +616,82 @@ final class SMBStore {
         }
     }
 
+    private func scanDirect(shareID: String, share: SMBShare) {
+        #if os(macOS)
+        scanMounted(shareID: shareID, share: share)
+        #else
+        guard case .direct(let host, let port, let shareName, let folder, _, _) = share.kind,
+              let client = directClients[shareID]
+        else {
+            apply(.failed(SMBError.unreachable.localizedDescription), to: shareID)
+            return
+        }
+
+        let recordID = shareID
+        let displayName = share.name
+        let work = Task.detached(priority: .utility) { () -> ScanOutcome in
+            do {
+                let (audio, images) = try await client.listLibrary(basePath: folder)
+                let audioPaths = audio.map { $0.path }
+                let imagePaths = images.map { $0.path }
+                let result = SMBDirectLibrary.buildAlbums(
+                    audioPaths: audioPaths,
+                    imagePaths: imagePaths,
+                    libraryRoot: folder,
+                    displayName: displayName
+                )
+                guard !result.albums.isEmpty else { return .empty }
+
+                // Wrap the pure scan result in the store's track/album types.
+                let albums = result.albums.map { scanned -> SMBAlbum in
+                    let songs = scanned.songs.map { track -> SMBTrack in
+                        let source = SMBClientConfig.trackSource(
+                            host: host, port: port, share: shareName, path: track.path
+                        )
+                        return SMBTrack(
+                            path: source,
+                            source: source,
+                            shareRecordID: recordID,
+                            title: track.title,
+                            artist: track.artist,
+                            album: track.album,
+                            durationSeconds: 0,
+                            trackNumber: track.trackNumber,
+                            dateAdded: nil,
+                            dateModified: nil
+                        )
+                    }
+                    let coverSource = scanned.coverPath.map {
+                        SMBClientConfig.trackSource(
+                            host: host, port: port, share: shareName, path: $0
+                        )
+                    }
+                    return SMBAlbum(
+                        id: scanned.id,
+                        name: scanned.name,
+                        coverPath: coverSource,
+                        coverReference: nil,
+                        songs: songs
+                    )
+                }
+                return .loaded(albums: albums, trackCount: result.trackCount)
+            } catch let error as SMBError {
+                return .failed(error.localizedDescription)
+            } catch {
+                return .failed(SMBError.unreachable.localizedDescription)
+            }
+        }
+        scanTasks[shareID] = Task { [weak self] in
+            let outcome = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            self.apply(outcome, to: shareID)
+        }
+        #endif
+    }
+
+    /// Applies a scan outcome. A failed rescan keeps the previously listed
+    /// albums — the listener still sees what was there, with the error shown
+    /// alongside, rather than losing the library because the server blinked.
     private func apply(_ outcome: ScanOutcome, to shareID: String) {
         guard let index = shares.indices.first(where: { shares[$0].id == shareID }) else { return }
         switch outcome {
@@ -348,21 +704,20 @@ final class SMBStore {
             shares[index].trackCount = 0
             shares[index].state = .empty
         case .failed(let message):
-            shares[index].albums = []
-            shares[index].trackCount = 0
+            // Keep the previously listed albums on a failed rescan.
+            if shares[index].albums.isEmpty {
+                shares[index].trackCount = 0
+            }
             shares[index].state = .failed(message)
         }
     }
 
-    /// The lease covering a path, for a player that wants to hold the scope
-    /// itself — the same hook [LocalLibrary] exposes. The store already holds
-    /// every share's lease for its own lifetime, so playback through the
-    /// engine is covered without this; it is here for parity and for any
-    /// reader that outlives a scan.
     func accessLease(for source: String?) -> SecurityScopedResourceLease? {
         guard let source else { return nil }
         return leases.values.first { $0.covers(source) }
     }
+
+    // MARK: - Mounted share scanning (unchanged)
 
     nonisolated private static func readShare(folder: URL, shareName: String) -> ScanOutcome {
         let fm = FileManager.default
@@ -397,13 +752,10 @@ final class SMBStore {
             let fileName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
             let dates = fileDates(at: path)
             if let meta = readTrackMetadataSummary(path: path) {
-                // Untagged files parse fine but carry empty strings; give them
-                // the same fallbacks as the unreadable path so rows never
-                // render invisible zero-height text.
                 tracks.append(SMBTrack(
                     path: path,
                     title: meta.title.isEmpty ? fileName : meta.title,
-                    artist: meta.artist.isEmpty ? "Unknown artist" : meta.artist,
+                    artist: meta.artist.isEmpty ? String(localized: "Unknown artist") : meta.artist,
                     album: meta.album,
                     durationSeconds: meta.durationSeconds,
                     trackNumber: meta.trackNumber,
@@ -415,7 +767,7 @@ final class SMBStore {
                 tracks.append(SMBTrack(
                     path: path,
                     title: fileName,
-                    artist: "Unknown artist",
+                    artist: String(localized: "Unknown artist"),
                     album: "",
                     durationSeconds: 0,
                     dateAdded: dates.added,
@@ -426,8 +778,6 @@ final class SMBStore {
 
         guard !tracks.isEmpty else { return .empty }
 
-        // Albums are the parent folder. The root folder takes the share's name
-        // rather than a path component nobody chose.
         let root = folder.standardizedFileURL.path
         var folders: [String: [SMBTrack]] = [:]
         var order: [String] = []
@@ -459,7 +809,6 @@ final class SMBStore {
         return .loaded(albums: albums, trackCount: tracks.count)
     }
 
-    /// The file's own dates, read once per file during the scan.
     nonisolated private static func fileDates(at path: String) -> (added: Date?, modified: Date?) {
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [.creationDateKey, .contentModificationDateKey]
@@ -467,10 +816,6 @@ final class SMBStore {
         return (values.creationDate, values.contentModificationDate)
     }
 
-    /// The cover filed in a folder, when it filed one. Names that say what
-    /// they are (`cover`, `folder`, `album`, `front`) win over an arbitrary
-    /// picture; everything else is taken in reading order so the choice is
-    /// stable between scans.
     nonisolated private static func preferredCover(in images: [String]) -> String? {
         guard !images.isEmpty else { return nil }
         let named = images.filter { image in
@@ -484,24 +829,20 @@ final class SMBStore {
 }
 
 extension QueueEntry {
-    /// A share track plays like any local file: the engine opens the path
-    /// directly, so playback, seek, gapless and crossfade all come from the
-    /// same code path as On Device. The share's security-scoped lease is held
-    /// by [SMBStore] for as long as the share is configured, which is what
-    /// lets the engine read the path at all on iOS.
     static func from(_ track: SMBTrack) -> QueueEntry {
-        QueueEntry(
+        let isDirect = track.source.hasPrefix("smb://")
+        return QueueEntry(
             id: track.path,
             title: track.title.isEmpty
                 ? URL(fileURLWithPath: track.path).deletingPathExtension().lastPathComponent
                 : track.title,
             artist: track.artist,
-            source: track.path,
+            source: track.source,
             thumbnailUrl: track.artworkURL,
             durationText: track.durationSeconds > 0 ? formatDuration(track.durationSeconds) : nil,
             albumName: track.album.isEmpty ? nil : track.album,
             artworkData: nil,
-            isLocal: true
+            isLocal: !isDirect
         )
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import BitChordShared
 #if os(iOS)
 import UIKit
 #else
@@ -15,10 +16,14 @@ enum Haptic {
 }
 
 /// Tiny helper over `UIImpactFeedbackGenerator` / `NSHapticFeedbackManager`.
-/// Respects Reduce Motion and a process-wide enabled flag.
+/// Respects Reduce Motion and the user's haptic-feedback setting.
 enum Haptics {
-    /// Set to false to mute every call without tearing the UI wiring out.
-    static var isEnabled = true
+    /// The app-level switch, read from settings so a change takes effect
+    /// without a relaunch. Upstream `HapticsSettings.enabled` /
+    /// `AppSettings.hapticFeedbackEnabled` (`haptic_feedback_enabled`).
+    static var isEnabled: Bool {
+        PlatformSettings.shared.getBoolean(key: "haptic_feedback_enabled", default: true)
+    }
 
     static func play(_ haptic: Haptic) {
         guard isEnabled, !reduceMotion else { return }

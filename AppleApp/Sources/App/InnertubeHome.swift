@@ -58,6 +58,7 @@ struct YouTubeSong: Codable, Identifiable, Hashable {
     let isVideo: Bool?
     let setVideoId: String?
     let isExplicit: Bool?
+    let feedbackToken: String?
     var id: String { videoId }
 }
 
@@ -205,6 +206,14 @@ struct MoodGenre: Codable, Identifiable, Hashable {
 final class InnertubeFeed: Sendable {
     static let shared = InnertubeFeed()
 
+    init() {
+        // Push the listener's language and region into the shared module before
+        // any request can go out. BitChordApp.init also calls this; doing it
+        // here too means the first feed request is never sent with the wrong
+        // locale even if the app delegate path was skipped.
+        InnertubeLocaleSync.syncFromSettings()
+    }
+
     func progressive(home: Bool) -> AsyncThrowingStream<FeedResult, Error> {
         AsyncThrowingStream { stream in
             let callback = ProgressiveFeedAdapter { payload, complete, message in
@@ -332,6 +341,25 @@ final class InnertubeFeed: Sendable {
         try await PageRequests.load("madeForYou", force: force) { try await self.raw_madeForYou() }
     }
 
+    /// Home or Mixed for You with English titles, for telling apart what
+    /// YouTube only distinguishes by name. Match on ids, never on order.
+    @MainActor
+    func inEnglish(mixes: Bool) async throws -> [FeedShelf] {
+        try await PageRequests.load("inEnglish:\(mixes)") {
+            try await withCheckedThrowingContinuation { continuation in
+                LibraryBridge.shared.inEnglish(mixes: mixes, callback: LibraryFeedAdapter { json, message in
+                    guard let json else {
+                        continuation.resume(throwing: FeedError(message: message ?? "no English titles"))
+                        return
+                    }
+                    continuation.resume(with: Result {
+                        try JSONDecoder().decode(FeedPage.self, from: Data(json.utf8)).shelves
+                    })
+                })
+            }
+        }
+    }
+
     private func raw_madeForYou() async throws -> [FeedShelf] {
         try await withCheckedThrowingContinuation { continuation in
             LibraryBridge.shared.madeForYou(callback: LibraryFeedAdapter { json, message in
@@ -450,4 +478,33 @@ private final class ProgressiveFeedAdapter: HomeBridgeProgressiveCallback {
     let result: (String?, Bool, String?) -> Void
     init(_ result: @escaping (String?, Bool, String?) -> Void) { self.result = result }
     func onResult(json: String?, complete: Bool, message: String?) { result(json, complete, message) }
+}
+
+// MARK: - Locale sync
+
+/// Pushes the app's language and the device region into the shared module's
+/// `Innertube`, so browse, search and next requests carry the listener's real
+/// `hl` and `gl` instead of the hard-coded en/US.
+///
+/// Call `syncFromSettings()` once from `BitChordApp.init()`, and again from
+/// the app-language settings observer (see below). The language is the app's
+/// own setting when one is picked, else the system locale; the region always
+/// comes from the device locale, since the app language says nothing about
+/// where the listener is.
+enum InnertubeLocaleSync {
+    /// Reads the persisted app language and pushes it with the device region.
+    /// Safe to call from any thread; the Kotlin properties are `@Volatile`.
+    static func syncFromSettings() {
+        let lang = PlatformSettings.shared.getString(key: "app_language", default: "")
+        sync(appLanguage: lang)
+    }
+
+    /// Pushes an explicit app language tag with the device region.
+    static func sync(appLanguage: String) {
+        let languageTag = appLanguage.isEmpty
+            ? Locale.autoupdatingCurrent.identifier
+            : appLanguage
+        Innertube.shared.appLanguageTag = languageTag
+        Innertube.shared.appRegionCode = Locale.autoupdatingCurrent.region?.identifier
+    }
 }

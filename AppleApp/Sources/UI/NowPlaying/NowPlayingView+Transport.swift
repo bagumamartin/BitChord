@@ -112,14 +112,14 @@ extension NowPlayingView {
     /// the speakers' own rather than their 16pt frames'.
     func volumeRow(hugsGlyphs: Bool) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: controller.volume == 0 ? "speaker.slash.fill" : "speaker.fill")
+            Image(systemName: controller.sliderVolume == 0 ? "speaker.slash.fill" : "speaker.fill")
                 .scaledFont(size: 12, weight: .semibold)
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(width: 16, height: 16, alignment: hugsGlyphs ? .leading : .center)
                 .playerGlyph()
             GeometryReader { geo in
                 let w = max(geo.size.width, 1)
-                let x = w * min(max(controller.volume, 0), 1)
+                let x = w * min(max(controller.sliderVolume, 0), 1)
                 ZStack(alignment: .leading) {
                     let trackHeight: CGFloat = volumeDragging ? 10 : 6
                     Capsule()
@@ -140,25 +140,28 @@ extension NowPlayingView {
                     DragGesture(minimumDistance: 0)
                         .onChanged { g in
                             volumeDragging = true
-                            controller.volume = min(max(0, g.location.x / w), 1)
+                            controller.sliderVolume = min(max(0, g.location.x / w), 1)
                         }
                         .onEnded { _ in volumeDragging = false }
                 )
             }
             .frame(height: 14)
+            .disabled(controller.volumeSliderDisabled)
             Image(systemName: "speaker.wave.3.fill")
                 .scaledFont(size: 12, weight: .semibold)
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(width: 16, height: 16, alignment: hugsGlyphs ? .trailing : .center)
                 .playerGlyph()
         }
+        .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel("Volume")
-        .accessibilityValue("\(Int(controller.volume * 100)) percent")
+        .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
+        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: controller.volume = min(1, controller.volume + 0.1)
-            case .decrement: controller.volume = max(0, controller.volume - 0.1)
+            case .increment: controller.stepSliderVolume(direction: 1)
+            case .decrement: controller.stepSliderVolume(direction: -1)
             default: break
             }
         }
@@ -239,6 +242,7 @@ extension NowPlayingView {
             .help("Next")
             .accessibilityLabel("Next track")
         }
+        .leftToRightAlways()
         .foregroundStyle(.white)
     }
 

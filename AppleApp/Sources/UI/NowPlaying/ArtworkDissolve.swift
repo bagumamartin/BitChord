@@ -15,6 +15,12 @@ struct DissolveStack<Item, Content: View>: View {
     /// as artwork bytes that arrived late.
     var revision = 0
     var duration: Double = 0.45
+    /// The audio blend's progress, 0...1, while an Automix fade is in flight.
+    /// While non-nil the incoming layer follows it instead of the timed
+    /// dissolve, so the picture moves in step with the audio; nil keeps the
+    /// ordinary dissolve. The outgoing layer stays opaque underneath, as
+    /// upstream keeps it.
+    var blendProgress: Double?
     /// Runs before an incoming layer is shown, so a cover that is still being
     /// fetched does not fade in as a placeholder.
     var prepare: (Item) async -> Void = { _ in }
@@ -22,6 +28,11 @@ struct DissolveStack<Item, Content: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var layers: [Layer] = []
+    /// The layer the blend is driving, if any.
+    @State private var blendLayerID: UUID?
+    /// The latest blend progress, mirrored into state so the async bring-in
+    /// reads the current value rather than the one its render captured.
+    @State private var latestBlendProgress: Double?
 
     private struct Layer: Identifiable {
         let id = UUID()
@@ -35,6 +46,7 @@ struct DissolveStack<Item, Content: View>: View {
         key: String?,
         revision: Int = 0,
         duration: Double = 0.45,
+        blendProgress: Double? = nil,
         prepare: @escaping (Item) async -> Void = { _ in },
         @ViewBuilder content: @escaping (Item) -> Content
     ) {
@@ -42,6 +54,7 @@ struct DissolveStack<Item, Content: View>: View {
         self.key = key
         self.revision = revision
         self.duration = duration
+        self.blendProgress = blendProgress
         self.prepare = prepare
         self.content = content
         if let item, let key {
@@ -61,6 +74,10 @@ struct DissolveStack<Item, Content: View>: View {
             guard let item, let index = layers.lastIndex(where: { $0.key == key }) else { return }
             layers[index].item = item
         }
+        .onChange(of: blendProgress) {
+            latestBlendProgress = blendProgress
+            applyBlend()
+        }
     }
 
     private func bringIn() async {
@@ -72,6 +89,9 @@ struct DissolveStack<Item, Content: View>: View {
         // An incoming layer that never got to show is no longer wanted.
         layers.removeAll { $0.opacity == 0 }
         if layers.last?.key == key { return }
+        // The render this task started from may be a tick stale by the time
+        // the prepare finishes; the mirrored state carries the current value.
+        latestBlendProgress = blendProgress
         await prepare(item)
         guard !Task.isCancelled else { return }
         let layer = Layer(key: key, item: item, opacity: 0)
@@ -80,7 +100,46 @@ struct DissolveStack<Item, Content: View>: View {
         // would be inserted already at its final opacity.
         await Task.yield()
         guard !Task.isCancelled else { return }
-        reveal(layer.id)
+        if latestBlendProgress != nil {
+            // The audio blend drives this layer; start it where the audio
+            // already is rather than at zero.
+            blendLayerID = layer.id
+            applyBlend()
+        } else {
+            reveal(layer.id)
+        }
+    }
+
+    /// Moves the blend-driven layer to the audio's progress. The opacity only
+    /// ever rises: a sample that lands a hair behind the last frame's
+    /// interpolation must not step the picture back.
+    private func applyBlend() {
+        guard let id = blendLayerID,
+              let index = layers.firstIndex(where: { $0.id == id })
+        else { return }
+        if let progress = latestBlendProgress {
+            let target = max(layers[index].opacity, ArtworkBlendMachine.eased(progress))
+            if target >= 1 {
+                // The audio blend is over; the incoming picture owns the
+                // frame and the outgoing layer goes, with no second dissolve.
+                layers[index].opacity = 1
+                layers.removeFirst(index)
+                blendLayerID = nil
+            } else if target > layers[index].opacity {
+                // One sample interval of linear interpolation carries the
+                // picture to the next tick; nothing runs per frame.
+                withAnimation(.linear(duration: 0.3)) {
+                    layers[index].opacity = target
+                }
+            }
+        } else {
+            // The blend ended away from its end: a skip moved the session to
+            // another item, or a seek bailed the engine's fade. Settle on
+            // whatever is playing now — the current item if it is this layer,
+            // otherwise the new item's own bring-in dissolves over this stack.
+            blendLayerID = nil
+            if layers[index].key == key { reveal(id) }
+        }
     }
 
     /// Fades `id` in and drops everything beneath it, or fades everything out
@@ -112,21 +171,29 @@ struct DissolveStack<Item, Content: View>: View {
 /// The player's still cover, dissolving from one track's to the next.
 ///
 /// Two tracks off the same album share a cover, and that is not a change.
+/// During an Automix blend the dissolve follows the audio's own progress
+/// instead of running on a timer.
 struct DissolvingArtwork: View {
     var entry: QueueEntry?
     var side: CGFloat
+    @Environment(PlaybackController.self) private var controller: PlaybackController?
+    @State private var blend = ArtworkBlendModel()
 
     var body: some View {
-        if let entry {
-            DissolveStack(
-                item: entry,
-                key: Self.key(entry),
-                revision: entry.artworkData?.count ?? 0,
-                prepare: { await Self.warm($0, side: side) }
-            ) { ArtworkView(entry: $0, side: side) }
-        } else {
-            ArtworkView(entry: nil, side: side)
+        Group {
+            if let entry {
+                DissolveStack(
+                    item: entry,
+                    key: Self.key(entry),
+                    revision: entry.artworkData?.count ?? 0,
+                    blendProgress: blend.progress,
+                    prepare: { await Self.warm($0, side: side) }
+                ) { ArtworkView(entry: $0, side: side) }
+            } else {
+                ArtworkView(entry: nil, side: side)
+            }
         }
+        .artworkBlendWiring(controller: controller, model: blend)
     }
 
     static func key(_ entry: QueueEntry) -> String { entry.thumbnailUrl ?? entry.id }

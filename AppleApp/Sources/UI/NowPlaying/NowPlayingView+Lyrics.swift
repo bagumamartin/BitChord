@@ -58,14 +58,18 @@ extension NowPlayingView {
                     label: controller.isLiked ? String(localized: "Remove Like") : String(localized: "Like")
                 ) { controller.toggleLike() }
             }
+            // The mic opens Karaoke. Its icon shows what Karaoke is doing:
+            // off, preparing (the model or this part of the song's shares are
+            // still on their way), or on. Sing's own level tints it too, since
+            // Sing remains the fallback inside the same sheet.
             GlassCircleButton(
-                system: controller.singLevel > 0.001 ? "mic.slash.fill" : "mic",
-                selected: controller.singLevel > 0.001,
-                label: String(localized: "Sing")
+                system: karaokeMicIcon,
+                selected: controller.karaokeEnabled || controller.singLevel > 0.001,
+                label: String(localized: "Karaoke")
             ) { showSing = true }
-            .help("Adjust vocal reduction")
+            .help(String(localized: "Karaoke and vocal reduction"))
             .sheet(isPresented: $showSing) {
-                SingControlSheet().environment(controller)
+                KaraokeSheet().environment(controller)
             }
             if controller.displayedLyrics.isEmpty {
                 moreMenu
@@ -87,6 +91,15 @@ extension NowPlayingView {
         .padding(.top, 8)
         .padding(.bottom, 14)
         .foregroundStyle(.white)
+    }
+
+    /// The lyrics header's mic icon: off, preparing, or on, with Sing's own
+    /// level reflected when Karaoke is off.
+    private var karaokeMicIcon: String {
+        if controller.karaokeEnabled {
+            return controller.karaokeStatus == .preparing ? "mic.fill" : "mic.slash.fill"
+        }
+        return controller.singLevel > 0.001 ? "mic.slash.fill" : "mic"
     }
 
     /// One line of the lyric being sung now — or why there is not one.

@@ -130,6 +130,42 @@ enum FindYourMood: String, CaseIterable, Codable, Hashable, Identifiable {
         }
     }
 
+    /// A short caption line for the mood, shown under its name on a Top Picks
+    /// mood card. The seven core moods carry the same lines HomeMood always
+    /// had; the activities get one in the same voice.
+    var line: String {
+        switch self {
+        case .energy:        return String(localized: "Upbeat hits to power through")
+        case .relax:         return String(localized: "Unwind with calm favourites")
+        case .feelingBlue:   return String(localized: "Songs for a quiet moment")
+        case .feelGood:      return String(localized: "Happy tunes to lift your mood")
+        case .focus:         return String(localized: "Concentration-friendly picks")
+        case .heartbreak:    return String(localized: "For when you need a good cry")
+        case .love:          return String(localized: "Romantic tracks for two")
+        case .afterHours:    return String(localized: "Late-night sounds for after dark")
+        case .aloneTime:     return String(localized: "Music for your own company")
+        case .chill:         return String(localized: "Laid-back tracks to settle into")
+        case .commuting:     return String(localized: "Sounds for the ride there and back")
+        case .eatingCooking: return String(localized: "Kitchen and table company")
+        case .evening:       return String(localized: "Wind down as the day ends")
+        case .fitness:       return String(localized: "Push through the next rep")
+        case .gaming:        return String(localized: "Fuel for the next level")
+        case .home:          return String(localized: "Easy listening for home")
+        case .morning:       return String(localized: "Start the day on the right note")
+        case .motivation:    return String(localized: "Get moving and stay moving")
+        case .outdoors:      return String(localized: "Tracks for fresh air")
+        case .party:         return String(localized: "Turn it up and dance")
+        case .sleep:         return String(localized: "Drift off to these")
+        case .social:        return String(localized: "Good times with good company")
+        case .sports:        return String(localized: "Game-day energy")
+        case .summertime:    return String(localized: "Warm-weather favourites")
+        case .holiday:       return String(localized: "Festive sounds for the season")
+        case .weekend:       return String(localized: "Make the weekend count")
+        case .wellbeing:     return String(localized: "Breathe in, breathe out")
+        case .work:          return String(localized: "Focus for the workday")
+        }
+    }
+
     /// The tile's flat background, in the hand of Apple Music's mood tiles.
     var backgroundColor: Color {
         switch self {
@@ -269,7 +305,9 @@ struct FindYourMoodShelf: View {
     private func playMood(_ mood: FindYourMood) async {
         loadingMood = mood
         defer { loadingMood = nil }
-        await MoodStation.play(mood, controller: controller, toast: toast)
+        let genres = ListeningStore.shared.summary(period: .thisMonth, includeGenres: true)
+            .genres.prefix(3).map { $0.name }
+        await MoodStation.play(mood, controller: controller, toast: toast, genreHints: Array(genres))
     }
 }
 
@@ -372,7 +410,9 @@ struct MoodGridPage: View {
     private func playMood(_ mood: FindYourMood) async {
         loadingMood = mood
         defer { loadingMood = nil }
-        await MoodStation.play(mood, controller: controller, toast: toast)
+        let genres = ListeningStore.shared.summary(period: .thisMonth, includeGenres: true)
+            .genres.prefix(3).map { $0.name }
+        await MoodStation.play(mood, controller: controller, toast: toast, genreHints: Array(genres))
     }
 }
 

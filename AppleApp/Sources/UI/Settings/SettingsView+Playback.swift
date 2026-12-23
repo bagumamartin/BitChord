@@ -1,5 +1,8 @@
 import SwiftUI
 import BitChordShared
+#if os(iOS)
+import UIKit
+#endif
 
 // Playback, and the transitions between songs.
 extension SettingsView {
@@ -15,6 +18,15 @@ extension SettingsView {
         #if os(macOS)
         rows.row("Single-Click to Play", "double click", "mouse", "select") {
             Toggle("Single-Click to Play", isOn: $singleClickToPlay)
+        }
+        #endif
+        #if os(iOS)
+        // iPad has no haptic motor for UIImpactFeedbackGenerator; the row is
+        // iPhone-only, as upstream's haptic switch is a phone setting.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            rows.row("Haptic Feedback", "haptic", "vibration", "feedback", "touch", "buzz") {
+                SettingsToggle("Haptic Feedback", detail: "Vibrates on controls and playback actions", isOn: $hapticFeedback)
+            }
         }
         #endif
         rows.row("Downloaded Music Only", "offline", "offline playback", "saved", "airplane mode") {
@@ -34,6 +46,12 @@ extension SettingsView {
             ))
         }
         #endif
+        rows.row("Auto-play on Bluetooth", "bluetooth", "auto", "play", "headphones", "speaker", "connect") {
+            SettingsToggle("Auto-play on Bluetooth", detail: "Resumes playback when Bluetooth headphones or a speaker connect, unless you paused it yourself. While BitChord is open or in the background.", isOn: Binding(
+                get: { PlatformSettings.shared.getBoolean(key: "autoplay_on_bluetooth", default: false) },
+                set: { PlatformSettings.shared.putBoolean(key: "autoplay_on_bluetooth", value: $0) }
+            ))
+        }
 
         rows.group("Queue")
         rows.row("Swipe a Song to", "swipe", "play next", "add to queue", "gesture") {

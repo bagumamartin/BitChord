@@ -700,7 +700,7 @@ struct ReplayBanner: View {
                             .lineLimit(2)
                     }
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .foregroundStyle(.white.opacity(0.7))
                 }
                 .padding(18)
@@ -723,6 +723,7 @@ private struct ReplayStoriesView: View {
     let model: ReplayModel
     let start: ReplayStoryPage
     var onShare: (ReplayStoryPage) -> Void
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.dismiss) private var dismiss
     @State private var index = 0
     @State private var held = false
@@ -791,9 +792,13 @@ private struct ReplayStoriesView: View {
                     .onChanged { _ in held = true }
                     .onEnded { value in
                         held = false
-                        if value.translation.width < -40 { step(true) }
-                        else if value.translation.width > 40 { step(false) }
-                        else if value.startLocation.x > geo.size.width * 0.55 { step(true) }
+                        // Drags are physical; pages run from the leading edge.
+                        let rtl = layoutDirection == .rightToLeft
+                        let forward = rtl ? value.translation.width : -value.translation.width
+                        let start = rtl ? geo.size.width - value.startLocation.x : value.startLocation.x
+                        if forward > 40 { step(true) }
+                        else if forward < -40 { step(false) }
+                        else if start > geo.size.width * 0.55 { step(true) }
                         else { step(false) }
                     }
             )

@@ -691,6 +691,18 @@ struct DetailView: View {
                 toast.queueNotice(String(localized: "Added \(page.songs.count) tracks to the queue"))
             }
             .disabled(page.songs.isEmpty)
+            if auth.signedIn, !page.songs.isEmpty,
+               kind(of: page) == .album || kind(of: page) == .playlist {
+                Button("Add to Playlist…", systemImage: "music.note.list") {
+                    if hasMoreSongs {
+                        Task { await addWholeListToPlaylist(title: page.title) }
+                    } else {
+                        appModel.playlistPicker = PlaylistPickerRequest(
+                            videoIds: page.songs.map(\.videoId), title: page.title
+                        )
+                    }
+                }
+            }
             Button(pinned ? "Unpin" : "Pin") {
                 if PlaylistPinning.toggle(browseId: browseId) {
                     pinned.toggle()
@@ -998,9 +1010,14 @@ struct DetailView: View {
     /// An artist's "Latest release" carousel, which the header promotes to a
     /// card of its own when there is one.
     private func latestReleaseShelf(_ page: DetailPageModel) -> FeedShelf? {
-        page.sections.first {
-            $0.title.localizedCaseInsensitiveContains("latest release") && !$0.items.isEmpty
-        }
+        if let named = page.sections.first(where: {
+            !$0.items.isEmpty && $0.title.localizedCaseInsensitiveContains("latest release")
+        }) { return named }
+        // In another language, by its shape: one release on its own, ahead of
+        // the shelves that list them all.
+        let releases = page.sections.filter { $0.items.first?.browseId?.hasPrefix("MPRE") == true }
+        guard releases.count > 1, releases[0].items.count == 1 else { return nil }
+        return releases[0]
     }
 
     /// The cards a shelf should draw.
@@ -1319,7 +1336,7 @@ struct DetailView: View {
     /// suggesting a track that is now in the playlist.
     private func addSuggested(_ song: DetailPageModel.SongPayload, to page: DetailPageModel) async {
         let playlistId = browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId
-        let failure = await LibraryActions.addToPlaylist(playlistId: playlistId, videoId: song.videoId)
+        let failure = await LibraryActions.addToPlaylist(playlistId: playlistId, videoIds: [song.videoId]).failure
         guard !Task.isCancelled else { return }
         if let failure {
             toast.show(String(localized: "Couldn't add it — \(failure)"), kind: .failure)
@@ -1389,16 +1406,18 @@ struct DetailView: View {
             .split(whereSeparator: { $0 == "•" || $0 == "·" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        let kinds = Set(["album", "single", "ep", "playlist", "artist", "podcast", "episode", "song", "video"])
-        let year = parts.last { $0.count == 4 && $0.allSatisfy(\.isNumber) }
-        let kindWord = parts.first { kinds.contains($0.lowercased()) }
+        let words = PageWords.shared
+        let year = parts.last { words.isYear(segment: $0) }
+        let kindWord = parts.first { words.kind(segment: $0) != nil }
         // A playlist you own lists its privacy where others list an author;
         // it is not a name to credit or link.
-        let privacy = Set(["private", "unlisted", "public"])
         let credit = parts
-            .filter { $0 != year && $0 != kindWord && !privacy.contains($0.lowercased()) }
+            .filter { $0 != year && $0 != kindWord && !words.isPrivacy(segment: $0) }
             .joined(separator: ", ")
-        let kindLabel = kindWord?.localizedLabel ?? {
+        // A page kept from before a language change still reads in the old one.
+        let kindLabel = kindWord.flatMap(words.kind).map {
+            ($0 == "ep" ? "EP" : $0.capitalized).localizedLabel
+        } ?? {
             switch kind(of: page) {
             case .album: return String(localized: "Album")
             case .playlist: return String(localized: "Playlist")
@@ -1467,6 +1486,19 @@ struct DetailView: View {
         mirrorPlaybackContext()
         if error == nil { await DownloadStore.shared.syncIfOwned(browseId: browseId) }
         fillRadioSuggestionsIfNeeded()
+    }
+
+    /// The page has only the first rows of a long playlist, so the rest are
+    /// read before the picker opens on a list that would be short.
+    private func addWholeListToPlaylist(title: String) async {
+        toast.queueNotice(String(localized: "Loading all songs…"))
+        do {
+            let videoIds = try await LibraryActions.collectionVideoIds(browseId: browseId)
+            appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: title)
+        } catch is CancellationError {
+        } catch {
+            toast.show(String(localized: "Couldn't load \(title)"), kind: .failure)
+        }
     }
 
     private func loadMore() async {

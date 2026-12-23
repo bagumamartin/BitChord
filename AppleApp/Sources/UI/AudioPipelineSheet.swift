@@ -111,6 +111,11 @@ struct AudioPipelineSheet: View {
                         row("Channels", deviceChannels)
                         row("Format", pcmFormat)
                         row("Bit-perfect", bitPerfectStatus)
+                        #if os(macOS)
+                        if controller.dacVolumeActive {
+                            row("Volume", String(localized: "\(String(format: "%.1f dB", controller.dacVolumeDb)) (DAC hardware)"))
+                        }
+                        #endif
                         row("Sample Path", samplePathVerdict)
                     }
                 }
@@ -137,7 +142,7 @@ struct AudioPipelineSheet: View {
                         Text("Playback Diagnostics")
                             .font(.caption.weight(.medium))
                         Spacer()
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .scaledFont(size: 11, weight: .semibold)
                             .foregroundStyle(.white.opacity(0.3))
                     }
@@ -813,7 +818,7 @@ struct AudioOutputRow: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .scaledFont(size: 13, weight: .semibold)
                     .foregroundStyle(.white.opacity(0.35))
             }
@@ -882,19 +887,43 @@ struct OutputDeviceSheet: View {
                 }
                 Section {
                     HStack(spacing: 12) {
-                        Image(systemName: controller.volume == 0 ? "speaker.slash.fill" : "speaker.fill")
+                        Image(systemName: controller.sliderVolume == 0 ? "speaker.slash.fill" : "speaker.fill")
                             .foregroundStyle(.secondary)
                             .frame(width: 24)
                         Slider(value: Binding(
-                            get: { controller.volume },
-                            set: { controller.volume = $0 }
+                            get: { controller.sliderVolume },
+                            set: { controller.sliderVolume = $0 }
                         ), in: 0...1)
+                        .disabled(controller.volumeSliderDisabled)
                         .accessibilityLabel("Volume")
-                        Text("\(Int(controller.volume * 100))%")
+                        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
+                        .help(controller.volumeSliderDisabledReason ?? "")
+                        #if os(macOS)
+                        if controller.dacVolumeActive {
+                            Text(String(format: "%.1f dB", controller.dacVolumeDb))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 62, alignment: .trailing)
+                        } else {
+                            Text("\(Int(controller.sliderVolume * 100))%")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 42, alignment: .trailing)
+                        }
+                        #else
+                        Text("\(Int(controller.sliderVolume * 100))%")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 42, alignment: .trailing)
+                        #endif
                     }
+                    #if os(macOS)
+                    if controller.dacVolumeActive && !controller.dacVolumeHasControl {
+                        Text(controller.volumeSliderDisabledReason ?? "")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    #endif
                 } header: {
                     Text("Volume")
                 }

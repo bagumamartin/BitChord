@@ -18,6 +18,19 @@ extension SettingsView {
         rows.row("Copy Downloads to Music Folder", "export", "files", "shared", "other apps") {
             SettingsToggle("Copy Downloads to Music Folder", detail: "So other apps can play them", isOn: $exportDownloads)
         }
+        rows.row("Download Liked Songs", "liked", "likes", "heart", "automatic") {
+            DownloadLikedSongsToggle()
+        }
+        rows.row("Keep Playlists Updated", "sync", "playlists", "automatic", "new songs") {
+            KeepPlaylistsUpdatedToggle()
+        }
+        // Playlists with more new songs than the sync may fetch without
+        // asking wait here for the listener's answer.
+        for approval in DownloadSync.shared.pendingApprovals where !approval.isHeld {
+            rows.row("\(approval.title) has \(approval.newCount) new songs", "sync", "approval", "new songs") {
+                DownloadSyncApprovalRow(approval: approval)
+            }
+        }
 
         #if os(macOS)
         rows.group("Music on This Mac")
@@ -167,5 +180,36 @@ extension SettingsView {
             return String(format: gb == floor(gb) ? "%.0f GB" : "%.1f GB", gb)
         }
         return "\(mb) MB"
+    }
+}
+
+/// The two automatic-download switches keep their state here rather than on
+/// SettingsView: they write straight to the shared defaults under the keys
+/// DownloadSync reads, and tell it what the change sets in motion. Both
+/// default to off, as upstream's do — they spend data and storage without
+/// being asked each time.
+private struct DownloadLikedSongsToggle: View {
+    @AppStorage(DownloadSyncPolicy.likedSongsSettingKey) private var isOn = false
+
+    var body: some View {
+        SettingsToggle(
+            "Download Liked Songs",
+            detail: "Downloads your Liked Music and every song you like from now on. Checks when the app opens or comes to the foreground, and shortly after each new like.",
+            isOn: $isOn
+        )
+        .onChange(of: isOn) { _, on in DownloadSync.shared.settingsChanged(turnedOn: on) }
+    }
+}
+
+private struct KeepPlaylistsUpdatedToggle: View {
+    @AppStorage(DownloadSyncPolicy.playlistsSettingKey) private var isOn = false
+
+    var body: some View {
+        SettingsToggle(
+            "Keep Playlists Updated",
+            detail: "Checks twice a day when the system allows, and when the app opens or comes to the foreground, and downloads songs newly added to your downloaded playlists.",
+            isOn: $isOn
+        )
+        .onChange(of: isOn) { _, on in DownloadSync.shared.settingsChanged(turnedOn: on) }
     }
 }

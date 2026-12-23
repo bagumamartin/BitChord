@@ -13,8 +13,8 @@ import AppKit
 // Transport: play/pause, next and previous, repeat, shuffle and seeking.
 extension PlaybackController {
     func audioInterruptionBegan() {
-        guard isPlaying || isBuffering else { return }
-        pausePlayback(releaseAudioSession: true)
+        guard !CastManager.shared.isCasting, isPlaying || isBuffering else { return }
+        pausePlayback(releaseAudioSession: true, cause: .interruption)
         wasInterrupted = true
     }
 
@@ -26,6 +26,8 @@ extension PlaybackController {
     }
 
     func togglePlayPause() {
+        // While casting, the transport is the receiver's.
+        if CastManager.shared.isCasting { CastManager.shared.togglePlayPause(); return }
         // A manual Play supersedes interruption recovery. Otherwise the later
         // interruption-ended event can toggle already resumed audio back off.
         wasInterrupted = false
@@ -36,6 +38,7 @@ extension PlaybackController {
             // and the resolved URL are the expensive part, and throwing them
             // away made the next tap start from nothing.
             holdAfterLoad = true
+            pauseCause = .user
             state = .paused
             nowPlaying.updateRate(0, position: position)
             VideoPlayback.shared.transportClockChanged()
@@ -43,6 +46,7 @@ extension PlaybackController {
         }
         if holdAfterLoad, loadingGeneration == playGeneration {
             holdAfterLoad = false
+            pauseCause = .none
             state = .buffering
             return
         }
@@ -79,6 +83,7 @@ extension PlaybackController {
             let usesDolby = dolbyRenderer != nil
             // Reflect intent immediately so a second tap cancels this resume.
             state = .playing
+            pauseCause = .none
             let engine = self.engine
             let retainedActiveSession = AudioSessionManager.isActive
             let task = Task.detached(priority: .userInitiated) { [weak self] in
@@ -157,6 +162,7 @@ extension PlaybackController {
                         self.prepareNowPlayingForPlayback(entry: entry, duration: self.duration, position: self.position)
                         if let renderer = self.dolbyRenderer { renderer.play() } else { try engine.play() }
                         self.state = .playing
+                        self.pauseCause = .none
                         let speed = Double(PlatformSettings.shared.getFloat(key: "playback_speed", default: 1))
                         self.playbackRate = speed.isFinite ? min(max(speed, 0.5), 2.0) : 1.0
                         self.positionSampledAt = Date()
@@ -191,10 +197,17 @@ extension PlaybackController {
         persistSession()
     }
 
-    func pausePlayback(releaseAudioSession: Bool = false) {
+    func pausePlayback(releaseAudioSession: Bool = false, cause: BluetoothResumePolicy.PauseCause = .user) {
+        if CastManager.shared.isCasting {
+            // A call on this device, or its headphones coming out, is nothing
+            // to a TV across the room.
+            if cause == .user || cause == .sleepTimer { CastManager.shared.pause() }
+            return
+        }
         deferredNetworkRecovery = nil
         resumeGeneration &+= 1
         wasInterrupted = false
+        pauseCause = cause
         let loading = state == .buffering
         if !loading { position = playbackPosition }
         dolbyRenderer?.pause()
@@ -297,7 +310,7 @@ extension PlaybackController {
         // Ordinary pause retains the session and the prepared successor.
         // Never promote while an interruption, a held load or a route change
         // still needs a fresh activation.
-        guard queue.indices.contains(target) else { return false }
+        guard queue.indices.contains(target), !CastManager.shared.isCasting else { return false }
         let pausedSkip = state == .paused && !wasInterrupted && !holdAfterLoad
             && loadingGeneration == nil && dolbyRenderer == nil
             && engineLoadedId != nil && engineLoadedId == current?.id
@@ -406,6 +419,7 @@ extension PlaybackController {
     }
 
     func seek(to requestedSeconds: Double) {
+        if CastManager.shared.isCasting { CastManager.shared.seek(to: requestedSeconds); return }
         guard dolbyRenderer?.isLiveBroadcast != true else { return }
         guard requestedSeconds.isFinite else { return }
         var seconds = max(0, requestedSeconds)

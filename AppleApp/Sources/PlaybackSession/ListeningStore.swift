@@ -332,7 +332,7 @@ final class ListeningStore {
     ) -> ReplaySummary {
         persist()
         if period == .thisWeek { return weekSummary(includeGenres: includeGenres, now: now) }
-        let months = collected(period: period, now: now)
+        let months = allMonths(period: period, now: now)
         var tracks: [String: Track] = [:]
         var artists: [String: NameEntry] = [:]
         var albums: [String: NameEntry] = [:]
@@ -505,7 +505,7 @@ final class ListeningStore {
         var days: [String: Double] = [:]
         var hours = Array(repeating: 0.0, count: 24)
 
-        for month in collected(period: .thisWeek, now: now) {
+        for month in allMonths(period: .thisWeek, now: now) {
             for (day, values) in month.dayHours ?? [:] {
                 guard let date = Self.date(fromDayKey: day), date >= firstDay, date <= now else { continue }
                 for (i, value) in values.prefix(24).enumerated() { hours[i] += value }
@@ -607,10 +607,44 @@ final class ListeningStore {
         return result
     }
 
+    /// Everything played since a day, with only the plays and minutes from then
+    /// on. Read from the daily lists, which go back three weeks; the monthly
+    /// ones would count a song's whole month.
+    func tracks(since start: Date) -> [Track] {
+        persist()
+        let first = Calendar.current.startOfDay(for: start)
+        var merged: [String: Track] = [:]
+        for month in collected(period: .allTime) {
+            for (day, entries) in month.dayTracks ?? [:] {
+                guard let date = Self.date(fromDayKey: day), date >= first else { continue }
+                for track in entries {
+                    guard var existing = merged[track.id] else { merged[track.id] = track; continue }
+                    existing.ms += track.ms
+                    existing.plays += track.plays
+                    existing.last = [existing.last, track.last].compactMap { $0 }.max()
+                    existing.album = existing.album ?? track.album
+                    existing.albumId = existing.albumId ?? track.albumId
+                    existing.art = existing.art ?? track.art
+                    merged[track.id] = existing
+                }
+            }
+        }
+        return Array(merged.values)
+    }
+
     func exportJSON() -> Data? {
         persist()
         let months = collected(period: .allTime)
         return try? JSONEncoder().encode(ExportEnvelope(months: months))
+    }
+
+    /// This device's local listening months as structured buckets, for the
+    /// Replay stats file and the merge baseline. Unlike `exportJSON()` this
+    /// returns the decoded buckets directly rather than re-encoding them.
+    /// Local only — peer months are never included.
+    func exportMonths() -> [StoredBucket] {
+        persist()
+        return collected(period: .allTime)
     }
 
     func importJSON(_ data: Data) {
@@ -767,6 +801,31 @@ final class ListeningStore {
                 if key == open.key { return open.snapshot() }
                 return Self.readMonth(key)
             }
+    }
+
+    /// Local months plus the cached peer contribution, when Replay merging is
+    /// on. Used only by `summary()` and `weekSummary()` — export, metadata
+    /// and recency reads stay local-only, because a peer's listening is not
+    /// this device's to write back.
+    ///
+    /// The peer data comes from `ReplayMerge.cache`, an in-memory cache
+    /// refreshed off the main thread. This function never touches the backup
+    /// folder — `summary()` is called from Home, Top Picks, mood shelves and
+    /// Autoplay, some on the main thread, and must return immediately.
+    ///
+    /// The cache already has baselines subtracted (see `ReplayMergeCore`), so
+    /// the months here are safe to add counter-by-counter: reading twice
+    /// counts exactly what reading once counted. A peer's month key can
+    /// collide with a local one (two devices played in the same month); the
+    /// aggregation handles that by summing, which is correct — they are
+    /// different devices' plays.
+    private func allMonths(period: ListeningPeriod, now: Date) -> [StoredBucket] {
+        var months = collected(period: period, now: now)
+        guard ReplayMerge.isEnabled else { return months }
+        for peer in ReplayMerge.cache.peerMonths() where period.covers(month: peer.month, now: now) {
+            months.append(peer)
+        }
+        return months
     }
 
     private func importMonths(_ months: [StoredBucket]) {

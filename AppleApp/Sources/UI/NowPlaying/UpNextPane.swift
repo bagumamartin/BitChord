@@ -38,7 +38,6 @@ struct UpNextPane: View {
     /// when selection changes. The controller owns the source of truth.
     @State private var selectionActive = false
     @State private var selectedCount = 0
-    @State private var playlistPickerRequest: QueuePlaylistPickerRequest?
 
     /// The queue list, one layout on every platform: the current-track header,
     /// playback pills, "Queue" with its search pill and Add, then source-labelled
@@ -325,9 +324,6 @@ struct UpNextPane: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 8)
         }
-        .sheet(item: $playlistPickerRequest) { request in
-            QueuePlaylistPickerSheet(entries: request.entries)
-        }
     }
 
     /// A simultaneous gesture observes direct finger travel without taking the
@@ -420,11 +416,13 @@ struct UpNextPane: View {
 
     // MARK: - Section actions
 
-    /// Opens the playlist picker for a set of queue entries. Used by the
+    /// Opens the shared playlist picker for a set of queue entries. Used by the
     /// header's Add action, selection bar, and section headers' Add all.
     private func addEntriesToPlaylist(_ entries: [QueueEntry]) {
-        guard !entries.isEmpty else { return }
-        playlistPickerRequest = QueuePlaylistPickerRequest(entries: entries)
+        let videoIds = entries.compactMap { $0.videoId }
+        guard !videoIds.isEmpty else { return }
+        let title = entries.count == 1 ? entries[0].title : ""
+        appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: title)
     }
 
     /// Keeps the history-to-upcoming scroll boundary without rendering a
@@ -888,7 +886,7 @@ struct UpNextPane: View {
                         Text("\(count)")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.white.opacity(0.55))
-                        Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.forward")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.55))
                     }
@@ -1042,176 +1040,4 @@ private struct QueueRow: Identifiable {
     var id: String { "\(index)-\(entry.id)" }
     /// Stable selection key: entry id + queue index tiebreaker for duplicates.
     var selectionKey: String { "\(entry.id)#\(index)" }
-}
-
-// MARK: - Queue playlist picker
-
-private struct QueuePlaylistPickerRequest: Identifiable {
-    let id = UUID()
-    let entries: [QueueEntry]
-}
-
-/// A self-contained playlist picker for adding multiple queue entries to a
-/// playlist at once. The app's existing `PlaylistPickerView` handles a single
-/// videoId; the queue's bulk "add to playlist" needs to fan a set of entries
-/// out to one or more playlists, so this sheet lists the user's playlists with
-/// checkboxes, creates a new playlist when requested, and adds every entry.
-private struct QueuePlaylistPickerSheet: View {
-    let entries: [QueueEntry]
-    @Environment(\.dismiss) private var dismiss
-    @Environment(ToastCenter.self) private var toast
-    @State private var playlists: [UserPlaylistDTO] = []
-    @State private var selected: Set<String> = []
-    @State private var title = ""
-    @State private var privacy = "PRIVATE"
-    @State private var adding = false
-    @State private var error: String?
-
-    private var videoIDs: [String] { entries.compactMap { $0.videoId } }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("New playlist") {
-                    TextField("Title", text: $title)
-                    Picker("Privacy", selection: $privacy) {
-                        Text("Private").tag("PRIVATE")
-                        Text("Unlisted").tag("UNLISTED")
-                        Text("Public").tag("PUBLIC")
-                    }
-                    Button("Create") { createPlaylist() }
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || adding)
-                }
-                Section("Your playlists") {
-                    if playlists.isEmpty && !adding {
-                        Text("No playlists yet")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(playlists, id: \.playlistId) { playlist in
-                        Button {
-                            if selected.contains(playlist.playlistId) {
-                                selected.remove(playlist.playlistId)
-                            } else {
-                                selected.insert(playlist.playlistId)
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: selected.contains(playlist.playlistId) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected.contains(playlist.playlistId) ? Color.accentColor : .secondary)
-                                Text(playlist.title)
-                                Spacer()
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(adding)
-                    }
-                }
-                if let error {
-                    Section { Text(error).foregroundStyle(.red) }
-                }
-            }
-            .navigationTitle("Add \(entries.count) to Playlist")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(adding)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { addToSelected() }
-                        .disabled(selected.isEmpty || adding)
-                }
-            }
-            .task { playlists = await LibraryActions.userPlaylists() }
-        }
-        #if os(macOS)
-        .frame(minWidth: 420, minHeight: 480)
-        #endif
-    }
-
-    /// Adds every entry to every ticked playlist; stays open naming any that
-    /// refused, so a partial success is not reported as a whole one.
-    private func addToSelected() {
-        guard !videoIDs.isEmpty else {
-            error = String(localized: "There are no playable songs to add.")
-            return
-        }
-        adding = true
-        error = nil
-        let ids = selected
-        let message = ids.count == 1
-            ? String(localized: "Added to playlist")
-            : String(localized: "Added to \(ids.count) playlists")
-        Task {
-            let failures = await add(videoIDs, to: ids)
-            await finish(failures, successMessage: message)
-        }
-    }
-
-    /// Creates the playlist with the first song, then fills it with the rest.
-    /// This uses the existing single-song bridge without dropping queue rows.
-    private func createPlaylist() {
-        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !videoIDs.isEmpty else {
-            error = String(localized: "There are no playable songs to add.")
-            return
-        }
-        adding = true
-        error = nil
-        let selectedPrivacy = privacy
-        let ids = videoIDs
-        let message = String(localized: "Added to \(name)")
-        Task {
-            guard let json = await LibraryActions.createPlaylist(
-                title: name, privacy: selectedPrivacy, videoId: ids[0]
-            ), let playlistID = Self.playlistID(from: json) else {
-                adding = false
-                error = String(localized: "Couldn't create \(name).")
-                toast.show(error ?? String(localized: "Couldn't create playlist."), kind: .failure)
-                return
-            }
-            title = ""
-            let failures = await add(Array(ids.dropFirst()), to: [playlistID])
-            await finish(failures, successMessage: message)
-        }
-    }
-
-    private func add(_ ids: [String], to playlistIDs: Set<String>) async -> [String] {
-        await withTaskGroup(of: (String, String?).self) { group in
-            for playlistID in playlistIDs {
-                for videoID in ids {
-                    group.addTask {
-                        (playlistID, await LibraryActions.addToPlaylist(playlistId: playlistID, videoId: videoID))
-                    }
-                }
-            }
-            var failed: [String] = []
-            for await (id, err) in group where err != nil { failed.append(id) }
-            return Array(Set(failed))
-        }
-    }
-
-    private func finish(_ failures: [String], successMessage: String) async {
-        if failures.isEmpty {
-            adding = false
-            toast.show(successMessage)
-            dismiss()
-            return
-        }
-        playlists = await LibraryActions.userPlaylists()
-        adding = false
-        let names = playlists.filter { failures.contains($0.playlistId) }.map(\.title)
-        error = names.isEmpty
-            ? String(localized: "Couldn't add to the selected playlist.")
-            : String(localized: "Couldn't add to \(names.joined(separator: String(", ")))")
-        selected = Set(failures)
-        toast.show(error ?? String(localized: "Couldn't add to playlist."), kind: .failure)
-    }
-
-    private static func playlistID(from json: String) -> String? {
-        guard let data = json.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let dictionary = object as? [String: Any] else { return nil }
-        return dictionary["playlistId"] as? String
-    }
 }

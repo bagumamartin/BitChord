@@ -153,7 +153,7 @@ struct ManageAccountsView: View {
             if let profile = account.activeProfile ?? account.profiles.first {
                 auth.select(accountId: account.id, profileId: profile.id)
                 #if os(iOS)
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Haptics.play(.tap)
                 #endif
             }
         }

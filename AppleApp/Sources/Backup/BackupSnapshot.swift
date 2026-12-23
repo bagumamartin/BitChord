@@ -1,5 +1,4 @@
-import SwiftUI
-import UniformTypeIdentifiers
+import Foundation
 
 /// The snapshot file format, its validation and the preview drawn from it.
 ///
@@ -30,21 +29,35 @@ import UniformTypeIdentifiers
 ///
 /// This restates `AppSettings.SECRET_KEYS` from the shared module (private
 /// there, so the list is mirrored here) plus `install_id`, which `InstallId`
-/// keeps out of every export so two machines never claim one identity. The
-/// credentials themselves live in the Keychain behind
-/// `PlatformSettings.getSecret` and the backup code never reads them, so they
-/// cannot enter a file by accident; the denylist is the second lock, and the
-/// reason a hand-edited file cannot inject one either. Upstream states the
-/// same rule in `backup_rules.xml`.
+/// keeps out of every export so two machines never claim one identity, plus
+/// `proxy_password`, which the Kotlin `SECRET_KEYS` includes as
+/// `KEY_PROXY_PASSWORD`. The credentials themselves live in the Keychain
+/// behind `PlatformSettings.getSecret` and the backup code never reads them,
+/// so they cannot enter a file by accident; the denylist is the second lock,
+/// and the reason a hand-edited file cannot inject one either. Upstream
+/// states the same rule in `backup_rules.xml`.
+///
+/// # URL-embedded credentials
+///
+/// `webdav_url` is exported (the share's address, not its password — see
+/// `AppSettings.exportPrefsJson`), but `WebDavConfig.normalizeUrl` does not
+/// strip userinfo: a listener who pastes `https://sam:pw@host` gets the
+/// credential stored inside the URL string itself. `strip()` therefore also
+/// sanitizes any string value that parses as a URL with a userinfo component,
+/// replacing `user:pass@host` with `host`. This catches `webdav_url`,
+/// `resonance_server`, `listen_together_server`, and any future URL-valued
+/// setting, without needing to know which keys are URLs.
 enum BackupSecrets {
     static let keys: Set<String> = [
         "discord_token", "lastfm_session", "lastfm_secret", "lastfm_api_key",
         "listenbrainz_token", "resonance_api_key", "spotify_spdc_token", "paxsenix_api_key", "spicylyrics_api_key",
-        "webdav_password", "install_id",
+        "webdav_password", "proxy_password", "install_id",
     ]
 
     /// Splits a preferences object into what may be written or applied and the
-    /// secret keys that were dropped, so the preview can report them.
+    /// secret keys that were dropped, so the preview can report them. String
+    /// values that are URLs with embedded credentials (`user:pass@host`) have
+    /// the userinfo stripped.
     static func strip(_ prefs: [String: Any]) -> (kept: [String: Any], removed: [String]) {
         var kept = prefs
         var removed: [String] = []
@@ -52,7 +65,27 @@ enum BackupSecrets {
             kept.removeValue(forKey: key)
             removed.append(key)
         }
+        // Sanitize URL-embedded credentials in the surviving values.
+        for (key, value) in kept {
+            if let string = value as? String, let sanitized = sanitizeURL(string), sanitized != string {
+                kept[key] = sanitized
+            }
+        }
         return (kept, removed.sorted())
+    }
+
+    /// Strips the userinfo component from a URL string. Returns the original
+    /// string when it is not a URL or has no userinfo. `https://sam:pw@host/path`
+    /// becomes `https://host/path`.
+    static func sanitizeURL(_ string: String) -> String? {
+        guard let components = URLComponents(string: string),
+              components.user != nil || components.password != nil,
+              components.host != nil
+        else { return nil }
+        var sanitized = components
+        sanitized.user = nil
+        sanitized.password = nil
+        return sanitized.string ?? string
     }
 }
 
@@ -120,6 +153,10 @@ struct ParsedBackup {
     var listeningData: Data?
     /// The decoded months, when the listening could be read at all.
     var months: [ListeningStore.StoredBucket]
+    /// The imported baselines this snapshot carried — the sources this device
+    /// restored from, with their exact months and nested baselines. Empty for
+    /// files written before baselines existed.
+    var imported: [String: ImportedEntry]
     var preview: BackupPreview
 }
 
@@ -164,7 +201,7 @@ enum BackupSnapshotCodec {
             preview.refusal = String(localized: "That snapshot was written by a newer version of BitChord.")
             return ParsedBackup(
                 kind: .snapshot, rawText: rawText, prefs: [:],
-                listeningData: nil, months: [], preview: preview
+                listeningData: nil, months: [], imported: [:], preview: preview
             )
         }
         if version >= 2 {
@@ -209,17 +246,18 @@ enum BackupSnapshotCodec {
                 preview.warnings = warnings
                 return ParsedBackup(
                     kind: .snapshot, rawText: rawText, prefs: prefs,
-                    listeningData: nil, months: [], preview: preview
+                    listeningData: nil, months: [], imported: [:], preview: preview
                 )
             }
             listeningData = data
             months = decoded
             fillListening(&preview, months: decoded)
         }
+        let imported = decodeImported(from: obj)
         preview.warnings = warnings
         return ParsedBackup(
             kind: .snapshot, rawText: rawText, prefs: prefs,
-            listeningData: listeningData, months: months, preview: preview
+            listeningData: listeningData, months: months, imported: imported, preview: preview
         )
     }
 
@@ -247,7 +285,7 @@ enum BackupSnapshotCodec {
         }
         return ParsedBackup(
             kind: .legacy, rawText: rawText, prefs: prefs,
-            listeningData: nil, months: months, preview: preview
+            listeningData: nil, months: months, imported: [:], preview: preview
         )
     }
 
@@ -299,6 +337,18 @@ enum BackupSnapshotCodec {
         return try? JSONDecoder().decode(BackupDevice.self, from: data)
     }
 
+    /// Decodes the `imported` baselines map from a snapshot object. Returns
+    /// an empty map for files written before baselines existed or when the
+    /// field is malformed — a missing baseline means the merge may
+    /// double-count, but a crash on a hand-edited file is worse.
+    static func decodeImported(from obj: [String: Any]) -> [String: ImportedEntry] {
+        guard let importedObj = obj["imported"],
+              let data = try? JSONSerialization.data(withJSONObject: importedObj),
+              let decoded = try? JSONDecoder().decode([String: ImportedEntry].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
     static let iso8601: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -325,25 +375,5 @@ enum BackupSnapshotCodec {
     static func sizeText(_ bytes: Int?) -> String? {
         guard let bytes else { return nil }
         return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-    }
-}
-
-/// The document the system save panel writes. The panel itself is the document
-/// provider pick: iCloud Drive, Google Drive's file provider when its app is
-/// installed, or any local folder — the app never talks to those services
-/// directly and holds no grant of its own.
-struct BackupDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-
-    var text: String
-
-    init(text: String) { self.text = text }
-
-    init(configuration: ReadConfiguration) throws {
-        text = String(data: configuration.file.regularFileContents ?? Data(), encoding: .utf8) ?? "{}"
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }

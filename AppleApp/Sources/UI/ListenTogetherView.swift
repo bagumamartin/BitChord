@@ -202,7 +202,7 @@ struct ListenTogetherView: View {
                             .foregroundStyle(.secondary)
                     }
                 } icon: {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                    Image(systemName: "rectangle.portrait.and.arrow.forward")
                 }
             }
         } footer: {

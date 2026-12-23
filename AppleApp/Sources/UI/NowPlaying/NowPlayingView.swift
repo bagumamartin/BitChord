@@ -306,9 +306,12 @@ struct NowPlayingView: View {
             }
         }
         ToolbarItem(placement: .primaryAction) {
-            AirPlayRouteButton()
-                .frame(width: 22, height: 22)
-                .help("AirPlay")
+            HStack(spacing: 8) {
+                OutputPickerButton()
+                AirPlayRouteButton()
+                    .frame(width: 22, height: 22)
+                    .help("AirPlay")
+            }
         }
     }
     #endif

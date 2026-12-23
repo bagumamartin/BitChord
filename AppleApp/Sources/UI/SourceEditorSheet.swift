@@ -128,6 +128,11 @@ struct SourceEditorSheet: View {
                             Text("Own Proxy").tag("CUSTOM")
                         }
                         if proxyMode == "CUSTOM" {
+                            SettingsPicker("Proxy Type", selection: $proxyProtocol.animation()) {
+                                Text("HTTP").tag("HTTP")
+                                Text("HTTPS").tag("HTTPS")
+                                Text("SOCKS5").tag("SOCKS5")
+                            }
                             SettingsField("Server", text: $proxyHost, prompt: "proxy.example.com", kind: .url)
                             SettingsField("Port", text: $proxyPort, prompt: "8080")
                                 #if os(iOS)
@@ -143,6 +148,9 @@ struct SourceEditorSheet: View {
                             Text(config.proxyPasswordUnavailable == true
                                  ? "Unlock your device to change the saved password."
                                  : "If the proxy can’t be reached, this source won’t play.")
+                            if proxyProtocol == "HTTPS" {
+                                Text("BitChord connects to an HTTPS proxy without encryption.")
+                            }
                         }
                     }
                 }
@@ -172,7 +180,7 @@ struct SourceEditorSheet: View {
             autoRefresh = config.refreshEnabled ?? false
             refreshUrl = config.refreshUrl ?? ""
             proxyMode = config.proxyMode ?? "INHERIT"
-            proxyProtocol = "HTTP"
+            proxyProtocol = config.proxyProtocol ?? "HTTP"
             proxyHost = config.proxyHost ?? ""
             proxyPort = config.proxyPort.map(String.init) ?? ""
             proxyUsername = config.proxyUsername ?? ""

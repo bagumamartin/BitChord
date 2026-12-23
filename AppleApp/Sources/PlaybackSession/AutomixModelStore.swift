@@ -48,12 +48,23 @@ final class AutomixModelStore {
 
     // MARK: - Identity
 
-    enum ModelID: String, CaseIterable, Identifiable {
+    enum ModelID: String, Identifiable {
         case beat
         case beatCoreML
         case vocals
+        case stems
 
         var id: String { rawValue }
+
+        /// The models the launch offer, the models sheet and automatic updates
+        /// cover. Karaoke's stems graph is deliberately not among them: it is
+        /// downloaded only when Karaoke is switched on, so adding it here
+        /// would change what the other models do.
+        static var allCases: [ModelID] { [.beat, .beatCoreML, .vocals] }
+
+        /// Every model, including the on-demand stems graph. Used where the
+        /// store reconciles or accounts for what is on disk.
+        static var everyCase: [ModelID] { [.beat, .beatCoreML, .vocals, .stems] }
     }
 
     /// One pinned graph: where it comes from, how big it is, and what it must hash to.
@@ -123,6 +134,20 @@ final class AutomixModelStore {
             sha256: "7eba6bebce0cc2e2d3b5c0e490a8074e66ce27f64170c6802b245740dcaf21ef",
             // The owner's release asset; the tag is the pin, not a branch.
             url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-umxhq-vocals-v1/vocals_umxhq_int8.onnx")!
+        )
+
+        // SCNet (MIT, github.com/starrytong/SCNet) as exported by
+        // demixr/scnet-executorch v0.1.2, dynamic int8. Splits a ~7.8 s segment
+        // into drums, bass, other and vocals for Karaoke. Downloaded only when
+        // Karaoke is switched on, and removable like the other graphs.
+        static let stems = ModelSpec(
+            id: .stems,
+            fileName: "model_stems_scnet_q8.onnx",
+            displayName: String(localized: "Karaoke Stems"),
+            detail: String(localized: "Splits a song into vocals, drums, bass and other."),
+            byteCount: 26_844_182,
+            sha256: "2b7ea1b451dc18a4c51d25ffbd4e4b3d4570bd9a1798425ba421f05b29abede5",
+            url: URL(string: "https://github.com/kushagrasinghx/BitChord/releases/download/v1.11.1/model_stems_scnet_q8.onnx")!
         )
     }
 
@@ -212,11 +237,11 @@ final class AutomixModelStore {
     ) {
         self.directory = directory ?? Self.defaultDirectory
         self.specs = Dictionary(
-            (specs ?? [ModelSpec.beat, ModelSpec.beatCoreML, ModelSpec.vocals]).map { ($0.id, $0) },
+            (specs ?? [ModelSpec.beat, ModelSpec.beatCoreML, ModelSpec.vocals, ModelSpec.stems]).map { ($0.id, $0) },
             uniquingKeysWith: { _, last in last }
         )
         self.compileCoreML = compileCoreML
-        for id in ModelID.allCases {
+        for id in ModelID.everyCase {
             status[id] = .notInstalled
         }
     }
@@ -258,6 +283,7 @@ final class AutomixModelStore {
         case .beat: return .beat
         case .beatCoreML: return .beatCoreML
         case .vocals: return .vocals
+        case .stems: return .stems
         }
     }
 
@@ -282,7 +308,7 @@ final class AutomixModelStore {
     var anyBusy: Bool { ModelID.allCases.contains { status(of: $0).isBusy } }
 
     var totalBytesOnDisk: Int64 {
-        ModelID.allCases.reduce(0) { total, id in
+        ModelID.everyCase.reduce(0) { total, id in
             var bytes = total + sizeOnDisk(of: spec(id).fileName) + sizeOnDisk(of: previousName(for: spec(id)))
             if id == .beatCoreML {
                 bytes += sizeOnDisk(of: ModelSpec.coreMLCompiledName)
@@ -357,7 +383,7 @@ final class AutomixModelStore {
         // current graph is missing.
         var changed = removeLegacyVocals()
 
-        for id in ModelID.allCases where !status(of: id).isBusy {
+        for id in ModelID.everyCase where !status(of: id).isBusy {
             let spec = spec(id)
             let file = fileURL(for: spec)
             let part = partURL(for: spec)
@@ -790,7 +816,7 @@ final class AutomixModelStore {
     }
 
     func cancelAll() {
-        for id in ModelID.allCases { cancel(id) }
+        for id in ModelID.everyCase { cancel(id) }
     }
 
     // MARK: - Manage

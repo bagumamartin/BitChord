@@ -32,9 +32,12 @@ struct MeshBackdrop: View {
             _blob1 = State(initialValue: mesh.blobs[1])
             _blob2 = State(initialValue: mesh.blobs[2])
             _blob3 = State(initialValue: mesh.blobs[3])
+            _targetMesh = State(initialValue: mesh)
         }
     }
 
+    @Environment(PlaybackController.self) private var controller: PlaybackController?
+    @State private var blend = ArtworkBlendModel()
     @State private var phase: Double = 0
     @State private var shownSeed: Int?
     @State private var base: Color = .black
@@ -42,6 +45,11 @@ struct MeshBackdrop: View {
     @State private var blob1 = Color.clear
     @State private var blob2 = Color.clear
     @State private var blob3 = Color.clear
+    /// The current source's colours, sampled; the blend mixes towards these.
+    @State private var targetMesh: ArtworkPalette.MeshBlobs?
+    /// The outgoing source's colours, captured when a blend takes over.
+    @State private var outgoingMesh: ArtworkPalette.MeshBlobs?
+    @State private var lastSource: Source?
 
     private var reduceBlur: Bool {
         PlatformSettings.shared.getBoolean(key: "reduce_dynamic_blur", default: false)
@@ -71,6 +79,8 @@ struct MeshBackdrop: View {
             }
         }
         .task(id: Source(seed: seed, artwork: artwork, url: artworkURL)) { await follow() }
+        .onChange(of: blend.progress) { applyBlendColors() }
+        .artworkBlendWiring(controller: controller, model: blend)
     }
 
     private struct Source: Equatable { let seed: Int; let artwork: Data?; let url: String? }
@@ -79,7 +89,17 @@ struct MeshBackdrop: View {
     private func follow() async {
         let first = shownSeed == nil
         let changedTrack = shownSeed != seed
+        let source = Source(seed: seed, artwork: artwork, url: artworkURL)
+        let previous = lastSource
         shownSeed = seed
+        lastSource = source
+        // A blend that is taking over keeps the outgoing colours to mix from;
+        // they were sampled while that track played, so the cache has them.
+        if changedTrack, blend.progress != nil {
+            outgoingMesh = previous.flatMap {
+                ArtworkPalette.knownMesh(data: $0.artwork, url: $0.url, seed: $0.seed)
+            }
+        }
         if changedTrack, !reduceAnimation, !legacyMesh {
             withAnimation(.timingCurve(0.4, 0.0, 0.2, 1.0, duration: 8)) { phase += .pi * 0.45 }
         }
@@ -88,7 +108,42 @@ struct MeshBackdrop: View {
         let mesh = await ArtworkPalette.mesh(data: artwork, url: artworkURL, seed: seed)
             ?? ArtworkPalette.meshBlobs(from: nil, seed: seed)
         guard !Task.isCancelled else { return }
-        apply(mesh, animated: !first && !legacyMesh)
+        targetMesh = mesh
+        // While a blend is running its driver owns the colours; a blend with
+        // no outgoing colours to mix from falls back to the ordinary move.
+        if blend.progress == nil || outgoingMesh == nil {
+            apply(mesh, animated: !first && !legacyMesh)
+        }
+    }
+
+    /// Walks the wash from the outgoing cover's colours to the incoming's in
+    /// step with the audio blend.
+    private func applyBlendColors() {
+        guard let progress = blend.progress,
+              let outgoing = outgoingMesh,
+              let incoming = targetMesh
+        else {
+            // The blend ended; settle whatever remainder is left on the
+            // colours the session is actually playing.
+            if blend.progress == nil, outgoingMesh != nil {
+                outgoingMesh = nil
+                if let targetMesh { apply(targetMesh, animated: true, duration: 0.45) }
+            }
+            return
+        }
+        let t = ArtworkBlendMachine.eased(progress)
+        let run = {
+            base = outgoing.base.mixing(incoming.base, t)
+            blob0 = outgoing.blobs[0].mixing(incoming.blobs[0], t)
+            blob1 = outgoing.blobs[1].mixing(incoming.blobs[1], t)
+            blob2 = outgoing.blobs[2].mixing(incoming.blobs[2], t)
+            blob3 = outgoing.blobs[3].mixing(incoming.blobs[3], t)
+        }
+        if reduceAnimation {
+            run()
+        } else {
+            withAnimation(.linear(duration: 0.3), run)
+        }
     }
 
     private var legacyMesh: Bool {
@@ -135,7 +190,7 @@ struct MeshBackdrop: View {
         .allowsHitTesting(false)
     }
 
-    private func apply(_ mesh: ArtworkPalette.MeshBlobs, animated: Bool) {
+    private func apply(_ mesh: ArtworkPalette.MeshBlobs, animated: Bool, duration: Double = 1.4) {
         let run = {
             base = mesh.base
             blob0 = mesh.blobs[0]
@@ -144,7 +199,7 @@ struct MeshBackdrop: View {
             blob3 = mesh.blobs[3]
         }
         if animated && !reduceAnimation {
-            withAnimation(.easeInOut(duration: 1.4), run)
+            withAnimation(.easeInOut(duration: duration), run)
         } else {
             run()
         }

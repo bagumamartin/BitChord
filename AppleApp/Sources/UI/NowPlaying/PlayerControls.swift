@@ -80,6 +80,7 @@ struct ToolbarVolumeSlider: View {
         }
         .padding(.horizontal, 8)
         .frame(width: 176, height: 22)
+        .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel("Volume")
         .accessibilityValue("\(Int(volume * 100)) percent")
@@ -101,36 +102,5 @@ struct AirPlayRouteButton: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
-}
-#else
-
-struct AirPlayRouteButton: NSViewRepresentable {
-    func makeNSView(context: Context) -> SquareRoutePicker {
-        SquareRoutePicker()
-    }
-    func updateNSView(_ nsView: SquareRoutePicker, context: Context) {}
-}
-
-/// AVRoutePickerView's intrinsic size is not square, so toolbar glass becomes
-/// a squircle. Pin it to a 22pt box so the item can be a circle.
-final class SquareRoutePicker: NSView {
-    private let picker = AVRoutePickerView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        picker.isRoutePickerButtonBordered = false
-        picker.setContentHuggingPriority(.required, for: .horizontal)
-        picker.setContentHuggingPriority(.required, for: .vertical)
-        addSubview(picker)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 22, height: 22) }
-
-    override func layout() {
-        super.layout()
-        picker.frame = bounds
-    }
 }
 #endif

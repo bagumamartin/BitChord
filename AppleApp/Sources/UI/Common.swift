@@ -1288,6 +1288,7 @@ struct ThinSlider: View {
             .animation(.spring(response: 0.35, dampingFraction: 0.75), value: height)
         }
         .frame(height: 34)
+        .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel(label)
         .accessibilityValue("\(NowPlayingView.timestamp(current)) of \(NowPlayingView.timestamp(maximum))")
@@ -1669,5 +1670,13 @@ private struct FocusedRowModifier: ViewModifier {
 extension View {
     fileprivate func focusedRow(_ id: String) -> some View {
         modifier(FocusedRowModifier(id: id))
+    }
+}
+
+extension View {
+    /// Playback runs left to right in every language, as in Music: transport
+    /// keys, seek bars and anything a drag's physical position is read off.
+    func leftToRightAlways() -> some View {
+        environment(\.layoutDirection, .leftToRight)
     }
 }

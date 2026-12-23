@@ -244,6 +244,7 @@ struct PlaybackPill: View {
 
                 partyButton
             }
+            .leftToRightAlways()
             .foregroundStyle(.primary)
 
             MacNowPlayingSlot(
@@ -272,11 +273,9 @@ struct PlaybackPill: View {
                 if !controller.hideVolumeBar {
                     volumeButton
                 }
-                AirPlayRouteButton()
-                    .frame(width: 20, height: 20)
+                OutputPickerButton()
+                    .buttonStyle(.plain)
                     .frame(width: 32, height: 32)
-                    .help("AirPlay")
-                    .accessibilityLabel("AirPlay")
             }
         }
         .padding(.horizontal, 14)
@@ -351,8 +350,14 @@ struct PlaybackPill: View {
     /// The speaker glyph for the current volume: slash at zero, one wave
     /// below half, two waves above.
     private var speakerIcon: String {
-        guard controller.volume > 0 else { return "speaker.slash.fill" }
-        return controller.volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
+        #if os(macOS)
+        if controller.dacVolumeActive && controller.dacVolumeMuted {
+            return "speaker.slash.fill"
+        }
+        #endif
+        let level = controller.sliderVolume
+        guard level > 0 else { return "speaker.slash.fill" }
+        return level < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
     }
 
     /// Speaker button carrying the volume popover. Hover reveals the popover
@@ -375,10 +380,12 @@ struct PlaybackPill: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(controller.volume == 0 ? .secondary : .primary)
-        .help("Volume")
+        .foregroundStyle(controller.sliderVolume == 0 ? .secondary : .primary)
+        .disabled(controller.volumeSliderDisabled)
+        .help(controller.volumeSliderDisabledReason ?? String(localized: "Volume"))
         .accessibilityLabel("Volume")
-        .accessibilityValue("\(Int(controller.volume * 100)) percent")
+        .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
+        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
         .onHover { hovering in
             volumeButtonHovering = hovering
             if hovering {
@@ -409,17 +416,19 @@ struct PlaybackPill: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help(controller.volume == 0 ? "Unmute" : "Mute")
-            .accessibilityLabel(controller.volume == 0 ? "Unmute" : "Mute")
+            .disabled(controller.volumeSliderDisabled)
+            .help(muteHelpText)
+            .accessibilityLabel(muteHelpText)
 
             PillSlider(
                 volume: Binding(
-                    get: { controller.volume },
-                    set: { controller.volume = $0 }
+                    get: { controller.sliderVolume },
+                    set: { controller.sliderVolume = $0 }
                 ),
                 showsLeadingIcon: false
             )
             .frame(width: 120)
+            .disabled(controller.volumeSliderDisabled)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -433,9 +442,26 @@ struct PlaybackPill: View {
         }
     }
 
+    private var muteHelpText: String {
+        #if os(macOS)
+        if controller.dacVolumeActive {
+            return controller.dacVolumeMuted || controller.dacVolumeLevel == 0
+                ? String(localized: "Unmute") : String(localized: "Mute")
+        }
+        #endif
+        return controller.sliderVolume == 0 ? String(localized: "Unmute") : String(localized: "Mute")
+    }
+
     /// Mute restores the volume the slider sat at before it was muted, so
-    /// unmuting never blasts full scale.
+    /// unmuting never blasts full scale. While bit-perfect output owns the
+    /// device the DAC's own mute (or its minimum level) is used instead.
     private func toggleMute() {
+        #if os(macOS)
+        if controller.dacVolumeActive && !CastManager.shared.isCasting {
+            controller.toggleDacMute()
+            return
+        }
+        #endif
         if controller.volume > 0 {
             lastAudibleVolume = controller.volume
             controller.volume = 0
@@ -846,6 +872,7 @@ struct PlaybackPill: View {
                 partyButton.frame(width: 40, height: 40)
             }
         }
+        .leftToRightAlways()
         .foregroundStyle(.primary)
     }
 
@@ -901,6 +928,7 @@ struct PlaybackPill: View {
             .disabled(!controller.canPlayNext || PartyStore.shared.state.controlsLocked)
             .accessibilityLabel("Next")
         }
+        .leftToRightAlways()
         .foregroundStyle(.primary)
     }
 
@@ -1043,6 +1071,7 @@ private struct SlotSeekLine: View {
             )
         }
         .frame(height: 8)
+        .leftToRightAlways()
     }
 }
 #endif
@@ -1090,6 +1119,7 @@ struct PillSlider: View {
             }
             .frame(height: 14)
         }
+        .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel("Volume")
         .accessibilityValue("\(Int(volume * 100)) percent")

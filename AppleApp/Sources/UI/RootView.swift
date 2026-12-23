@@ -80,8 +80,10 @@ struct RootView: View {
         shell
         #if os(iOS)
         .songInfoSheetHost(active: !appModel.nowPlayingPresented)
+        .playlistPickerHost(active: !appModel.nowPlayingPresented)
         #else
         .songInfoSheetHost()
+        .playlistPickerHost()
         #endif
         .environment(\.rowSelection, rowSelection)
         .task {
@@ -130,12 +132,6 @@ struct RootView: View {
             #if os(macOS)
             .frame(minWidth: 720, minHeight: 640)
             #endif
-        }
-        .sheet(item: Binding(
-            get: { appModel.playlistPicker },
-            set: { appModel.playlistPicker = $0 }
-        )) { req in
-            PlaylistPickerView(request: req)
         }
         #if os(iOS)
         .sheet(isPresented: Binding(
@@ -343,7 +339,7 @@ struct RootView: View {
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button { appModel.settingsPresented = false } label: {
-                                    Label("Back", systemImage: "chevron.left")
+                                    Label("Back", systemImage: "chevron.backward")
                                 }
                             }
                         }
@@ -1534,6 +1530,8 @@ private struct PlayerNavigationStack: View {
                     }
                 }
         }
+        // On the stack, so pages pushed over the player can raise it too.
+        .playlistPickerHost()
     }
 }
 

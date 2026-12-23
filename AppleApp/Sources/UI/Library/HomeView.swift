@@ -57,9 +57,15 @@ struct HomeView: View {
                 }
                 .refreshable {
                     if chipState.selected != nil { await chipState.refresh() }
-                    else { await loadFeed(force: true) }
+                    else {
+                        HomeLocalRowsStore.shared.invalidate()
+                        await loadFeed(force: true)
+                    }
                 }
-                .onChange(of: auth.sessionEpoch) { chipState.clear() }
+                .onChange(of: auth.sessionEpoch) {
+                    chipState.clear()
+                    HomeLocalRowsStore.shared.clear()
+                }
                 .onChange(of: feed.chips) { _, chips in
                     if let selected = chipState.selected, !chips.contains(selected) { chipState.clear() }
                 }
@@ -88,6 +94,10 @@ struct HomeView: View {
                     // difference between "nothing happened" and "this feed is
                     // from this morning".
                     if let message { toast.show(message) }
+                }
+                .onChange(of: appModel.appLanguage) {
+                    chipState.clear()
+                    Task { await loadFeed(force: true) }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     // Back from the background: Recents catches up with plays
@@ -138,7 +148,8 @@ struct HomeView: View {
         return HomeLayout.naturalSections(
             shelves: shelves,
             showsTopPicks: !store.picks.isEmpty || store.isLoading,
-            showsFindYourMood: true
+            showsFindYourMood: true,
+            localRows: HomeLocalRowsStore.shared.rows
         )
     }
 

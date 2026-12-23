@@ -100,32 +100,31 @@ extension NowPlayingView {
         if !controller.hideVolumeBar {
             ToolbarItem(placement: .primaryAction) {
                 ToolbarVolumeSlider(volume: Binding(
-                    get: { controller.volume },
-                    set: { controller.volume = $0 }
+                    get: { controller.sliderVolume },
+                    set: { controller.sliderVolume = $0 }
                 ))
-                .help("Volume")
+                .disabled(controller.volumeSliderDisabled)
+                .help(controller.volumeSliderDisabledReason ?? String(localized: "Volume"))
             }
         }
 
         if #available(macOS 26.0, *) {
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                AirPlayRouteButton()
-                    .frame(width: 22, height: 22)
+                OutputPickerButton()
+                    .buttonStyle(.plain)
                     .frame(width: 32, height: 32)
                     .glassEffect(.regular, in: Circle())
-                    .help("AirPlay")
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarSpacer(.fixed, placement: .primaryAction)
             MacWindowControls()
         } else {
             ToolbarItem(placement: .primaryAction) {
-                AirPlayRouteButton()
-                    .frame(width: 22, height: 22)
+                OutputPickerButton()
+                    .buttonStyle(.plain)
                     .frame(width: 32, height: 32)
                     .background(.ultraThinMaterial, in: Circle())
-                    .help("AirPlay")
             }
             MacWindowControls()
         }
@@ -151,7 +150,7 @@ extension NowPlayingView {
         Button {
             appModel.nowPlayingPresented = false
         } label: {
-            Image(systemName: "chevron.left")
+            Image(systemName: "chevron.backward")
                 // Size the label so the whole visible button receives clicks.
                 .frame(width: 32, height: 32)
                 .contentShape(Circle())

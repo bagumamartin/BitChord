@@ -83,7 +83,7 @@ struct AccountProfileSheet: View {
                         HStack {
                             Label("Settings", systemImage: "gearshape")
                             Spacer()
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .scaledFont(size: 13, weight: .semibold)
                                 .foregroundStyle(.tertiary)
                                 .accessibilityHidden(true)
@@ -105,7 +105,7 @@ struct AccountProfileSheet: View {
                         Button(role: .destructive) {
                             showingSignOutConfirm = true
                         } label: {
-                            Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                            Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.forward")
                                 .foregroundStyle(.red)
                         }
                     }
@@ -252,7 +252,7 @@ struct AccountProfileSheet: View {
         return Button {
             auth.select(accountId: account.id, profileId: profile.id)
             #if os(iOS)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Haptics.play(.tap)
             #endif
         } label: {
             HStack(spacing: 12) {
@@ -355,7 +355,7 @@ struct TopBarAccountButton: View {
                 Button(role: .destructive) {
                     auth.signOut()
                 } label: {
-                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.forward")
                 }
             } else {
                 Button {
@@ -454,6 +454,7 @@ struct ProfileCircleButtonStyle: ButtonStyle {
 /// An account's avatar, which opens the selector and steps between identities on
 /// a swipe. The compact control upstream puts on every visible account avatar.
 struct AccountAvatarButton: View {
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(AuthController.self) private var auth
     @Environment(PlaybackController.self) private var controller
     @Environment(AppModel.self) private var appModel
@@ -491,7 +492,7 @@ struct AccountAvatarButton: View {
             DragGesture(minimumDistance: 24)
                 .onEnded { value in
                     guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    auth.stepProfile(forward: value.translation.width < 0)
+                    auth.stepProfile(forward: (value.translation.width < 0) != (layoutDirection == .rightToLeft))
                 }
         )
     }
@@ -615,8 +616,8 @@ struct PageHistoryButtons: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            button("chevron.left", "Back", key: "[", enabled: navigator.canGoBack) { navigator.goBack() }
-            button("chevron.right", "Forward", key: "]", enabled: navigator.canGoForward) { navigator.goForward() }
+            button("chevron.backward", "Back", key: "[", enabled: navigator.canGoBack) { navigator.goBack() }
+            button("chevron.forward", "Forward", key: "]", enabled: navigator.canGoForward) { navigator.goForward() }
         }
     }
 

@@ -123,6 +123,10 @@ struct LibraryLandingView: View {
             downloadStore.refresh()
             await loadShelves()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .historyItemRemoved)) { note in
+            guard let videoId = note.userInfo?["videoId"] as? String else { return }
+            historySongs.removeAll { $0.videoId == videoId }
+        }
     }
 
     private var signedInPrompt: some View {

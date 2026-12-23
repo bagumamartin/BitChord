@@ -439,7 +439,7 @@ final class ConnectManager {
             }
         case .volume:
             if let volume = control.volume {
-                controller.volume = min(max(volume, 0), 1)
+                controller.setRemoteVolume(volume)
             }
         case .repeatMode:
             if let repeatMode = control.repeatMode {
@@ -562,7 +562,7 @@ final class ConnectManager {
             track: connectTrack(current),
             positionMs: positionMs,
             durationMs: Int(controller.duration * 1000),
-            volume: controller.volume,
+            volume: controller.sliderVolume,
             repeatMode: connectRepeat(controller.repeatMode),
             shuffle: controller.shuffleEnabled
         )
@@ -645,7 +645,7 @@ final class ConnectManager {
             track: connectTrack(current),
             positionMs: Int(controller.playbackPosition * 1000),
             durationMs: Int(controller.duration * 1000),
-            volume: controller.volume,
+            volume: controller.sliderVolume,
             repeatMode: connectRepeat(controller.repeatMode),
             shuffle: controller.shuffleEnabled,
             rate: controller.playbackRate == 1 ? nil : controller.playbackRate

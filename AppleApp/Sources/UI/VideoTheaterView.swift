@@ -98,6 +98,7 @@ struct VideoTheaterView: View {
                         }
                         .font(.caption)
                     }
+                    .leftToRightAlways()
                 }
                 .foregroundStyle(.white)
                 .padding(24)

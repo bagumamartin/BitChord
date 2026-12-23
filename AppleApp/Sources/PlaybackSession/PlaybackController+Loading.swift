@@ -14,6 +14,10 @@ import AppKit
 extension PlaybackController {
     func loadCurrent(_ index: Int, startAt: Double? = nil, refreshAutoplay: Bool = true, freshResolution: Bool = false, reuseCurrentSource: Bool = false, preservePlaybackIntent: Bool = false) {
         guard queue.indices.contains(index) else { return }
+        if CastManager.shared.isCasting {
+            loadOnReceiver(index, startAt: startAt ?? 0, refreshAutoplay: refreshAutoplay)
+            return
+        }
         let shouldResumePlayback = state == .playing || (state == .buffering && !holdAfterLoad)
         startEngineIfNeeded()
         let engineStartupTask = self.engineStartupTask

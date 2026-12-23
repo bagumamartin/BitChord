@@ -97,6 +97,7 @@ struct SettingsView: View {
     @State var language = PlatformSettings.shared.getString(key: "app_language", default: "")
     @State var spotifyCookie = PlatformSettings.shared.getString(key: "spotify_spdc_token", default: "")
     @State var replayGenres = PlatformSettings.shared.getBoolean(key: "replay_genres", default: true)
+    @State var hapticFeedback = PlatformSettings.shared.getBoolean(key: "haptic_feedback_enabled", default: true)
     @State var cacheLimitMB = SettingsView.cacheLimitMegabytes()
     @State var cacheUnlimited = SettingsView.cacheIsUnlimited()
     @AppStorage(SettingsDeepLink.requestKey) var requestedSettingsPage = ""
@@ -237,6 +238,7 @@ struct SettingsView: View {
             automixPerf: $automixPerf,
             skipSilence: $skipSilence,
             playbackSpeed: $playbackSpeed,
+            hapticFeedback: $hapticFeedback,
             onAutomixEnabled: {
                 if appModel.mayAskForAutomixModels() { offerModelsSheet = true }
             }
@@ -515,7 +517,7 @@ struct SettingsView: View {
                 Text(LocalizedStringKey(section.title))
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .scaledFont(size: 13, weight: .semibold)
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)

@@ -315,7 +315,10 @@ extension PlaybackController {
         // re-plans the same pair up to twelve times as the files grow.
         let transitionPair = TransitionPair(outgoing: outgoingId ?? "", incoming: nextId)
         let engine = self.engine
-        let automix = automixEnabled
+        // Under Karaoke nothing is mixed (upstream): the Automix plan is
+        // skipped while Karaoke is on, and comes back when it goes off. The
+        // listener's automixEnabled preference itself is never touched.
+        let automix = automixEnabled && !karaokeEnabled
         let allowMusicUnderstanding = automixPerformanceMode != "EFFICIENT"
         // The *file* the engine opened, not `current.source` — which for a
         // YouTube track is `yt:<videoId>` and not something the planner can

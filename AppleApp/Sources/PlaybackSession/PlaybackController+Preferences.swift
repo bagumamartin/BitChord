@@ -52,8 +52,14 @@ extension PlaybackController {
     /// Bypassed entirely in bit-perfect mode.
     func updateSingLevel(_ level: Float) {
         let clamped = level.isFinite ? min(max(level, 0), 1) : 0
-        try? engine.setSingLevel(level: clamped)
         singLevel = clamped
+        applySingToEngine()
+    }
+
+    /// Karaoke turns the voice down itself; Sing on top of it would take the
+    /// middle of the drums and bass with it. The level is kept for after.
+    func applySingToEngine() {
+        try? engine.setSingLevel(level: karaokeEnabled ? 0 : singLevel)
     }
 
     func updateSkipSilence(enabled: Bool) {

@@ -51,8 +51,12 @@ struct TopPick: Codable, Hashable, Identifiable {
     var seedArtist: String = ""
     /// A mood category's params, for a mood card.
     var moodParams: String?
-    /// The mood's display name.
+    /// The mood's identifier: a FindYourMood rawValue for new picks, or a
+    /// HomeMood display name on rows stored by the previous port.
     var moodName: String = ""
+    /// The listener's own genres, as hints steering a mood station toward
+    /// their scene. Port of upstream TopPick.hints.
+    var moodGenreHints: [String]? = nil
     /// The artist a release or artist card is billed under.
     /// Optional so rows written by the previous port remain decodable.
     var artistName: String? = nil
@@ -87,12 +91,37 @@ struct TopPick: Codable, Hashable, Identifiable {
     }
 
     /// The line under the title, in the language in use now.
-    var displaySubtitle: String { mood?.line ?? subtitle }
+    var displaySubtitle: String {
+        if let fym = findYourMood { return fym.line }
+        if let hm = homeMood { return hm.line }
+        return subtitle
+    }
 
-    /// The mood behind a mood card.
-    var mood: HomeMood? {
+    /// The mood behind a mood card, from the full Find Your Mood set. New
+    /// picks store the rawValue; rows stored by the previous port carry a
+    /// HomeMood display name, which is matched as a fallback.
+    var findYourMood: FindYourMood? {
+        guard kind == .mood else { return nil }
+        if let direct = FindYourMood.allCases.first(where: { $0.rawValue == moodName }) {
+            return direct
+        }
+        // Backward compatibility: a stored HomeMood display name ("Energize",
+        // "Feel Good", ...) maps to the FindYourMood case with the same rawValue.
+        if let hm = HomeMood.allCases.first(where: { $0.displayName == moodName }) {
+            return FindYourMood(rawValue: hm.rawValue)
+        }
+        return nil
+    }
+
+    /// The mood behind a mood card, in the old seven-mood set. Kept so rows
+    /// stored by the previous port still decode and draw.
+    var homeMood: HomeMood? {
         kind == .mood ? HomeMood.allCases.first { $0.displayName == moodName } : nil
     }
+
+    /// The mood behind a mood card. Prefers the full FindYourMood set; falls
+    /// back to HomeMood for rows stored by the previous port.
+    var mood: HomeMood? { homeMood }
 }
 
 // MARK: - Mood categories
@@ -170,10 +199,12 @@ enum HomeMood: String, CaseIterable, Codable {
 
 /// A mood at random, leaning on the hour: most of the time one that suits it
 /// (Focus mid-morning, Love late in the evening), sometimes any of them.
+/// Uses the full Find Your Mood set — all 28 values, not just the seven core
+/// moods — as upstream's `moodFor` draws from the full TopPickMood enum.
 /// Port of upstream `moodFor` (TopPicks.kt).
-func moodForToday(now: Date = Date(), random: inout some RandomNumberGenerator) -> HomeMood {
+func moodForToday(now: Date = Date(), random: inout some RandomNumberGenerator) -> FindYourMood {
     let hour = Calendar.current.component(.hour, from: now)
-    let suited: [HomeMood]
+    let suited: [FindYourMood]
     switch hour {
     case 5...8:   suited = [.energy, .feelGood, .focus]
     case 9...11:  suited = [.focus, .feelGood, .energy]
@@ -185,7 +216,7 @@ func moodForToday(now: Date = Date(), random: inout some RandomNumberGenerator) 
     if Double.random(in: 0..<1, using: &random) < 0.7 {
         return suited.randomElement(using: &random) ?? .feelGood
     }
-    return HomeMood.allCases.randomElement(using: &random) ?? .feelGood
+    return FindYourMood.allCases.randomElement(using: &random) ?? .feelGood
 }
 
 // MARK: - Builder
@@ -204,11 +235,19 @@ func moodForToday(now: Date = Date(), random: inout some RandomNumberGenerator) 
 enum TopPicksBuilder {
 
     /// How many picks the row carries at most.
-    private static let maxPicks = 6
+    private static let maxPicks = 8
     /// How many artist pages get fetched — and so can supply a card.
     private static let artistCount = 3
     /// How far down the listener's chart those artists are drawn from.
     private static let artistPool = 10
+
+    // Affinity: the long memory of what the listener actually plays, decayed
+    // each build so a burst fades and steady taste stays. Port of upstream
+    // TopPicks.kt AFFINITY_DECAY / AFFINITY_WEIGHT / AFFINITY_LIMIT.
+    private static let affinityDecay = 0.6
+    private static let affinityWeight = 1.5
+    private static let affinityLimit = 200
+    private static let playsCap = 50
 
     private struct ArtistCandidate: Hashable {
         let name: String
@@ -248,17 +287,32 @@ enum TopPicksBuilder {
     /// artists and releases win when available, but stations and the mood are
     /// not dropped just because they were shown before; that is what used to
     /// leave a row with only two cards on a sparse feed.
+    /// What one build produces: the row, plus the learned affinity the next
+    /// build reads. Port of upstream `TopPicks.Build`.
+    struct BuildResult {
+        let picks: [TopPick]
+        let affinity: [String: Double]
+    }
+
     static func build(
         shelves: [FeedShelf],
         history: [YouTubeSong],
         recent: [String] = [],
+        affinity: [String: Double] = [:],
         now: Date = Date()
-    ) async -> [TopPick] {
+    ) async -> BuildResult {
         var rng = SystemRandomNumberGenerator()
         let shown = Set(recent)
-        let local = ListeningStore.shared.summary(includeGenres: false)
+        // This month's Replay chart: the app's own taste signal, second to the
+        // account's history when signed in and all there is signed out. Port
+        // of upstream `localTaste` (MainViewModel.kt).
+        let month = ListeningStore.shared.summary(period: .thisMonth, includeGenres: true)
+        let local = month
         let mixes = await loadMixes(shelves: shelves)
-        let ranked = rankArtists(history: history, shelves: shelves, local: local)
+        // Learn first, then rank against what was learned, so today's listening
+        // moves the row even when the history request came back empty.
+        let learned = updateAffinity(previous: affinity, history: history, local: local)
+        let ranked = rankArtists(history: history, shelves: shelves, local: local, affinity: learned)
         let recentArtists = Set(recent.compactMap { signature -> String? in
             guard signature.hasPrefix("artist:") else { return nil }
             return String(signature.dropFirst("artist:".count))
@@ -287,7 +341,7 @@ enum TopPicksBuilder {
         }
         let cards: [TopPick?] = [
             personalStation(mixes: mixes, history: history, shelves: shelves, local: local, artists: artists),
-            moodPick(now: now, random: &rng),
+            moodPick(now: now, local: local, random: &rng),
             artists.first.flatMap { andSimilar($0) },
             artists.dropFirst().first.flatMap { featured($0) },
             mixes["new release"].map { newReleaseMix($0) },
@@ -295,23 +349,69 @@ enum TopPicksBuilder {
             discoveryStation(mixes: mixes, artists: artists, history: history, shelves: shelves, local: local),
         ]
         let rest = onePerArtist(cards: cards, preUsed: preUsed).shuffled(using: &rng)
-        return Array(([lead].compactMap { $0 } + rest).prefix(maxPicks))
+        let picks = Array(([lead].compactMap { $0 } + rest).prefix(maxPicks))
+        return BuildResult(picks: picks, affinity: learned)
+    }
+
+    /// The next build's affinity map: yesterday's scores decayed, then each
+    /// artist in [history] credited by recency and each artist in the local
+    /// chart credited by position and play count. Port of upstream
+    /// `updateAffinity` (TopPicks.kt).
+    ///
+    /// Decaying before crediting is what makes it learn rather than total: a
+    /// month of steady listening stays near the top, a burst of one album fades
+    /// back over a few builds, and the row follows.
+    static func updateAffinity(
+        previous: [String: Double],
+        history: [YouTubeSong],
+        local: ReplaySummary
+    ) -> [String: Double] {
+        var next: [String: Double] = [:]
+        for (id, score) in previous {
+            if id.hasPrefix("UC"), score > 0 {
+                next[id] = score * affinityDecay
+            }
+        }
+        for (index, song) in history.enumerated() {
+            guard let id = song.artistId, id.hasPrefix("UC") else { continue }
+            let recency = 1.0 - Double(index) / Double(max(history.count, 1))
+            next[id] = (next[id] ?? 0) + 1.0 + recency * 0.75
+        }
+        for (index, artist) in local.artists.enumerated() {
+            guard let id = artist.browseId, id.hasPrefix("UC") else { continue }
+            let position = Double(local.artists.count - index)
+            let plays = Double(min(artist.plays, playsCap))
+            next[id] = (next[id] ?? 0) + position * 0.5 + plays * 0.2
+        }
+        return next
+            .filter { $0.value > 0.01 }
+            .sorted { $0.value > $1.value }
+            .prefix(affinityLimit)
+            .reduce(into: [String: Double]()) { $0[$1.key] = $1.value }
     }
 
     /// Home's mixes first, then the Mixed for You page when Home did not carry
     /// any. This is the same fallback as Android's `findMixes` and gives a
     /// signed-in account its stations even on a sparse Home response.
     private static func loadMixes(shelves: [FeedShelf]) async -> [String: ShelfCard] {
-        let onHome = findMixes(in: shelves)
+        // Which mix is which is only in its English name.
+        var names: [String: String] = [:]
+        if Innertube.shared.currentLanguage != "en" {
+            let english = (try? await InnertubeFeed.shared.inEnglish(mixes: true)) ?? []
+            for card in english.flatMap(\.items) {
+                if let id = card.browseId { names[id.removePrefix("VL")] = card.title }
+            }
+        }
+        let onHome = findMixes(in: shelves, names: names)
         if onHome.count == 3 { return onHome }
         let madeForYou = (try? await InnertubeFeed.shared.madeForYou()) ?? []
-        return onHome.merging(findMixes(in: madeForYou)) { current, _ in current }
+        return onHome.merging(findMixes(in: madeForYou, names: names)) { current, _ in current }
     }
 
     /// The account's mixes, by the kind their title names. All of them are
-    /// `RDTMAK…` playlists, so the id says "a mix" but not which; the title
-    /// does, in English.
-    private static func findMixes(in shelves: [FeedShelf]) -> [String: ShelfCard] {
+    /// `RDTMAK…` playlists, so the id says "a mix" but not which. `names` holds
+    /// the English titles by id, where the page itself is in another language.
+    private static func findMixes(in shelves: [FeedShelf], names: [String: String]) -> [String: ShelfCard] {
         let all = shelves.flatMap { $0.items }.filter { item in
             guard let browseId = item.browseId else { return false }
             return browseId.removePrefix("VL").hasPrefix("RDTMAK")
@@ -319,7 +419,7 @@ enum TopPicksBuilder {
         guard !all.isEmpty else { return [:] }
         var found: [String: ShelfCard] = [:]
         for item in all {
-            let title = item.title.lowercased()
+            let title = (item.browseId.flatMap { names[$0.removePrefix("VL")] } ?? item.title).lowercased()
             let kind: String?
             if title.contains("supermix") { kind = "supermix" }
             else if title.contains("discover") { kind = "discover" }
@@ -331,13 +431,14 @@ enum TopPicksBuilder {
         return found
     }
 
-    /// Rank channel-backed artists from history, the local Replay chart, and
-    /// Home's own artist cards. A bare name is not enough: a card needs a UC
-    /// page to open and a real seed or catalogue to play.
+    /// Rank channel-backed artists from history, the local Replay chart, Home's
+    /// own artist cards, and learned affinity. A bare name is not enough: a
+    /// card needs a UC page to open and a real seed or catalogue to play.
     private static func rankArtists(
         history: [YouTubeSong],
         shelves: [FeedShelf],
-        local: ReplaySummary
+        local: ReplaySummary,
+        affinity: [String: Double] = [:]
     ) -> [ArtistCandidate] {
         struct Scored {
             let candidate: ArtistCandidate
@@ -368,11 +469,22 @@ enum TopPicksBuilder {
         // signal when there is no account history, just as Android's LocalTaste.
         for (index, artist) in local.artists.enumerated() {
             let position = Double(local.artists.count - index)
-            let plays = Double(min(artist.plays, 50))
+            let plays = Double(min(artist.plays, playsCap))
             credit(artist.browseId, artist.name, artist.art, position * 0.5 + plays * 0.2)
         }
         for item in shelves.flatMap({ $0.items }) {
             credit(item.browseId, item.title, item.thumbnailUrl, 0.35)
+        }
+        // Affinity is the long memory: built from past history and charts,
+        // decayed each build, and only reinforces artists still present in one
+        // of today's signals.
+        if !affinity.isEmpty {
+            for (id, var scored) in scores {
+                if let bonus = affinity[id], bonus > 0 {
+                    scored.score += bonus * affinityWeight
+                    scores[id] = scored
+                }
+            }
         }
         return scores.values.sorted { $0.score > $1.score }.map { $0.candidate }
     }
@@ -492,15 +604,21 @@ enum TopPicksBuilder {
         return nil
     }
 
-    private static func moodPick(now: Date, random: inout some RandomNumberGenerator) -> TopPick {
+    /// A mood at random, leaning on the hour, from the full Find Your Mood set
+    /// (all 28 values, not just the seven core moods). The listener's own
+    /// genres ride along as hints so the station steers toward their scene.
+    /// Port of upstream `moodPick` (TopPicks.kt).
+    private static func moodPick(now: Date, local: ReplaySummary, random: inout some RandomNumberGenerator) -> TopPick {
         let mood = moodForToday(now: now, random: &random)
+        let genreHints = local.genres.prefix(3).map { $0.name.lowercased() }
         return TopPick(
             kind: .mood,
             title: mood.displayName.localizedLabel,
             subtitle: mood.line,
             eyebrow: String(localized: "Mood for You"),
             moodParams: mood.params,
-            moodName: mood.displayName
+            moodName: mood.rawValue,
+            moodGenreHints: genreHints.isEmpty ? nil : Array(genreHints)
         )
     }
 
@@ -682,7 +800,7 @@ enum TopPicksBuilder {
             let subtitle = item.subtitle ?? ""
             candidates.append(Candidate(
                 year: yearOf(subtitle),
-                single: subtitle.range(of: "\\b(Single|EP)\\b", options: .regularExpression) != nil,
+                single: subtitleParts(subtitle).contains { ["single", "ep"].contains(PageWords.shared.kind(segment: $0)) },
                 card: item,
                 artist: artist,
                 artistBrowseId: artistBrowseId,
@@ -729,13 +847,17 @@ enum TopPicksBuilder {
 
     private static func artistFromSubtitle(_ subtitle: String?) -> String {
         // Home writes "Album • Artist": the kind of release comes first.
-        let parts = (subtitle ?? "").components(separatedBy: "•")
+        subtitleParts(subtitle ?? "").first { !PageWords.shared.isRelease(segment: $0) } ?? ""
+    }
+
+    private static func subtitleParts(_ subtitle: String) -> [String] {
+        subtitle.components(separatedBy: "•")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return parts.first { !$0.isEmpty && !["Album", "Single", "EP"].contains($0) } ?? ""
+            .filter { !$0.isEmpty }
     }
 
     private static func yearOf(_ subtitle: String) -> Int {
-        guard let regex = try? NSRegularExpression(pattern: "\\b(19|20)\\d{2}\\b"),
+        guard let regex = try? NSRegularExpression(pattern: "(?<!\\d)(19|20)\\d{2}(?!\\d)"),
               let match = regex.matches(in: subtitle, range: NSRange(subtitle.startIndex..., in: subtitle)).last,
               let range = Range(match.range, in: subtitle) else { return 0 }
         return Int(subtitle[range]) ?? 0
@@ -764,7 +886,16 @@ private extension String {
 final class TopPicksStore {
     static let shared = TopPicksStore()
 
-    private static let storeKey = "home_top_picks_v2"
+    /// Bumped to v3: the stored row now carries learned affinity, and the key
+    /// includes the app language so a row built for one language is never
+    /// painted over another language's feed.
+    private static let storeKeyPrefix = "home_top_picks_v3"
+
+    private static var storeKey: String {
+        let lang = PlatformSettings.shared.getString(key: "app_language", default: "")
+        let tag = lang.isEmpty ? Locale.autoupdatingCurrent.identifier : lang
+        return "\(storeKeyPrefix):\(tag)"
+    }
 
     private(set) var picks: [TopPick] = []
     private(set) var isLoading = false
@@ -783,6 +914,9 @@ final class TopPicksStore {
         let slot: String
         let picks: [TopPick]
         let recent: [String]
+        /// Learned artist affinity, decayed each build. Optional so rows
+        /// stored before affinity existed still decode.
+        let affinity: [String: Double]?
     }
 
     private init() { loadStored() }
@@ -803,20 +937,22 @@ final class TopPicksStore {
         slotShown = stored.slot
     }
 
-    private func persist(_ picks: [TopPick], recent: [String]) {
-        let stored = Stored(slot: slot(), picks: picks, recent: recent)
+    private func persist(_ picks: [TopPick], recent: [String], affinity: [String: Double]) {
+        let stored = Stored(slot: slot(), picks: picks, recent: recent, affinity: affinity)
         if let data = try? JSONEncoder().encode(stored),
            let json = String(data: data, encoding: .utf8) {
             PlatformSettings.shared.putString(key: Self.storeKey, value: json)
         }
     }
 
-    private func storedRecent() -> [String] {
+    private func storedMemory() -> (recent: [String], affinity: [String: Double]) {
         let json = PlatformSettings.shared.getString(key: Self.storeKey, default: "")
         guard !json.isEmpty,
               let data = json.data(using: .utf8),
-              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return [] }
-        return stored.recent
+              let stored = try? JSONDecoder().decode(Stored.self, from: data) else {
+            return ([], [:])
+        }
+        return (stored.recent, stored.affinity ?? [:])
     }
 
     /// Loads the row: paints the stored one first, then rebuilds when the
@@ -842,9 +978,15 @@ final class TopPicksStore {
         if picks.isEmpty { isLoading = true }
         defer { isLoading = false }
 
-        let recent = storedRecent()
+        let memory = storedMemory()
         let songs = await history()
-        let built = await TopPicksBuilder.build(shelves: shelves, history: songs, recent: recent)
+        let result = await TopPicksBuilder.build(
+            shelves: shelves,
+            history: songs,
+            recent: memory.recent,
+            affinity: memory.affinity
+        )
+        let built = result.picks
         guard !built.isEmpty else { return }
         picks = built
         slotShown = currentSlot
@@ -866,10 +1008,10 @@ final class TopPicksStore {
             guard let id = pick.artistBrowseId, !id.isEmpty else { return nil }
             return "artist:\(id)"
         }
-        let remembered = (signatures + artistSignatures + recent).reduce(into: [String]()) { result, signature in
+        let remembered = (signatures + artistSignatures + memory.recent).reduce(into: [String]()) { result, signature in
             if !result.contains(signature) { result.append(signature) }
         }
-        persist(built, recent: Array(remembered.prefix(60)))
+        persist(built, recent: Array(remembered.prefix(60)), affinity: result.affinity)
     }
 
     /// Called when the app comes back to the foreground: if the clock has
@@ -1047,29 +1189,100 @@ private struct TopPickButton: View {
         )
     }
 
-    /// Fetches a mix playlist's songs and plays them shuffled, the way
-    /// upstream's station cards do.
+    /// A Made for You station that sounds different on every tap. Port of
+    /// upstream `freshStation` (TopPicks.kt): a random 30 of the mix, blended
+    /// with the radios of 3 random seeds from the last 40 history songs, the
+    /// whole thing shuffled to 60. A discovery station drops everything in
+    /// the history and the seed artist.
+    ///
+    /// The mix, the history and the radios are fetched concurrently — a tap
+    /// should not wait for three sequential round-trips. If the mix request
+    /// fails but there are history seeds, the radios still play.
     private func playMix(_ pick: TopPick, browseId: String) async {
         loading = true
         defer { loading = false }
-        do {
-            let page = try await InnertubeDetail.shared.browse(browseId: browseId)
-            let excluded = Set(pick.excludeVideoIds ?? [])
-            let filtered = page.songs.filter { !excluded.contains($0.videoId) }
-            // Android keeps a station usable when filtering leaves fewer than
-            // twelve tracks; an unfiltered real mix beats a dead card.
-            let useUnfiltered = pick.kind == .discoveryStation && filtered.count < 12 && !page.songs.isEmpty
-            let entries = (useUnfiltered ? page.songs : filtered).map { $0.asEntry(fallbackArt: page.thumbnailUrl) }
-            guard !entries.isEmpty else {
-                toast.show(String(localized: "This mix is empty right now"))
-                return
+
+        let discovery = pick.kind == .discoveryStation
+
+        // Fetch the mix and the history concurrently, as upstream's
+        // coroutineScope does. The mix is the core; the history supplies both
+        // the radio seeds and the discovery exclusion set.
+        async let mixPage: DetailPageModel? = try? await InnertubeDetail.shared.browse(browseId: browseId)
+        async let history: [YouTubeSong] = (try? await InnertubeFeed.shared.history()) ?? []
+
+        let historySongs = await history
+        let seeds = Array(historySongs.prefix(40).shuffled().prefix(3))
+
+        // Radios fetch concurrently with the mix, sequentially within
+        // themselves (three seeds; the parallelism that matters is mix ∥
+        // history ∥ radios, not radio ∥ radio).
+        async let radioResults: [DetailPageModel.SongPayload] = {
+            var all: [DetailPageModel.SongPayload] = []
+            for seed in seeds {
+                all.append(contentsOf: await PlaylistSuggestions.radio(videoId: seed.videoId))
             }
-            let title = pick.title.isEmpty ? String(localized: "Station") : pick.title
-            controller.play(entries, context: title, contextID: browseId, shuffleRequested: true, shuffleStart: true)
-        } catch {
-            AuthController.reportIfSessionExpired(error)
-            toast.show(String(localized: "Couldn't play this mix"))
+            return all
+        }()
+
+        let mixPageResult = await mixPage
+        let mixSongs = mixPageResult?.songs ?? []
+        let around = await radioResults
+
+        // If the mix failed and there are no seeds either, there is nothing
+        // to play.
+        guard !mixSongs.isEmpty || !seeds.isEmpty else {
+            toast.show(String(localized: "This mix is empty right now"))
+            return
         }
+
+        // Discovery drops everything in the history, not only the card's
+        // exclude list — upstream: `history.mapTo(HashSet()) { it.videoId } + pick.exclude`.
+        var heard = Set<String>()
+        if discovery {
+            heard = Set(historySongs.map { $0.videoId })
+            heard.formUnion(pick.excludeVideoIds ?? [])
+        }
+        let seedArtist = discovery ? pick.artistName?.lowercased() : nil
+
+        func keep(_ song: DetailPageModel.SongPayload) -> Bool {
+            if discovery {
+                if heard.contains(song.videoId) { return false }
+                if let seedArtist, song.artist.lowercased().contains(seedArtist) { return false }
+            }
+            return true
+        }
+
+        // The mix is the core: a random 30 of it, filtered for discovery.
+        let core = mixSongs.filter(keep).shuffled().prefix(30)
+        let coreIds = Set(core.map { $0.videoId })
+
+        // Blend in the radios, de-duplicated against the core and each other.
+        var seen = coreIds
+        var extra: [DetailPageModel.SongPayload] = []
+        for song in around.shuffled() {
+            guard extra.count < 60 - core.count else { break }
+            guard keep(song), seen.insert(song.videoId).inserted else { continue }
+            extra.append(song)
+        }
+
+        var station = Array((core + extra).shuffled().prefix(60))
+
+        // Upstream's fallback, for both station kinds: below twelve tracks a
+        // filtered station is over before it got going; the whole shuffled mix
+        // beats a dead card. (The previous port had this condition inverted,
+        // so a Discovery station could play as a handful of songs.)
+        if station.count < 12, !mixSongs.isEmpty {
+            station = Array(mixSongs.shuffled().prefix(60))
+        }
+        guard !station.isEmpty else {
+            toast.show(String(localized: "This mix is empty right now"))
+            return
+        }
+
+        let art = mixPageResult?.thumbnailUrl
+        let entries = station.map { $0.asEntry(fallbackArt: art) }
+        let title = pick.title.isEmpty ? String(localized: "Station") : pick.title
+        controller.play(entries, context: title, contextID: browseId, shuffleRequested: true, shuffleStart: true)
     }
 
     /// Builds a discovery radio from the real seed and leaves out the history
@@ -1141,11 +1354,10 @@ private struct TopPickButton: View {
     }
 
     private func playMood(_ pick: TopPick) async {
-        guard let key = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }),
-              let mood = FindYourMood(rawValue: key.rawValue) else { return }
+        guard let mood = pick.findYourMood else { return }
         loading = true
         defer { loading = false }
-        await MoodStation.play(mood, controller: controller, toast: toast)
+        await MoodStation.play(mood, controller: controller, toast: toast, genreHints: pick.moodGenreHints ?? [])
     }
 }
 
@@ -1182,7 +1394,7 @@ private struct TopPickCard: View {
         if pick.kind == .featuredArtist {
             return pick.artistName ?? pick.title
         }
-        return pick.mood?.displayName.localizedLabel ?? pick.title
+        return pick.findYourMood?.displayName.localizedLabel ?? pick.title
     }
 
     var body: some View {
@@ -1272,7 +1484,7 @@ private struct TopPickCard: View {
     private var eyebrowColor: Color {
         switch pick.kind {
         case .mood:
-            if let mood = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }) {
+            if let mood = pick.findYourMood {
                 return mood.strokeColor
             }
             return .white.opacity(0.62)
@@ -1325,8 +1537,7 @@ private struct TopPickCard: View {
     /// little to leave the caption its room.
     @ViewBuilder
     private var moodArtwork: some View {
-        if let key = HomeMood.allCases.first(where: { $0.displayName == pick.moodName }),
-           let mood = FindYourMood(rawValue: key.rawValue) {
+        if let mood = pick.findYourMood {
             MoodTileArtwork(mood: mood)
                 .frame(width: cardWidth, height: cardWidth)
                 .frame(width: cardWidth, height: cardHeight, alignment: .top)

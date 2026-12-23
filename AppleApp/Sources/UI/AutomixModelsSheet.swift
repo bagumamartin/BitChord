@@ -257,6 +257,7 @@ private struct AutomixModelCard: View {
         case .beat: return String(localized: "Beat Detection")
         case .beatCoreML: return String(localized: "Accelerated Beat Detection")
         case .vocals: return String(localized: "Vocal Detection")
+        case .stems: return String(localized: "Karaoke Stems")
         }
     }
 
@@ -265,6 +266,7 @@ private struct AutomixModelCard: View {
         case .beat: return "Beat This! AI"
         case .beatCoreML: return "Core ML · Neural Engine"
         case .vocals: return "open-unmix umxhq"
+        case .stems: return "SCNet"
         }
     }
 
@@ -276,6 +278,8 @@ private struct AutomixModelCard: View {
             return String(localized: "The same Beat This! model, compiled for the Neural Engine. It falls back to the standard beat model on short tracks or if inference fails.")
         case .vocals:
             return String(localized: "Finds the singing at the start and end of each track so two vocals do not overlap during a transition.")
+        case .stems:
+            return String(localized: "Splits a song into vocals, drums, bass and other for Karaoke. Downloaded only when Karaoke is switched on.")
         }
     }
 
@@ -284,6 +288,7 @@ private struct AutomixModelCard: View {
         case .beat: return "metronome"
         case .beatCoreML: return "bolt.circle"
         case .vocals: return "waveform.badge.mic"
+        case .stems: return "mic.slash"
         }
     }
 
@@ -292,6 +297,7 @@ private struct AutomixModelCard: View {
         case .beat: return .blue
         case .beatCoreML: return .orange
         case .vocals: return .purple
+        case .stems: return .teal
         }
     }
 

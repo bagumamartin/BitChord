@@ -121,6 +121,13 @@ final class FeedLoader {
                 // Fetch the fallback mixes independently of Top Picks and of
                 // continuation paging; the end-of-feed sentinel drives paging.
                 Task { await supplementMixesIfNeeded() }
+                // Preload the first continuation page so Home is already long
+                // when the listener reaches the bottom, rather than waiting
+                // for the sentinel to appear and then fetching. The sentinel
+                // still drives subsequent pages; this only warms the first.
+                if let token = nextPage, !token.isEmpty {
+                    Task { await preloadFirstContinuation(token: token, id: id, context: context) }
+                }
             }
         } catch {
             guard requestID == id, PageSession.generation() == context.generation, !Task.isCancelled else { return }
@@ -178,19 +185,43 @@ final class FeedLoader {
 
     private func supplementMixesIfNeeded() async {
         let id = requestID
+        // The feed's own mixes shelf is recognised by its RDTMAK browse ids,
+        // not by its title — the title is localised and an English match
+        // would never fire for a non-English listener, adding a duplicate.
+        func hasMixes(_ shelves: [FeedShelf]) -> Bool {
+            shelves.contains { shelf in
+                shelf.items.contains { item in
+                    guard let browseId = item.browseId else { return false }
+                    let id = browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId
+                    return id.hasPrefix("RDTMAK")
+                }
+            }
+        }
         guard source == .home, let context,
               PageSession.generation() == context.generation,
               case .loaded(let current) = phase,
-              !current.contains(where: { $0.title.lowercased() == "mixed for you" }),
+              !hasMixes(current),
               let mixes = try? await InnertubeFeed.shared.madeForYou(),
               requestID == id, PageSession.generation() == context.generation,
               case .loaded(let latest) = phase,
-              !latest.contains(where: { $0.title.lowercased() == "mixed for you" }) else { return }
+              !hasMixes(latest) else { return }
         let cards = mixes.flatMap(\.items)
         guard !cards.isEmpty else { return }
         let shelf = FeedShelf(title: "Mixed for you", items: cards)
         let added = [shelf].withoutRepeats(of: latest)
         if !added.isEmpty { phase = .loaded(latest + added) }
+    }
+
+    /// Preloads the first continuation page in the background, so the feed is
+    /// already long when the listener scrolls to the bottom. The sentinel
+    /// still drives subsequent pages; this only warms the first one. If the
+    /// preload fails or the feed has moved on, it is simply dropped.
+    private func preloadFirstContinuation(token: String, id: UUID, context: PageContext) async {
+        // Only preload when this is still the current request and nothing has
+        // been paged in yet — the sentinel may have beaten us to it.
+        guard requestID == id, PageSession.generation() == context.generation,
+              continuation == token, !loadingMore else { return }
+        await loadMore()
     }
 
     /// Replaces only the Recents shelf after a play was registered since the
@@ -277,7 +308,7 @@ struct ShowAllLabel: View {
     var body: some View {
         HStack(spacing: 3) {
             Text("Show all")
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .font(.caption.weight(.semibold))
         }
         .font(.subheadline)
@@ -670,7 +701,7 @@ struct ShelfScroller<Content: View>: View {
                     : max(offset - page, -inset)
                 withAnimation(.smooth(duration: 0.35)) { position.scrollTo(x: target) }
             } label: {
-                Image(systemName: forward ? "chevron.right" : "chevron.left")
+                Image(systemName: forward ? "chevron.forward" : "chevron.backward")
                     .font(.body.weight(.semibold))
                     .frame(width: 34, height: 34)
                     .background(.regularMaterial, in: .circle)
@@ -1206,9 +1237,14 @@ struct HomeFeedContent: View {
     var inset: CGFloat = 24
 
     @Environment(PlaybackController.self) private var controller
+    @Environment(AuthController.self) private var auth
 
     /// The Recents title, matched case-insensitively like upstream.
     private let recentsTitle = "Recents"
+
+    /// Locally built rows from the shared store, so the page and the
+    /// Customize Home editor always see the same rows.
+    @State private var localRows: [(key: String, shelf: FeedShelf)] = []
 
     var body: some View {
         let prefs = HomePrefs.shared
@@ -1227,18 +1263,31 @@ struct HomeFeedContent: View {
                 sectionView(for: section, speedDialKey: speedDialKey)
             }
         }
+        .task(id: "\(feedID) \(prefs.speedDialEnabled)") {
+            if prefs.speedDialEnabled { await SpeedDialTitle.shared.learn(from: shelves) }
+        }
+        .task(id: feedID) {
+            // Built after first paint through the shared store: the feed is
+            // already on screen when these arrive, and the store keeps the
+            // previous rows up while a rebuild runs.
+            localRows = await HomeLocalRowsStore.shared.rowsFor(
+                shelves: shelves,
+                epoch: auth.sessionEpoch
+            )
+        }
     }
 
     /// The feed's own order, with every row visible, as Home would have drawn
-    /// it without any layout at all: Top Picks first, then each shelf in the
-    /// order the feed handed them over, with Find Your Mood following the
-    /// lead shelf.
+    /// it without any layout at all: Top Picks first, then the local rows,
+    /// then each shelf in the order the feed handed them over, with Find Your
+    /// Mood following the lead shelf.
     private func naturalSections() -> [HomeSectionPref] {
         HomeLayout.naturalSections(
             shelves: shelves,
             showsTopPicks: !topPicks.isEmpty || topPicksLoading,
             showsFindYourMood: true,
-            recentsTitle: recentsTitle
+            recentsTitle: recentsTitle,
+            localRows: localRows
         )
     }
 
@@ -1271,6 +1320,9 @@ struct HomeFeedContent: View {
                     SpeedDialShelf(shelf: shelf, inset: inset)
                 } else if section.key == HomeLayout.recents {
                     RecentShelf(shelf: shelf, inset: inset)
+                } else if HomeLayout.isLocalRow(section.key) {
+                    // Local rows draw as ordinary shelves in their own layout.
+                    ShelfCarousel(shelf: shelf, preferTrack: true, inset: inset)
                 } else if section.key == leadHeroKey && shelf.layout?.uppercased() != "LIST" {
                     HeroShelf(shelf: shelf, preferTrack: true, inset: inset)
                 } else {
@@ -1283,16 +1335,20 @@ struct HomeFeedContent: View {
     /// The lead shelf gets the larger hero pager, unless it is Recents —
     /// which has its own dedicated list/grid treatment.
     private var leadHeroKey: String? {
-        layoutKeys.first { $0.key != HomeLayout.recents }?.key
+        layoutKeys.first { $0.key != HomeLayout.recents && !HomeLayout.isLocalRow($0.key) }?.key
     }
 
     private var layoutKeys: [(key: String, shelf: FeedShelf)] {
         HomeLayout.keyedShelves(shelves, recentsTitle: recentsTitle)
     }
 
-    /// The feed shelf a section key names, when the feed still carries it.
+    /// The shelf a section key names, when the feed or the local rows still
+    /// carry it.
     private func shelf(for key: String) -> FeedShelf? {
-        layoutKeys.first { $0.key == key }?.shelf
+        if let local = localRows.first(where: { $0.key == key }) {
+            return local.shelf
+        }
+        return layoutKeys.first { $0.key == key }?.shelf
     }
 }
 

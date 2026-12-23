@@ -1,4 +1,5 @@
 import SwiftUI
+import BitChordShared
 #if os(iOS)
 import UIKit
 #else
@@ -30,9 +31,44 @@ private let speedDialSourceTitles = [
 ]
 
 /// Whether a Home shelf is the one Speed Dial is drawn from.
+@MainActor
 func isSpeedDialSource(title: String) -> Bool {
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    return speedDialSourceTitles.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+    return (speedDialSourceTitles + [SpeedDialTitle.shared.learned].compactMap { $0 })
+        .contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+}
+
+/// What YouTube calls that shelf in a language not listed above, found by
+/// looking for the shelf that holds what the English one does. Asked once per
+/// language and remembered.
+@MainActor @Observable
+final class SpeedDialTitle {
+    static let shared = SpeedDialTitle()
+    private(set) var learned: String?
+    private var language: String?
+
+    func learn(from shelves: [FeedShelf]) async {
+        let current = Innertube.shared.currentLanguage
+        let key = "speed_dial_title:\(current)"
+        if language != current {
+            language = current
+            let saved = PlatformSettings.shared.getString(key: key, default: "")
+            learned = saved.isEmpty ? nil : saved
+        }
+        guard current != "en", !shelves.contains(where: { isSpeedDialSource(title: $0.title) }),
+              let english = try? await InnertubeFeed.shared.inEnglish(mixes: false),
+              let source = english.first(where: { isSpeedDialSource(title: $0.title) }) else { return }
+        let wanted = Self.ids(source)
+        let match = shelves.map { ($0, Self.ids($0).intersection(wanted).count) }.max { $0.1 < $1.1 }
+        guard current == Innertube.shared.currentLanguage,
+              let match, match.1 >= 2, match.1 * 2 >= wanted.count else { return }
+        learned = match.0.title
+        PlatformSettings.shared.putString(key: key, value: match.0.title)
+    }
+
+    private static func ids(_ shelf: FeedShelf) -> Set<String> {
+        Set(shelf.items.compactMap { $0.browseId ?? $0.videoId })
+    }
 }
 
 // MARK: - Metrics

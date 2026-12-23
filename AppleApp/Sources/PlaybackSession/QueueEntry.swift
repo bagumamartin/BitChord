@@ -44,6 +44,10 @@ struct QueueEntry: Identifiable, Hashable, Sendable, Codable {
     /// and a source match is another recording and can be a wrong song altogether.
     var isVideo: Bool = false
 
+    /// Opaque feedback token minted per row by YouTube, used to remove this
+    /// entry from the account's listening history. Nil on non-history rows.
+    var feedbackToken: String? = nil
+
     var videoId: String? {
         if source.hasPrefix("yt:") { return String(source.dropFirst(3)) }
         if isLocal { return nil }
@@ -79,14 +83,15 @@ struct QueueEntry: Identifiable, Hashable, Sendable, Codable {
         albumId: String? = nil,
         setVideoId: String? = nil,
         fromAutoplay: Bool = false,
-        isExplicit: Bool? = nil
+        isExplicit: Bool? = nil,
+        feedbackToken: String? = nil
     ) -> QueueEntry {
         QueueEntry(
             id: videoId, title: title, artist: artist, source: "yt:\(videoId)",
             thumbnailUrl: thumbnailUrl, durationText: durationText, albumName: albumName,
             artworkData: nil, isLocal: false, fromAutoplay: fromAutoplay,
             artistId: artistId, albumId: albumId, setVideoId: setVideoId,
-            isExplicit: isExplicit
+            isExplicit: isExplicit, feedbackToken: feedbackToken
         )
     }
 

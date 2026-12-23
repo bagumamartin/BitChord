@@ -4,6 +4,7 @@ import Observation
 import AppKit
 #else
 import UIKit
+import WidgetKit
 #endif
 import MediaPlayer
 import BitChordShared
@@ -964,6 +965,14 @@ final class WidgetStatePublisher {
             } else {
                 defaults.removeObject(forKey: "widget.artworkPath")
             }
+            // Control Center controls read the same keys; tell the system to
+            // re-read them. iOS 18+ only — macOS needs 26 for ControlWidget.
+            #if os(iOS)
+            if #available(iOS 18.0, *) {
+                ControlCenter.shared.reloadControls(ofKind: "BitChordPlaybackControl")
+                ControlCenter.shared.reloadControls(ofKind: "BitChordNextControl")
+            }
+            #endif
         }
     }
 

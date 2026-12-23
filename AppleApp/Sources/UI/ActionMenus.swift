@@ -38,6 +38,32 @@ struct SongActionButtons: View {
             Button("Add to Playlist…", systemImage: "music.note.list") {
                 appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title)
             }
+            // Only history rows carry a feedback token, so this row appears
+            // only on the History screen — same gate as upstream's
+            // `onRemoveFromHistory`.
+            if let feedbackToken = entry.feedbackToken {
+                Button("Remove from History", systemImage: "clock.badge.minus", role: .destructive) {
+                    let title = entry.title
+                    toast.requestConfirmation(ConfirmationRequest(
+                        title: String(localized: "Remove from history?"),
+                        message: String(localized: "“\(title)” will be removed from your listening history. This cannot be undone."),
+                        confirm: String(localized: "Remove from History")
+                    ) {
+                        Task {
+                            if let failure = await LibraryActions.removeFromHistory(token: feedbackToken) {
+                                toast.show(String(localized: "Couldn't remove it — \(failure)"), kind: .failure)
+                            } else {
+                                NotificationCenter.default.post(
+                                    name: .historyItemRemoved,
+                                    object: nil,
+                                    userInfo: ["videoId": vid]
+                                )
+                                toast.show(String(localized: "Removed from history"))
+                            }
+                        }
+                    })
+                }
+            }
             if playlistOwned, let setVideoId, let playlistBrowseId {
                 Button("Remove from Playlist", systemImage: "trash", role: .destructive) {
                     let title = entry.title
@@ -367,7 +393,7 @@ struct NowPlayingMorePopover: View {
                 PopoverMenuRow(
                     title: controller.sleepTimerStatus.map { "Sleep timer · \($0)" } ?? "Sleep timer",
                     systemImage: "moon.zzz",
-                    trailingSystemImage: sleepExpanded ? "chevron.down" : "chevron.right"
+                    trailingSystemImage: sleepExpanded ? "chevron.down" : "chevron.forward"
                 ) {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         sleepExpanded.toggle()
@@ -1024,6 +1050,15 @@ struct BrowseActionButtons: View {
                     }
                 }
             }
+            // Albums and playlists can load their tracks through the same
+            // browse path Play uses, so the whole collection can be filed to
+            // a playlist from the card without opening the page first.
+            if browseId.hasPrefix("MPRE") || browseId.hasPrefix("OLAK")
+                || browseId.hasPrefix("VL") || browseId.hasPrefix("PL") {
+                Button("Add to Playlist…", systemImage: "music.note.list") {
+                    Task { await addCollectionToPlaylist(browseId) }
+                }
+            }
         }
         downloadRow(browseId)
         // Album and playlist only, like upstream's share gate
@@ -1055,6 +1090,25 @@ struct BrowseActionButtons: View {
         if !entries.isEmpty {
             controller.play(entries, context: page.title, contextID: browseId, shuffleRequested: shuffle || controller.shuffleEnabled, shuffleStart: true)
         }
+    }
+
+    /// Loads every page of the collection's tracks, then opens the shared picker with every song in order.
+    private func addCollectionToPlaylist(_ browseId: String) async {
+        toast.queueNotice(String(localized: "Loading all songs…"))
+        let videoIds: [String]
+        do {
+            videoIds = try await LibraryActions.collectionVideoIds(browseId: browseId)
+        } catch is CancellationError {
+            return
+        } catch {
+            toast.show(String(localized: "Couldn't load \(card.title)"), kind: .failure)
+            return
+        }
+        guard !videoIds.isEmpty else {
+            toast.show(String(localized: "There are no playable songs to add."), kind: .failure)
+            return
+        }
+        appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: card.title)
     }
 }
 
@@ -1123,13 +1177,48 @@ struct CollectionDownloadActions: View {
 
 struct PlaylistPickerRequest: Identifiable {
     let id = UUID()
-    let videoId: String
+    let videoIds: [String]
     let title: String
+
+    init(videoIds: [String], title: String) {
+        self.videoIds = videoIds
+        self.title = title
+    }
+
+    /// Single-song convenience, kept so every existing call site — including
+    /// those passing an empty videoId just to create a playlist — works as-is.
+    init(videoId: String, title: String) {
+        self.videoIds = videoId.isEmpty ? [] : [videoId]
+        self.title = title
+    }
+}
+
+private struct PlaylistPickerHost: ViewModifier {
+    let active: Bool
+    @Environment(AppModel.self) private var appModel
+
+    func body(content: Content) -> some View {
+        content.sheet(item: Binding(
+            get: { active ? appModel.playlistPicker : nil },
+            set: { if active && $0 == nil { appModel.playlistPicker = nil } }
+        )) { request in
+            PlaylistPickerView(request: request)
+        }
+    }
+}
+
+extension View {
+    /// Hosts the playlist picker. A covered view can't present a sheet, so the
+    /// iPhone player hosts its own and the root stands down while it is up.
+    func playlistPickerHost(active: Bool = true) -> some View {
+        modifier(PlaylistPickerHost(active: active))
+    }
 }
 
 struct PlaylistPickerView: View {
     let request: PlaylistPickerRequest
     @Environment(\.dismiss) private var dismiss
+    @Environment(ToastCenter.self) private var toast
     @State private var playlists: [UserPlaylistDTO] = []
     @State private var title = ""
     @State private var privacy = "PRIVATE"
@@ -1152,11 +1241,19 @@ struct PlaylistPickerView: View {
         }
     }
 
+    /// The header label: the title for one song, a count for many.
+    private var addingLabel: String {
+        if request.videoIds.count > 1 {
+            return String(localized: "Adding \(request.videoIds.count) songs")
+        }
+        return String(localized: "Adding “\(request.title)”")
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Label("Adding “\(request.title)”", systemImage: "music.note")
+                    Label(addingLabel, systemImage: "music.note")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -1167,17 +1264,8 @@ struct PlaylistPickerView: View {
                         Text("Unlisted").tag("UNLISTED")
                         Text("Public").tag("PUBLIC")
                     }
-                    Button("Create") {
-                        Task {
-                            _ = await LibraryActions.createPlaylist(
-                                title: title,
-                                privacy: privacy,
-                                videoId: request.videoId.isEmpty ? nil : request.videoId
-                            )
-                            dismiss()
-                        }
-                    }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Create") { createPlaylist() }
+                        .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || adding)
                 }
                 Section("Your playlists") {
                     if !playlists.isEmpty {
@@ -1226,6 +1314,7 @@ struct PlaylistPickerView: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .disabled(adding)
                         .accessibilityAddTraits(selected.contains(list.playlistId) ? .isSelected : [])
                     }
                 }
@@ -1233,14 +1322,20 @@ struct PlaylistPickerView: View {
                     Section { Text(error).foregroundStyle(.red) }
                 }
             }
-            .navigationTitle("Add to Playlist")
+            .navigationTitle(request.videoIds.count > 1
+                ? String(localized: "Add \(request.videoIds.count) to Playlist")
+                : String(localized: "Add to Playlist"))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(adding)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(selected.count > 1 ? "Add to \(selected.count)" : "Add") { addToSelected() }
                         .disabled(selected.isEmpty || adding)
                 }
             }
+            .interactiveDismissDisabled(adding)
             .task { playlists = await LibraryActions.userPlaylists() }
         }
         #if os(macOS)
@@ -1248,30 +1343,83 @@ struct PlaylistPickerView: View {
         #endif
     }
 
-    /// Adds to every ticked playlist in parallel; stays open naming any that
-    /// refused, so a partial success is not reported as a whole one.
-    private func addToSelected() {
+    /// Creates the playlist with every song in order, then dismisses. A
+    /// failure stays on screen naming what went wrong.
+    private func createPlaylist() {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
         adding = true
-        let ids = selected
-        let videoId = request.videoId
+        error = nil
+        let selectedPrivacy = privacy
+        let ids = request.videoIds
         Task {
-            let failures = await withTaskGroup(of: (String, String?).self) { group in
-                for id in ids {
-                    group.addTask { (id, await LibraryActions.addToPlaylist(playlistId: id, videoId: videoId)) }
-                }
-                var failed: [String] = []
-                for await (id, err) in group where err != nil { failed.append(id) }
-                return failed
+            guard let json = await LibraryActions.createPlaylist(
+                title: name, privacy: selectedPrivacy, videoIds: ids
+            ), let created = try? JSONDecoder().decode(CreatedPlaylist.self, from: Data(json.utf8)) else {
+                adding = false
+                let message = String(localized: "Couldn't create \(name).")
+                error = message
+                toast.show(message, kind: .failure)
+                return
+            }
+            adding = false
+            if created.failed > 0 {
+                toast.show(String(localized: "Created \(name), but \(created.failed) songs couldn't be added"), kind: .failure)
+            } else if ids.isEmpty {
+                toast.show(String(localized: "Created \(name)"))
+            } else {
+                toast.show(String(localized: "Added to \(name)"))
+            }
+            NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
+            dismiss()
+        }
+    }
+
+    /// Adds every song to every ticked playlist, one playlist after another: a
+    /// burst of parallel edits is what YouTube answers with a rate limit. Stays
+    /// open naming any playlist that refused; adding again there only sends the
+    /// songs it is still missing.
+    private func addToSelected() {
+        guard !request.videoIds.isEmpty else {
+            error = String(localized: "There are no playable songs to add.")
+            return
+        }
+        adding = true
+        error = nil
+        let ids = playlists.map(\.playlistId).filter(selected.contains)
+        let videoIds = request.videoIds
+        Task {
+            var failures: [String] = []
+            var added = 0
+            for playlistId in ids {
+                let outcome = await LibraryActions.addToPlaylist(playlistId: playlistId, videoIds: videoIds)
+                added += outcome.added
+                if outcome.failure != nil { failures.append(playlistId) }
             }
             adding = false
             if failures.isEmpty {
+                if added == 0 {
+                    toast.show(String(localized: "Already in the playlist"), kind: .info)
+                } else if ids.count == 1 {
+                    toast.show(String(localized: "Added to playlist"))
+                } else {
+                    toast.show(String(localized: "Added to \(ids.count) playlists"))
+                }
+                NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil)
                 dismiss()
             } else {
                 let names = playlists.filter { failures.contains($0.playlistId) }.map(\.title)
-                error = String(localized: "Couldn't add to \(names.joined(separator: String(", ")))")
+                let message = String(localized: "Couldn't add to \(names.joined(separator: ", "))")
+                error = message
                 selected = Set(failures)
+                toast.show(message, kind: .failure)
             }
         }
+    }
+
+    private struct CreatedPlaylist: Decodable {
+        let playlistId: String
+        let failed: Int
     }
 }
 

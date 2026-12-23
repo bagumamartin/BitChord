@@ -169,9 +169,7 @@ struct HomeChipBar: View {
                         selected: chip == state.selected
                     ) {
                         #if os(iOS)
-                        let generator = UISelectionFeedbackGenerator()
-                        generator.prepare()
-                        generator.selectionChanged()
+                        Haptics.play(.select)
                         #endif
                         state.select(chip == state.selected ? nil : chip)
                     }

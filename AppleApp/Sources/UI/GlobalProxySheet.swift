@@ -1,34 +1,19 @@
 import SwiftUI
 import BitChordShared
 
-/// App-wide HTTP proxy configuration.
+/// App-wide HTTP or SOCKS5 proxy configuration.
 ///
 /// One endpoint that every built-in source and every source set to "Use app
 /// proxy" routes through. The per-source override in `SourceEditorSheet` can
 /// still bypass this for a single addon; this sheet is the default they all
 /// inherit.
 ///
-/// ## Scope — what this proxy actually covers
+/// HTTP and SOCKS5 proxies both cover every path: pages, search, lyrics,
+/// addons, artwork, downloads, party and Discord connections, and the stream
+/// the native decoder reads. A proxy that is down fails the request; nothing
+/// connects around it.
 ///
-/// **Enforced:**
-/// - Module script fetches and downloads (Swift `ModuleJsEngine` via `ProxyTransport`)
-/// - Addon search/stream/manifest calls (Kotlin `AddonClient` over Ktor Darwin)
-/// - The shared `Http` seam — lyrics, WebDAV, InnerTube metadata, stream probes
-/// - InnerTubeX extraction stack (session-granularity)
-/// - Party sync REST calls
-/// - Swift `URLSession` users — artwork, video chunks, updates, WebDAV uploads,
-///   canvas media, JioSaavn, SponsorBlock (via `ProxyTransport`)
-/// - The native decoder's ureq agent (via `setHttpProxy`, pushed on save)
-///
-/// **Not enforced:**
-/// - WebSocket connections (party socket, Discord gateway) — URLSession
-///   WebSocket tasks cannot take a `connectionProxyDictionary` for the handshake
-/// - Background file downloads — a background `URLSession` takes its proxy as a
-///   whole-session configuration fixed at creation time
-///
-/// **Unavailable:**
-/// - SOCKS5 — URLSession on Apple platforms cannot speak SOCKS5. A SOCKS5 route
-///   fails closed rather than silently connecting direct.
+/// **Never proxied:** `ConnectSession` — LAN-only by design, stays direct.
 ///
 /// The password is stored in the Keychain secret tier by `AppSettings` and is
 /// never logged. The field below reads "saved — leave blank to keep" when one
@@ -81,25 +66,32 @@ struct GlobalProxySheet: View {
                 Section {
                     Toggle("Use a Proxy", isOn: $enabled.animation())
                 } footer: {
-                    if !enabled { Text("Sends BitChord’s traffic through an HTTP proxy.") }
+                    if !enabled { Text("Sends BitChord’s traffic through an HTTP or SOCKS5 proxy.") }
                 }
 
                 if enabled {
                     Section {
+                        SettingsPicker("Proxy Type", selection: $protocolSelection.animation()) {
+                            Text("HTTP").tag("HTTP")
+                            Text("HTTPS").tag("HTTPS")
+                            Text("SOCKS5").tag("SOCKS5")
+                        }
                         SettingsField("Server", text: $host, prompt: "proxy.example.com", kind: .url)
                         SettingsField("Port", text: $port, prompt: "8080")
                             #if os(iOS)
                             .keyboardType(.numberPad)
                             #endif
                     } footer: {
-                        if protocolSelection != "HTTP" { Text("The saved proxy type isn’t supported here. Saving switches it to HTTP.") }
+                        if proxyProtocol == .https {
+                            Text("BitChord connects to an HTTPS proxy without encryption.")
+                        }
                     }
                     Section {
                         SettingsField("Username", text: $username, prompt: String(localized: "Optional"))
                         SettingsField("Password", text: $password,
                                       prompt: passwordSet ? String(localized: "Saved") : String(localized: "Optional"), kind: .secret)
                     } footer: {
-                        Text("Party connections, Discord and downloads in the background don’t use the proxy.")
+                        Text("Party connections, Discord and downloads use the proxy too; LAN-only Connect sessions stay direct.")
                     }
                 }
             }
@@ -135,7 +127,6 @@ struct GlobalProxySheet: View {
     private func save() {
         guard validConfiguration else { return }
         saving = true
-        protocolSelection = "HTTP"
 
         let config = ProxyConfig(
             enabled: enabled,
@@ -151,9 +142,9 @@ struct GlobalProxySheet: View {
         AppSettings.shared.setProxyConfig(config: config)
 
         // Push the new endpoint to the native decoder's ureq agent and drop
-        // every cached proxied URLSession, so a keep-alive socket opened
-        // through the old route cannot carry the next request around the new
-        // one.
+        // every cached proxied session, so a keep-alive socket opened through
+        // the old route cannot carry the next request around the new one. The
+        // download transport drops its foreground proxied sessions too.
         setHttpProxy(proxyUrl: SourceResolverBridge.shared.globalProxyUrl())
         ProxyTransport.shared.invalidateProxiedSessions()
 

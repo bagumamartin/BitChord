@@ -203,7 +203,7 @@ struct SourcesView: View {
         Button(action: open) {
             HStack(spacing: 8) {
                 LabeledContent(title) { Text(value).lineLimit(1) }
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .scaledFont(size: 13, weight: .semibold)
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)

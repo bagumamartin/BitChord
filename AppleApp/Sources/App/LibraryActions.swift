@@ -1,6 +1,12 @@
 import Foundation
 import BitChordShared
 
+extension Notification.Name {
+    /// Posted when a track is removed from the account's listening history,
+    /// carrying the removed videoId in userInfo["videoId"].
+    static let historyItemRemoved = Notification.Name("bitchord.historyItemRemoved")
+}
+
 /// Swift wrappers over `LibraryActionsBridge` (likes, playlists, library save).
 @MainActor
 enum LibraryActions {
@@ -55,14 +61,29 @@ enum LibraryActions {
     }
 
     @MainActor
-    static func createPlaylist(title: String, privacy: String, videoId: String?) async -> String? {
+    static func createPlaylist(title: String, privacy: String, videoIds: [String]) async -> String? {
         let json = await withCheckedContinuation { cont in
-            LibraryActionsBridge.shared.createPlaylist(title: title, privacy: privacy, videoId: videoId, callback: JsonCB(invalidateOnSuccess: true) { json, _ in
+            LibraryActionsBridge.shared.createPlaylist(title: title, privacy: privacy, videoIds: videoIds, callback: JsonCB(invalidateOnSuccess: true) { json, _ in
                 cont.resume(returning: json)
             })
         }
         if json != nil { NotificationCenter.default.post(name: .libraryPlaylistsChanged, object: nil) }
         return json
+    }
+
+    @MainActor
+    static func createPlaylist(title: String, privacy: String, videoId: String?) async -> String? {
+        await createPlaylist(title: title, privacy: privacy, videoIds: videoId.map { [$0] } ?? [])
+    }
+
+    /// Removes a track from the account's listening history via its feedback
+    /// token. Returns the failure message, or nil on success.
+    static func removeFromHistory(token: String) async -> String? {
+        await withCheckedContinuation { cont in
+            LibraryActionsBridge.shared.removeFromHistory(token: token, callback: DoneCB { ok, msg in
+                cont.resume(returning: ok ? nil : msg)
+            })
+        }
     }
 
     static func deletePlaylist(playlistId: String) async -> String? {
@@ -73,12 +94,42 @@ enum LibraryActions {
         }
     }
 
-    static func addToPlaylist(playlistId: String, videoId: String) async -> String? {
+    /// How an add went. `failure` is set when YouTube Music refused any of it.
+    struct PlaylistAdd: Decodable, Sendable {
+        var added = 0
+        var alreadyThere = 0
+        var failure: String?
+    }
+
+    /// Adds the songs in order, leaving out those the playlist already has.
+    static func addToPlaylist(playlistId: String, videoIds: [String]) async -> PlaylistAdd {
         await withCheckedContinuation { cont in
-            LibraryActionsBridge.shared.addToPlaylist(playlistId: playlistId, videoId: videoId, callback: DoneCB { ok, msg in
-                cont.resume(returning: ok ? nil : msg)
+            LibraryActionsBridge.shared.addToPlaylist(playlistId: playlistId, videoIds: videoIds, callback: JsonCB(invalidateOnSuccess: true) { json, msg in
+                if let json, let outcome = try? JSONDecoder().decode(PlaylistAdd.self, from: Data(json.utf8)) {
+                    cont.resume(returning: outcome)
+                } else {
+                    cont.resume(returning: PlaylistAdd(failure: msg ?? String(localized: "YouTube Music did not answer.")))
+                }
             })
         }
+    }
+
+    /// Every song behind an album or playlist, following its pages: a long
+    /// playlist arrives about a hundred rows at a time.
+    static func collectionVideoIds(browseId: String) async throws -> [String] {
+        let generation = PageSession.generation()
+        var page = try await InnertubeDetail.shared.browse(browseId: browseId)
+        var known = Set<String>()
+        var ids = page.songs.map(\.videoId).filter { !$0.isEmpty && known.insert($0).inserted }
+        while let token = page.continuation, !token.isEmpty {
+            try Task.checkCancellation()
+            page = try await InnertubeDetail.shared.more(token: token)
+            guard generation == PageSession.generation() else { throw CancellationError() }
+            let additions = page.songs.map(\.videoId).filter { !$0.isEmpty && known.insert($0).inserted }
+            guard !additions.isEmpty, page.continuation != token else { ids += additions; break }
+            ids += additions
+        }
+        return ids
     }
 
     static func removeFromPlaylist(playlistId: String, setVideoId: String, videoId: String) async -> String? {

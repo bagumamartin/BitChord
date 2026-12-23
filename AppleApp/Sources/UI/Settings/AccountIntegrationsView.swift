@@ -122,6 +122,7 @@ struct DiscordSettingsPage: View {
     @State private var activityName = PlatformSettings.shared.getString(key: "discord_activity_name", default: "")
     @State private var swapped = PlatformSettings.shared.getBoolean(key: "discord_swap_title", default: false)
     @State private var leadsWithSong = PlatformSettings.shared.getBoolean(key: "discord_use_details", default: false)
+    @State private var showAudioQuality = PlatformSettings.shared.getBoolean(key: "discord_show_audio_quality", default: true)
     @State private var customized = PlatformSettings.shared.getBoolean(key: "discord_advanced_mode", default: false)
     @State private var button1Text = PlatformSettings.shared.getString(key: "discord_button_1_text", default: "")
     @State private var button1Visible = PlatformSettings.shared.getBoolean(key: "discord_button_1_visible", default: true)
@@ -139,6 +140,7 @@ struct DiscordSettingsPage: View {
                     Section {
                         Toggle("Show Song in Status", isOn: $leadsWithSong)
                         Toggle("Swap Title and Artist", isOn: $swapped)
+                        Toggle("Show Audio Quality", isOn: $showAudioQuality)
                         Toggle("Customize", isOn: $customized.animation())
                     }
                     if customized {
@@ -191,6 +193,9 @@ struct DiscordSettingsPage: View {
         .onChange(of: activityName) { _, value in AppSettings.shared.setDiscordActivityName(value: value) }
         .onChange(of: swapped) { _, value in AppSettings.shared.setDiscordSwapTitle(value: value) }
         .onChange(of: leadsWithSong) { _, value in AppSettings.shared.setDiscordUseDetails(value: value) }
+        .onChange(of: showAudioQuality) { _, value in
+            PlatformSettings.shared.putBoolean(key: "discord_show_audio_quality", value: value)
+        }
         .onChange(of: customized) { _, value in AppSettings.shared.setDiscordAdvancedMode(value: value) }
         .modifier(DiscordButtonsPersist(
             text1: button1Text, visible1: button1Visible, text2: button2Text, visible2: button2Visible

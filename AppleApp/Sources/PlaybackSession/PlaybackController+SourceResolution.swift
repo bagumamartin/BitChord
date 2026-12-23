@@ -191,6 +191,31 @@ extension PlaybackController {
             return ResolveOutcome(source: ResolvedSource(source: String(entry.source.dropFirst(11)), headers: [:], kbps: 0, codec: "eac3-joc"), leftover: nil)
         }
         #endif
+        // A direct SMB share on iOS: the entry carries its stable
+        // `smb://host/share/path` identity, which resolves to the loopback
+        // HTTP URL the engine reads. The loopback port and token change every
+        // launch, so the stable id is what persists and this resolution
+        // happens at load time.
+        #if os(iOS)
+        if entry.source.hasPrefix("smb://") {
+            guard let loopbackURL = await SMBStore.shared.resolveLoopbackURL(for: entry.source) else {
+                throw InnertubeStreamResolver.StreamError(
+                    message: String(localized: "The share isn’t reachable. Open the SMB page and reconnect.")
+                )
+            }
+            await latencyResolved?(ProcessInfo.processInfo.systemUptime, "cold", "SMB")
+            return ResolveOutcome(
+                source: ResolvedSource(
+                    source: loopbackURL,
+                    headers: [:],
+                    kbps: 0,
+                    codec: ["ac3", "ec3", "eac3"].contains(URL(string: entry.source)?.pathExtension.lowercased() ?? "") ? URL(string: entry.source)?.pathExtension : nil,
+                    origin: .local
+                ),
+                leftover: nil
+            )
+        }
+        #endif
         guard entry.source.hasPrefix("yt:") else {
             let sourceScheme = URL(string: entry.source)?.scheme?.lowercased()
             let isLocalFile = entry.isLocal && (sourceScheme == nil || sourceScheme == "file")

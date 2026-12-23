@@ -64,6 +64,12 @@ struct DownloadManagerView: View {
                     Text("No downloads yet. Save a track from Now Playing or a collection menu.")
                         .foregroundStyle(.secondary)
                 }
+                let approvals = DownloadSync.shared.pendingApprovals.filter { !$0.isHeld }
+                if query.isEmpty && !approvals.isEmpty {
+                    Section("Playlist updates") {
+                        ForEach(approvals) { DownloadSyncApprovalRow(approval: $0) }
+                    }
+                }
                 if !visibleCollections.isEmpty {
                     Section("Downloaded collections") {
                         ForEach(visibleCollections) { owner in

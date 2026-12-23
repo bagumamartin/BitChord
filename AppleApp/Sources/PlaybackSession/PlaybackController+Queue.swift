@@ -199,9 +199,67 @@ extension PlaybackController {
         return true
     }
 
+    /// Appends externally-resolved entries to the active bounded context — the
+    /// same bookkeeping `fetchContextContinuation` does when a page arrives:
+    /// dedupe by id, assign `contextOrder`, extend the canonical and window
+    /// lists, then let `maintainContextWindow` materialize them.
+    ///
+    /// Used by Spotify playlist playback, where tracks are matched to YouTube
+    /// Music one at a time and released strictly in list order as they resolve.
+    ///
+    /// `moreComing` keeps `playbackContextContinuation` non-nil while matches
+    /// are still pending, so `shouldFetchContinuation` keeps signalling "this
+    /// list is not finished" and autoplay does not take over as the end of the
+    /// list. Pass false on the final batch to clear it.
+    ///
+    /// Returns false when `contextID` is no longer the active context — another
+    /// queue has started — so the caller stops filling.
+    @discardableResult
+    func appendToContext(_ entries: [QueueEntry], contextID: String, moreComing: Bool) -> Bool {
+        guard playbackContextID == contextID, !playbackContextEntries.isEmpty else { return false }
+        guard !entries.isEmpty else {
+            if !moreComing { playbackContextContinuation = nil }
+            return true
+        }
+        var known = Set(playbackContextEntries.map(\.id))
+        let firstOrder = playbackContextEntries.count
+        var additions: [QueueEntry] = []
+        for entry in entries {
+            guard known.insert(entry.id).inserted else { continue }
+            var entry = entry
+            entry.contextOrder = firstOrder + additions.count
+            entry.fromAutoplay = false
+            additions.append(entry)
+        }
+        guard !additions.isEmpty else {
+            if !moreComing { playbackContextContinuation = nil }
+            return true
+        }
+        playbackContextEntries.append(contentsOf: additions)
+        contextWindowEntries.append(contentsOf: additions)
+        playbackContextContinuation = moreComing
+            ? (playbackContextContinuation ?? SpotifyPlaybackPolicy.pendingContinuationSentinel)
+            : nil
+        playbackContextRevision &+= 1
+        maintainContextWindow()
+        // If the queue ran dry at a natural track end while matches were
+        // still pending, the newly appended entries must resume playback.
+        // A user pause sets state to .paused (not .stopped), so this never
+        // overrides a deliberate pause.
+        if stoppedAtNaturalEnd, queue.count > playingIndex + 1 {
+            advanceToNext(userInitiated: false)
+        }
+        persistSession()
+        return true
+    }
+
     private func fetchContextContinuation() {
         guard contextContinuationTask == nil,
               let token = playbackContextContinuation, !token.isEmpty,
+              // The Spotify pending sentinel is not a real Innertube token;
+              // sending it to the network would return an empty page and clear
+              // the continuation, counting the list as finished.
+              token != SpotifyPlaybackPolicy.pendingContinuationSentinel,
               let contextID = playbackContextID else { return }
         let generation = contextWindowGeneration
         contextContinuationTask = Task { @MainActor [weak self] in
@@ -413,7 +471,11 @@ extension PlaybackController {
         contextWindowInstalling = true
         playbackContextEntries = snap.contextEntries
         contextWindowEntries = snap.orderedContextEntries
-        playbackContextContinuation = snap.contextContinuation
+        // A restored Spotify pending sentinel is not a real continuation
+        // token; treat it as nil so the list does not count as finished and
+        // fetchContextContinuation never sends it to the network.
+        playbackContextContinuation = snap.contextContinuation == SpotifyPlaybackPolicy.pendingContinuationSentinel
+            ? nil : snap.contextContinuation
         contextWindowCursor = min(max(0, snap.contextCursor), contextWindowEntries.count)
         contextWindowBaseIndex = min(max(0, snap.contextBaseIndex), contextWindowEntries.count)
         queue = snap.tracks
