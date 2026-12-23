@@ -213,7 +213,6 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
-            Button("Replay") { appModel.openReplay() }
             Button("Listen Together") { appModel.listenTogetherPresented = true }
         }
 

@@ -19,16 +19,27 @@ extension NowPlayingView {
     /// caption ("YouTube · Opus") in the timestamp row, centred between the two
     /// times, instead of on a line of its own above the deck.
     func positionControls(showsStatus: Bool) -> some View {
+        // One beat clock for the bar and the "Mixing" label, so they breathe
+        // on the same beat.
+        MixPulseScope { pulse in
+            positionControlsContent(showsStatus: showsStatus, pulse: pulse)
+        }
+    }
+
+    private func positionControlsContent(showsStatus: Bool, pulse: MixPulse) -> some View {
         VStack(spacing: 6) {
             if isLiveBroadcast {
                 Capsule().fill(.white.opacity(0.26)).frame(height: 2)
                     .accessibilityHidden(true)
             } else {
                 ThinSlider(
-                    value: controller.position,
+                    // Whole seconds are about a point of the bar.
+                    value: controller.positionSecond,
                     maximum: controller.duration,
-                    mixing: controller.smartMixInProgress,
-                    transitionWindow: controller.smartTransitionWindow.flatMap { w in
+                    // A scrub always shows the finger: no blend look, and the
+                    // transition window hidden while scrubbing.
+                    mixing: controller.smartMixInProgress && !lyricsScrubbing,
+                    transitionWindow: lyricsScrubbing ? nil : controller.smartTransitionWindow.flatMap { w in
                         w.end > w.start ? w.start...w.end : nil
                     },
                     bestPartFraction: controller.bestPartMs.flatMap { ms in
@@ -40,46 +51,72 @@ extension NowPlayingView {
                     onDraggingChanged: { dragging in
                         lyricsScrubbing = dragging
                         if !dragging { lyricsControlActivity += 1 }
-                    }
+                    },
+                    mixPulse: pulse
                 )
                 .tint(.white)
             }
 
-            HStack(spacing: 8) {
-                // Equal-width time columns keep the caption on the true centre.
-                Text(Self.timestamp(controller.position))
-                    .frame(minWidth: 48, alignment: .leading)
-                Spacer(minLength: 0)
-                if controller.smartMixInProgress && controller.isPlaying {
-                    Text("Mixing…")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .accessibilityLabel("Mixing transition in progress")
+            // Times stay at the ends; the centre slot is pinned to the row's
+            // true centre whatever the widths of the times — the gap between
+            // them changes by a digit's worth every time a minute rolls over.
+            ZStack {
+                HStack(spacing: 8) {
+                    Text(Self.timestamp(controller.positionSecond))
+                        .frame(minWidth: 48, alignment: .leading)
                     Spacer(minLength: 0)
-                } else if showsStatus, showsPlaybackStatusLine, let badge = qualityBadge {
-                    Button { showPipeline = true } label: {
-                        QualityCaption(badge: badge, reducedMotion: motionReduced)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel([badge.title, badge.activity].compactMap { $0 }.joined(separator: ", "))
-                    .accessibilityHint("Shows the audio pipeline")
-                    Spacer(minLength: 0)
-                }
-                if isLiveBroadcast {
-                    HStack(spacing: 4) {
-                        Circle().fill(.red).frame(width: 6, height: 6)
-                        Text("LIVE").bold()
-                    }
-                    .frame(minWidth: 48, alignment: .trailing)
-                } else {
-                    Text(trailingTimeLabel)
+                    if isLiveBroadcast {
+                        HStack(spacing: 4) {
+                            Circle().fill(.red).frame(width: 6, height: 6)
+                            Text("LIVE").bold()
+                        }
                         .frame(minWidth: 48, alignment: .trailing)
+                    } else {
+                        Text(trailingTimeLabel)
+                            .frame(minWidth: 48, alignment: .trailing)
+                    }
+                }
+                ZStack {
+                    // The quality badge, fading out with 1-cover; it keeps
+                    // opening the audio pipeline.
+                    if showsStatus, showsPlaybackStatusLine, let badge = qualityBadge {
+                        Button { showPipeline = true } label: {
+                            QualityCaption(badge: badge, reducedMotion: motionReduced)
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(pulse.blending ? 0 : 1)
+                        .animation(.easeInOut(duration: 0.7), value: pulse.blending)
+                        .accessibilityHidden(pulse.blending)
+                        .accessibilityLabel([badge.title, badge.activity].compactMap { $0 }.joined(separator: ", "))
+                        .accessibilityHint("Shows the audio pipeline")
+                    }
+                    // "Mixing", in the badge's place, breathing on the same
+                    // beat; tapping it opens the mix view.
+                    if pulse.labelShown {
+                        MixingLabel(pulse: pulse) { mixViewOpen = true }
+                    }
                 }
             }
             .font(.caption.monospacedDigit().weight(.medium))
             .foregroundStyle(.white.opacity(0.7))
             .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+        }
+        // While a blend runs the controls stay shown on the lyrics and queue
+        // panes, as upstream keeps the deck through a mix: the lyrics
+        // auto-hide timer is restarted before it can fire, and the queue deck
+        // is held open.
+        .task(id: controller.smartMixInProgress) {
+            guard controller.smartMixInProgress else { return }
+            queueControlsOpen = true
+            while controller.smartMixInProgress && !Task.isCancelled {
+                lyricsControlActivity += 1
+                queueControlsOpen = true
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                } catch {
+                    return
+                }
+            }
         }
     }
 
@@ -99,7 +136,7 @@ extension NowPlayingView {
         if showTotalDuration {
             return Self.timestamp(controller.duration)
         }
-        return "-\(Self.timestamp(max(0, controller.duration - controller.position)))"
+        return "-\(Self.timestamp(max(0, controller.duration - controller.positionSecond)))"
     }
 
     /// The iOS volume row: upstream `VolumeRow` in the hairline capsule style
@@ -276,7 +313,8 @@ extension NowPlayingView {
                     showSpeedPitch: $showSpeedPitch,
                     showLyricsOffset: $showLyricsOffset,
                     showPipeline: $showPipeline,
-                    showOutputDevice: $showOutputDevice
+                    showOutputDevice: $showOutputDevice,
+                    showMixView: $mixViewOpen
                 )
             }
         }
@@ -290,7 +328,8 @@ extension NowPlayingView {
                     showSpeedPitch: $showSpeedPitch,
                     showLyricsOffset: $showLyricsOffset,
                     showPipeline: $showPipeline,
-                    showOutputDevice: $showOutputDevice
+                    showOutputDevice: $showOutputDevice,
+                    showMixView: $mixViewOpen
                 )
             }
         } label: {

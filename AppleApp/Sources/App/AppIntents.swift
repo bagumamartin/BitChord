@@ -55,6 +55,12 @@ final class AppServices {
     func wire() {
         guard !wired else { return }
         wired = true
+        SharedMemory.shared.start()
+        MemoryRelief.tidyShared = {
+            SharedMemory.shared.trim()
+            let live = SharedMemory.shared.liveBytes() / 1_048_576
+            PlaybackDebugLog.shared.record("memory: shared heap \(live) MB after tidying")
+        }
         CipherUnlockWiring.install()
         ApplePoTokenWiring.install()
         PlaybackCodecCapabilities.shared.setAppleDolbyAvailable(value: AppleDolbyRenderer.available)

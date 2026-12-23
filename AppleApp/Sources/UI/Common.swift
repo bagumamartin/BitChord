@@ -88,8 +88,13 @@ struct ArtworkView: View {
     private var artwork: some View {
         // Bytes already in hand win: a downloaded track's own artwork, and a remote
         // track's extracted cover once it has arrived.
-        if let bytes = data ?? embedded, let image = Self.image(from: bytes) {
-            scaled(image)
+        if let bytes = data ?? embedded {
+            let key = ArtworkCache.key(for: bytes, pixels: pixels)
+            if let cached = ArtworkCache.shared.decoded(key) {
+                scaled(cached)
+            } else {
+                EmbeddedPicture(data: bytes, key: key, pixels: pixels)
+            }
         } else if let url, let cached = ArtworkCache.shared.get(url) {
             scaled(cached)
         } else if let url {
@@ -118,12 +123,9 @@ struct ArtworkView: View {
         #endif
     }
 
-    private static func image(from data: Data) -> PlatformImage? {
-        #if os(iOS)
-        return UIImage(data: data)
-        #else
-        return NSImage(data: data)
-        #endif
+    /// The longest side a picture held as bytes is decoded at.
+    private var pixels: Int {
+        min(1200, max(64, Int(((side ?? 300) * PlatformScale.current).rounded())))
     }
 
     private var placeholder: some View {
@@ -137,6 +139,35 @@ struct ArtworkView: View {
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
             }
             .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A cover held as file bytes (a download, a local file). An original can be
+/// thousands of pixels wide, so it is decoded at the size it is drawn, once,
+/// off the main thread.
+private struct EmbeddedPicture: View {
+    let data: Data
+    let key: String
+    let pixels: Int
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                #if os(iOS)
+                Image(uiImage: image).resizable().scaledToFill()
+                #else
+                Image(nsImage: image).resizable().scaledToFill()
+                #endif
+            } else {
+                Rectangle().fill(.quaternary.opacity(0.6))
+            }
+        }
+        .task(id: key) {
+            let result = await ArtworkCache.shared.decode(data, key: key, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            image = result
         }
     }
 }
@@ -243,8 +274,37 @@ final class ArtworkCache: @unchecked Sendable {
     )
 
     init() {
-        memory.totalCostLimit = 48 * 1024 * 1024
+        memory.totalCostLimit = 32 * 1024 * 1024
         memory.countLimit = 400
+    }
+
+    /// Names a picture held as bytes: its length and both ends tell covers apart
+    /// without hashing megabytes on every redraw.
+    static func key(for data: Data, pixels: Int) -> String {
+        var hasher = Hasher()
+        hasher.combine(data.count)
+        hasher.combine(data.prefix(256))
+        hasher.combine(data.suffix(256))
+        // The middle too: two covers from one encoder can share both ends.
+        let middle = data.startIndex + data.count / 2
+        hasher.combine(data[middle..<min(data.endIndex, middle + 256)])
+        return "bytes:\(hasher.finalize()):\(pixels)"
+    }
+
+    func decoded(_ key: String) -> PlatformImage? {
+        memory.object(forKey: key as NSString)
+    }
+
+    func decode(_ data: Data, key: String, pixels: Int) async -> PlatformImage? {
+        await withCheckedContinuation { continuation in
+            readQueue.async { [weak self] in
+                guard let self else { return continuation.resume(returning: nil) }
+                if let hit = self.decoded(key) { return continuation.resume(returning: hit) }
+                let image = Self.decode(data, pixels: pixels)
+                if let image { self.memory.setObject(image, forKey: key as NSString, cost: self.imageCost(image)) }
+                continuation.resume(returning: image)
+            }
+        }
     }
 
     /// The warm path. A memory hit returns immediately; a miss returns nil and
@@ -255,7 +315,15 @@ final class ArtworkCache: @unchecked Sendable {
         return PageRequestCoordinator.digest(url + headers.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: "\u{0}"))
     }
     func get(_ url: String) -> PlatformImage? {
-        memory.object(forKey: cacheKey(url) as NSString)
+        memory.object(forKey: memoryKey(url) as NSString)
+    }
+    /// Asked by every row on every redraw. YouTube's own picture hosts never
+    /// carry private headers, so their address is the key as it stands; the
+    /// digest is for file names.
+    private func memoryKey(_ url: String) -> String {
+        if url.hasPrefix("https://lh3.googleusercontent.com/") || url.hasPrefix("https://yt3.googleusercontent.com/")
+            || url.hasPrefix("https://i.ytimg.com/") || url.hasPrefix("https://yt3.ggpht.com/") { return url }
+        return cacheKey(url)
     }
 
     /// Synchronous disk read, for the rare caller that genuinely needs the bytes
@@ -270,20 +338,20 @@ final class ArtworkCache: @unchecked Sendable {
     }
 
     private static func decode(_ data: Data, url: String) -> PlatformImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let requested: Int
         if let range = url.range(of: #"w\d+-h\d+"#, options: .regularExpression) {
             requested = min(2048, max(64, Int(url[range].dropFirst().split(separator: "-").first ?? "1200") ?? 1200))
         } else { requested = 1200 }
+        return decode(data, pixels: requested)
+    }
+
+    private static func decode(_ data: Data, pixels: Int) -> PlatformImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: requested,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        #if os(iOS)
-        return UIImage(cgImage: cg)
-        #else
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        #endif
+        return DisplayImage.make(cg)
     }
 
     private static func longestSide(_ image: PlatformImage) -> Int {
@@ -311,7 +379,7 @@ final class ArtworkCache: @unchecked Sendable {
         // with a cover at least that large (or the CDN's best).
         let requested = min(1200, OfflineArtworkStore.requestedPixels(url))
         if requested > 0, Self.longestSide(image) * 10 < requested * 9 { return nil }
-        memory.setObject(image, forKey: cacheKey(url) as NSString, cost: imageCost(image))
+        memory.setObject(image, forKey: memoryKey(url) as NSString, cost: imageCost(image))
         return image
     }
 
@@ -329,10 +397,10 @@ final class ArtworkCache: @unchecked Sendable {
                 guard let self, key == self.cacheKey(url), let image = Self.decode(data, url: url) else {
                     continuation.resume(returning: nil); return
                 }
-                self.memory.setObject(image, forKey: key as NSString, cost: self.imageCost(image))
+                self.memory.setObject(image, forKey: self.memoryKey(url) as NSString, cost: self.imageCost(image))
                 try? data.write(to: self.diskURL(url), options: .atomic)
                 // Trim per batch, rather than walking the folder after every tile.
-                if Date().timeIntervalSince(self.lastTrim) > 60 {
+                if Date().timeIntervalSince(self.lastTrim) > 600 {
                     self.lastTrim = Date()
                     DiskCache.trimFolder(self.folder, limitBytes: Self.diskLimit)
                 }
@@ -537,7 +605,7 @@ struct EmptyStateView: View {
 
 /// Three bars that move while a track plays: the indicator Music puts beside the
 /// row that is playing, so a list says which row it is rather than only colouring
-/// its title. Static under Reduce Motion.
+/// its title. Still while the song is paused, and under Reduce Motion.
 ///
 /// The motion is Core Animation's, not SwiftUI's. A SwiftUI repeating animation
 /// is evaluated in the app every frame, and every frame it also rebuilds the
@@ -549,9 +617,10 @@ struct EmptyStateView: View {
 struct PlayingBars: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var color: Color = .accentColor
+    var moving = true
 
     var body: some View {
-        PlayingBarsLayers(color: color, animated: !reduceMotion)
+        PlayingBarsLayers(color: color, animated: moving && !reduceMotion)
             .frame(width: 14, height: 11)
             .accessibilityElement()
             .accessibilityLabel(Text(LocalizedStringResource("Playing (music)", defaultValue: "Playing")))
@@ -733,7 +802,11 @@ struct ArtistCreditText: View {
 
     var body: some View {
         if let marquee {
-            Marquee(enabled: marquee.enabled, startDelay: marquee.startDelay) { line }
+            Marquee(enabled: marquee.enabled, startDelay: marquee.startDelay) {
+                // Legibility shadow: pale text over a bright sleeve. Part of
+                // the line, so that it moves with it.
+                line.shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+            }
         } else {
             line.lineLimit(1)
         }
@@ -893,7 +966,7 @@ struct SongRow: View {
     /// first — a long title is exactly what stops being readable.
     private var titleLines: Int? { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
 
-    private var active: Bool { isCurrent || controller.current?.id == entry.id }
+    private var active: Bool { isCurrent || controller.marks.role(entry.id) != .idle }
     #if os(iOS)
     private var isStarred: Bool {
         let _ = LikeStore.shared.epoch
@@ -909,7 +982,7 @@ struct SongRow: View {
         false
         #endif
     }
-    private var buffering: Bool { controller.current?.id == entry.id && controller.isBuffering }
+    private var buffering: Bool { controller.marks.role(entry.id) == .buffering }
 
     /// Rows observe only the presence index, without scanning or validating assets.
     private var isDownloaded: Bool {
@@ -1021,7 +1094,7 @@ struct SongRow: View {
                     if entry.isExplicit == true {
                         ExplicitMark(color: .secondary, size: 13)
                     }
-                    if active { PlayingBars() }
+                    if active { PlayingBars(moving: controller.marks.role(entry.id) == .playing) }
                 }
                 if !entry.artist.isEmpty {
                     Text(entry.artist)
@@ -1171,7 +1244,7 @@ struct AutomixGlyph: View {
         let discD = size * 0.76
         let holeRatio: CGFloat = 0.26
         let overlap = size * 0.22
-        let stroke = max(1.2, size * 0.07)
+        let stroke = max(min(1.2, size * 0.1), size * 0.07)
 
         ZStack {
             // Left disc: outlined ring.
@@ -1194,25 +1267,34 @@ struct AutomixGlyph: View {
     }
 }
 
-/// Upstream `ThinSlider.kt` — hairline capsule, Automix window marker, mix sheen.
+/// Upstream `ThinSlider.kt` — hairline capsule, Automix window marker, blend pulse.
 ///
 /// Hand-drawn rather than a `Slider` because a native one cannot show the Automix
-/// transition window or the mix sheen behind the playhead. That is a fair trade
-/// only if the control then behaves like a slider to assistive technology, which
-/// it did not: it published an `accessibilityValue` with no label and no
+/// transition window or the blend's beat pulse behind the playhead. That is a fair
+/// trade only if the control then behaves like a slider to assistive technology,
+/// which it did not: it published an `accessibilityValue` with no label and no
 /// adjustable action, so a VoiceOver user could not seek at all.
 struct ThinSlider: View {
     let value: Double
     let maximum: Double
     var label: String = String(localized: "Playback position")
+    /// An Automix blend is running. With a `mixPulse` the blend's look — the
+    /// fill claiming the whole bar and breathing on the beat — comes from the
+    /// pulse; the flag gates it so a scrub always shows the finger.
     var mixing: Bool = false
     var transitionWindow: ClosedRange<Double>? = nil
     var bestPartFraction: Double? = nil
     var onEditingChanged: (Double) -> Void
     var onDraggingChanged: (Bool) -> Void = { _ in }
+    /// The blend's beat clock, shared with the "Mixing" label so the two pulse
+    /// together. Nil everywhere a blend never runs.
+    var mixPulse: MixPulse? = nil
 
     @State private var dragging = false
     @State private var dragValue: Double?
+    /// The last window seen, kept drawn while its fade-out plays.
+    @State private var shownWindow: ClosedRange<Double>?
+    @State private var windowAlpha = 0.0
 
     private var current: Double { dragging ? (dragValue ?? value) : value }
 
@@ -1223,22 +1305,19 @@ struct ThinSlider: View {
 
     var body: some View {
         GeometryReader { geo in
-            // The track breathes 1.5pt taller while a mix is active, so the
-            // bar feels alive without jumping.
-            let height: CGFloat = dragging ? 12 : (mixing ? 8.5 : 7)
+            // 7pt at rest, 12pt under the finger — and never in between for a
+            // mix: the blend is carried by the fill, not by the track growing.
+            let height: CGFloat = dragging ? 12 : 7
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.26))
-                // The planned transition zone: a subtle translucent-white band
-                // on the track so the listener can see where the mix will
-                // happen before it starts, without competing with the played
-                // portion.
-                if !dragging, let window = transitionWindow, window.upperBound > window.lowerBound {
-                    let from = geo.size.width * window.lowerBound
-                    let to = geo.size.width * window.upperBound
-                    Capsule()
-                        .fill(Color.white.opacity(0.22))
-                        .frame(width: max(0, to - from))
-                        .offset(x: from)
+                // The planned transition zone, drawn *under* the played fill:
+                // once the playhead reaches the window the transition is no
+                // longer upcoming, and the ordinary progress colour taking it
+                // over is what says so.
+                if let window = shownWindow {
+                    TransitionWindowMarker(window: window)
+                        .opacity(windowAlpha)
+                        .allowsHitTesting(false)
                 }
                 if !dragging, let bpFraction = bestPartFraction, bpFraction > 0, bpFraction < 1 {
                     let x = geo.size.width * bpFraction
@@ -1247,22 +1326,17 @@ struct ThinSlider: View {
                         .frame(width: 3, height: height + 4)
                         .offset(x: min(max(0, x - 1.5), geo.size.width - 3))
                 }
-                if fraction > 0 {
-                    Capsule()
-                        .fill(Color.white.opacity(0.92))
-                        .clipShape(Capsule())
-                        .frame(width: max(height, geo.size.width * fraction))
-                }
-                // While a mix is actively running, a fluid liquid-light wave
-                // glides across the ENTIRE bar width — not confined to the
-                // played sliver — so the whole scrubber gently signals that
-                // a blend is in progress. Fades in and out smoothly.
-                if mixing && !dragging {
-                    LiquidMixBar()
-                        .frame(width: geo.size.width, height: height)
-                        .clipShape(Capsule())
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
+                // The played fill and the blend's claim on the rest of the
+                // bar. Per-frame only while the pulse's clock runs; the rest
+                // of the slider never redraws for the pulse.
+                TimelineView(.animation(paused: !(mixPulse?.clockRunning ?? false))) { timeline in
+                    MixFillLayer(
+                        fraction: fraction,
+                        pulse: mixPulse,
+                        mixing: mixing,
+                        dragging: dragging,
+                        date: timeline.date
+                    )
                 }
             }
             .frame(height: height)
@@ -1283,9 +1357,16 @@ struct ThinSlider: View {
                         onDraggingChanged(false)
                     }
             )
-            .animation(Motion.once(reduceMotion, duration: 0.28, curve: .spring(response: 0.28, dampingFraction: 0.72)), value: dragging)
-            .animation(.easeInOut(duration: 0.45), value: mixing)
-            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: height)
+            // Medium-bouncy spring, as upstream's slider height.
+            .animation(Motion.once(reduceMotion, duration: 0.28, curve: .spring(response: 0.35, dampingFraction: 0.65)), value: dragging)
+            // The window fades in when it is first known and out when it goes,
+            // and the last one is kept drawn for the fade-out rather than
+            // vanishing.
+            .onChange(of: transitionWindow, initial: true) { _, new in
+                if let new { shownWindow = new }
+                windowAlpha = new != nil ? 1 : 0
+            }
+            .animation(.easeInOut(duration: 0.5), value: windowAlpha)
         }
         .frame(height: 34)
         .leftToRightAlways()
@@ -1307,116 +1388,92 @@ struct ThinSlider: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 }
 
-/// A fluid liquid-light wave that glides across the entire scrubber bar while
-/// a mix is active. Two overlapping soft radial gradients drift at slightly
-/// different organic speeds over a warm-white/rose ambient base, so the bar
-/// breathes like pearlescent liquid glass rather than flashing a harsh band.
-/// Under Reduce Motion it settles to a calm static pearlescent gradient.
-private struct LiquidMixBar: View {
+/// The played fill, and the blend's claim on the rest of the bar. Drawn inside
+/// the slider's `TimelineView`, so the beat pulse redraws only this layer, per
+/// frame, and only while the pulse's clock runs. Upstream's fill drawing in
+/// `ThinSlider.kt`.
+private struct MixFillLayer: View {
+    let fraction: Double
+    let pulse: MixPulse?
+    let mixing: Bool
+    let dragging: Bool
+    let date: Date
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if reduceMotion {
-            // Static pearlescent gradient: warm white bleeding gently into
-            // a whisper of accent, brightest at the centre.
-            Capsule()
-                .fill(
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.white.opacity(0.08), location: 0),
-                            .init(color: Color.white.opacity(0.22), location: 0.3),
-                            .init(color: Color.accentColor.opacity(0.18), location: 0.5),
-                            .init(color: Color.white.opacity(0.22), location: 0.7),
-                            .init(color: Color.white.opacity(0.08), location: 1),
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .shadow(color: .white.opacity(0.28), radius: 6)
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                Canvas { context, size in
-                    guard size.width > 0, size.height > 0 else { return }
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    let w = size.width
-                    let h = size.height
-                    let midY = h / 2
-
-                    // Ambient base: a warm-white wash with a whisper of accent
-                    // rose, luminous but never a solid pink bar.
-                    let baseRect = CGRect(origin: .zero, size: size)
-                    context.fill(
-                        Path(roundedRect: baseRect, cornerRadius: h / 2),
-                        with: .linearGradient(
-                            Gradient(stops: [
-                                .init(color: .white.opacity(0.20), location: 0),
-                                .init(color: .accentColor.opacity(0.18), location: 0.5),
-                                .init(color: .white.opacity(0.20), location: 1),
-                            ]),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: w, y: 0)
-                        )
-                    )
-
-                    // Primary wave: a soft Gaussian light band gliding end-to-end
-                    // every ~3.2 seconds with sine easing.
-                    let periodA = 3.2
-                    let phaseA = sin((t / periodA) * .pi * 2) * 0.5 + 0.5
-                    let bandA = w * 0.45
-                    let centreA = -bandA + (w + bandA * 2) * phaseA
-                    drawWave(
-                        context: context, size: size,
-                        centreX: centreA, bandWidth: bandA,
-                        peakOpacity: 0.22, midY: midY
-                    )
-
-                    // Secondary harmonic: a slower, softer counter-wave at
-                    // ~4.7 seconds, offset in phase so the two lights chase
-                    // and blend like liquid light.
-                    let periodB = 4.7
-                    let phaseB = sin((t / periodB) * .pi * 2 + 1.3) * 0.5 + 0.5
-                    let bandB = w * 0.55
-                    let centreB = -bandB + (w + bandB * 2) * phaseB
-                    drawWave(
-                        context: context, size: size,
-                        centreX: centreB, bandWidth: bandB,
-                        peakOpacity: 0.14, midY: midY
-                    )
-                }
-            }
-            .blur(radius: 3)
-            .shadow(color: .white.opacity(0.28), radius: 6)
-            .allowsHitTesting(false)
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            if let pulse { pulse.advance(to: date, reduceMotion: reduceMotion) }
+            // While a blend runs the whole bar is the fill, outgoing song and
+            // incoming alike, and it is the fill's opacity that carries the
+            // mix: brightest on each beat, easing down between them over the
+            // unplayed track colour. A drag in progress always shows the
+            // finger: cover forced to zero, full alpha.
+            let cover = dragging ? 0 : pulse?.cover ?? (mixing ? 1 : 0)
+            let base = min(max(fraction, 0), 1)
+            let filled = size.width * (base + (1 - base) * cover)
+            guard filled > 0 else { return }
+            let full = 0.92
+            let alpha = dragging ? full : pulse?.alpha(full) ?? full
+            // The capsule's minimum width keeps the nub at zero progress a
+            // dot rather than nothing.
+            let width = min(max(filled, size.height), size.width)
+            context.fill(
+                Path(roundedRect: CGRect(x: 0, y: 0, width: width, height: size.height), cornerRadius: size.height / 2),
+                with: .color(.white.opacity(alpha))
+            )
         }
     }
+}
 
-    /// Draws one soft Gaussian light wave centred at `centreX`, fading to
-    /// clear at the band edges, clipped to the capsule track.
-    private func drawWave(
-        context: GraphicsContext,
-        size: CGSize,
-        centreX: CGFloat,
-        bandWidth: CGFloat,
-        peakOpacity: Double,
-        midY: CGFloat
-    ) {
-        let half = bandWidth / 2
-        let gradient = Gradient(stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .white.opacity(peakOpacity * 0.4), location: 0.25),
-            .init(color: .white.opacity(peakOpacity), location: 0.5),
-            .init(color: .white.opacity(peakOpacity * 0.4), location: 0.75),
-            .init(color: .clear, location: 1),
-        ])
-        context.fill(
-            Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2),
-            with: .linearGradient(
-                gradient,
-                startPoint: CGPoint(x: centreX - half, y: 0),
-                endPoint: CGPoint(x: centreX + half, y: 0)
+/// The planned Automix window: a brighter stretch of the unplayed bar,
+/// feathered at both ends rather than drawn as a capsule of its own — a blend
+/// has no hard edge in time, so the marker shouldn't either. Painted across
+/// the bar's own capsule, so its ends dissolve into the track. Upstream's
+/// window drawing in `ThinSlider.kt`.
+private struct TransitionWindowMarker: View {
+    let window: ClosedRange<Double>
+
+    /// Share of the window each feathered end takes, before the limits below.
+    private static let featherShare = 0.4
+    /// Shortest feather, so a narrow window still dissolves rather than ends.
+    private static let featherMin = 6.0
+    /// Longest feather, so a long blend still reads as a stretch rather than a smudge.
+    private static let featherMax = 40.0
+    /// Gradient stops per feather; enough that the smoothstep has no visible facets.
+    private static let featherSteps = 6
+
+    var body: some View {
+        Canvas { context, size in
+            let from = size.width * min(max(window.lowerBound, 0), 1)
+            let to = size.width * min(max(window.upperBound, 0), 1)
+            let span = to - from
+            guard span > 0 else { return }
+            let feather = min(max(span * Self.featherShare, Self.featherMin), Self.featherMax, span / 2)
+            let f = feather / span
+            let full = 0.5
+            // Smoothstep down each feather: no slope break where the ramp
+            // meets the flat middle, so there is no line for the eye to
+            // catch at either end.
+            var stops: [Gradient.Stop] = []
+            for step in 0...Self.featherSteps {
+                let t = Double(step) / Double(Self.featherSteps)
+                stops.append(.init(color: .white.opacity(full * t * t * (3 - 2 * t)), location: f * t))
+            }
+            for step in (0...Self.featherSteps).reversed() {
+                let t = Double(step) / Double(Self.featherSteps)
+                stops.append(.init(color: .white.opacity(full * t * t * (3 - 2 * t)), location: 1 - f * t))
+            }
+            context.fill(
+                Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2),
+                with: .linearGradient(
+                    Gradient(stops: stops),
+                    startPoint: CGPoint(x: from, y: 0),
+                    endPoint: CGPoint(x: to, y: 0)
+                )
             )
-        )
+        }
     }
 }
 

@@ -121,7 +121,7 @@ extension PlaybackController {
     }
 
     func tasteScores(_ entries: [QueueEntry], transitionFits: [Int: Double] = [:]) -> [Double] {
-        let taste = ListeningStore.shared.summary(includeGenres: true)
+        let taste = ListeningStore.shared.taste()
         let lastPlayed = ListeningStore.shared.lastPlayedByTrack()
         let now = Date().timeIntervalSince1970 * 1000
         return entries.enumerated().map { index, entry in
@@ -164,6 +164,9 @@ extension PlaybackController {
         // resolves a stream: it analyzes only local or completed cached files.
         let fallback = tasteScores(snapshot)
         sequencingTask = Task(priority: .utility) { [weak self] in
+            // Let the song start first; it decides about songs minutes away.
+            try? await Task.sleep(for: .seconds(6))
+            if Task.isCancelled { return }
             var transitionFits: [Int: Double] = [:]
             var analyzedChain: [Int] = []
             var analyzedTracks = 0

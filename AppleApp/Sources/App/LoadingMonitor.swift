@@ -10,7 +10,7 @@ final class LoadingMonitor: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private init() {
         timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "app.bitchord.BitChord.loading-monitor", qos: .utility))
-        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(300))
         timer.setEventHandler { [weak self] in self?.sample() }
         timer.resume()
     }

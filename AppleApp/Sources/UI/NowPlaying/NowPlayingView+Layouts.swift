@@ -39,6 +39,14 @@ extension NowPlayingView {
     // arrangement — which is the only thing that should differ.
     #if os(iOS)
     var iOSBody: some View {
+        VideoTheaterCover(controller: controller) {
+            iOSPlayerStack
+        }
+    }
+
+    /// The player's own stack; the full-screen video cover and the zoom
+    /// namespace the card shares with it are hosted around it by [iOSBody].
+    private var iOSPlayerStack: some View {
         NavigationStack {
             // The arrangement is the only thing that differs between the
             // shapes, so the arrangement is the only thing decided here. Every
@@ -113,6 +121,16 @@ extension NowPlayingView {
                     }
                     #endif
                     .animation(isIPad ? .easeInOut(duration: 0.22) : nil, value: pane)
+                    // A phone turning to landscape with the inline video on the
+                    // main pane opens the full-screen player; turning back
+                    // closes it when the rotation opened it.
+                    .onChange(of: geo.size) { _, size in
+                        VideoTheaterHost.shared.geometryChanged(
+                            landscape: PlayerLayout.takesLandscapeShape(width: size.width, height: size.height),
+                            videoInline: VideoPlayback.shared.presents && pane == .main,
+                            compact: !isIPad
+                        )
+                    }
                 }
             }
             // Keep the grabber outside the scrollable panes.
@@ -203,7 +221,13 @@ extension NowPlayingView {
                 GeometryReader { geo in
                     artworkStage(
                         side: max(80, min(geo.size.width, geo.size.height)),
-                        collapsed: false
+                        collapsed: false,
+                        controlsEnabled: pane == .main,
+                        // The GeometryReader parks a hugging stage at its top
+                        // leading corner; the sleeve keeps that corner while
+                        // the card's full width comes and goes, so the swap
+                        // does not slide it sideways.
+                        coverAlignment: .topLeading
                     )
                 }
                 playerActionRow
@@ -252,7 +276,7 @@ extension NowPlayingView {
 
                 GeometryReader { geo in
                     let side = min(geo.size.width, geo.size.height)
-                    artworkStage(side: max(180, side), collapsed: false)
+                    artworkStage(side: max(180, side), collapsed: false, controlsEnabled: pane == .main)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
                 .frame(maxHeight: min(size.height * artworkHeightFraction, artworkMaximum))
@@ -343,10 +367,7 @@ extension NowPlayingView {
                 Haptics.play(.expand)
                 pane = pane == .lyrics ? .main : .lyrics
             }
-            actionGlyph(.bchQueue, selected: pane == .queue, label: String(localized: "Up Next")) {
-                Haptics.play(.expand)
-                pane = pane == .queue ? .main : .queue
-            }
+            queueActionGlyph
         }
     }
 }

@@ -34,6 +34,9 @@ struct HomeView: View {
                     #if os(iOS)
                     // Upstream FrostedTopBar's root-page leading BitChord logo.
                     TopBarLeadingItems()
+                    if let recap = feed.recap, let entry = RecapStore.fresh(in: recap) {
+                        RecapBadgeToolbarItem(entry: entry, page: recap)
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         CustomizeHomeButton(isPresented: $homeEditorPresented)
                     }
@@ -43,15 +46,20 @@ struct HomeView: View {
                     // items, so this sits ahead of them in the titlebar. Hidden
                     // while the player covers the page, as Search's items are.
                     if !appModel.nowPlayingPresented {
+                        if let recap = feed.recap, let entry = RecapStore.fresh(in: recap) {
+                            RecapBadgeToolbarItem(entry: entry, page: recap)
+                        }
                         ToolbarItem(id: "bitchord.home.customize", placement: .primaryAction) {
                             CustomizeHomeButton(isPresented: $homeEditorPresented)
                         }
+                        MacWindowControls()
                     }
                     #endif
                 }
                 .sheet(isPresented: $homeEditorPresented) {
                     HomeLayoutEditorSheet(
                         naturalSections: editorNaturalSections,
+                        artwork: editorArtwork,
                         isPresented: $homeEditorPresented
                     )
                 }
@@ -153,6 +161,19 @@ struct HomeView: View {
         )
     }
 
+    /// The first cover of each row, for the editor.
+    private var editorArtwork: [String: String] {
+        let shelves: [FeedShelf]
+        if case .loaded(let loaded) = feed.phase { shelves = loaded } else { shelves = [] }
+        let rows = HomeLayout.keyedShelves(shelves, recentsTitle: "Recents") + HomeLocalRowsStore.shared.rows
+        var covers = Dictionary(
+            rows.compactMap { row in row.shelf.items.lazy.compactMap(\.thumbnailUrl).first.map { (row.key, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        covers[HomeLayout.topPicks] = TopPicksStore.shared.picks.lazy.compactMap(\.imageUrl).first
+        return covers
+    }
+
     /// The name the listener chose in onboarding, kept on this device only;
     /// nil when they skipped it. Read at appear time, so it follows the clock
     /// across launches rather than ticking mid-session.
@@ -203,8 +224,7 @@ struct HomeView: View {
                             shelves: shelves,
                             topPicks: TopPicksStore.shared.picks,
                             topPicksLoading: TopPicksStore.shared.isLoading,
-                            listenerName: listenerName,
-                            recap: feed.recap
+                            listenerName: listenerName
                         )
                         // Re-arm at each new page boundary, including after a refresh.
                         if let token = feed.continuation, !token.isEmpty, feed.paginationError == nil {

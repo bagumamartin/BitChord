@@ -112,7 +112,9 @@ extension NowPlayingView {
     var currentLyricStrip: some View {
         // Settings › Lyrics on Player. Hidden, nothing holds its place, so the
         // controls close up under the credits.
-        if showsLyricLine { lyricStripButton }
+        // It follows the playhead, so it reads on its own: read in the player's
+        // body, every step would rebuild the player and its queue.
+        if showsLyricLine { ReadsAlone { lyricStripButton } }
     }
 
     private var lyricStripButton: some View {
@@ -153,7 +155,7 @@ extension NowPlayingView {
     private var currentLyric: String? {
         CurrentLyricLine.line(
             in: controller.displayedLyrics,
-            at: controller.position,
+            at: controller.positionSecond,
             offsetMs: lyricsOffsetMs
         )
     }
@@ -182,4 +184,11 @@ extension NowPlayingView {
     func hideLyricsControls() {
         lyricsControlsOpen = false
     }
+}
+
+/// Evaluates its content in a body of its own, so what the content observes
+/// redraws the content and not the view around it.
+struct ReadsAlone<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
 }

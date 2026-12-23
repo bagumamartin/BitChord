@@ -71,42 +71,53 @@ final class InnertubeStreamResolver: Sendable {
 
     /// The track's AVC/MP4 video side, or a side whose `url` is nil when the
     /// track has none. The audio path is untouched: this is its own request,
-    /// through the same direct profile the audio resolved with.
+    /// through the same direct profile the audio resolved with. Cancellation
+    /// releases the shared flight like the audio path does.
     func resolveVideo(videoId: String, forceRefresh: Bool = false) async throws -> ResolvedVideoSide {
-        try await withCheckedThrowingContinuation { continuation in
-            PlayerBridge.shared.resolveVideo(
-                videoId: videoId,
-                forceRefresh: forceRefresh,
-                callback: VideoCallbackAdapter { json, message in
-                    guard let json else {
-                        continuation.resume(throwing: VideoSideError(
-                            message: message ?? "Video side lookup failed"
-                        ))
-                        return
+        let request = VideoResolutionRequest()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                request.install(continuation)
+                guard !Task.isCancelled else { request.cancel(); return }
+                let id = PlayerBridge.shared.resolveVideoRequest(
+                    videoId: videoId,
+                    forceRefresh: forceRefresh,
+                    callback: VideoCallbackAdapter { json, message in
+                        guard let json else {
+                            request.finish(.failure(VideoSideError(
+                                message: message ?? "Video side lookup failed"
+                            )))
+                            return
+                        }
+                        do {
+                            let payload = try JSONDecoder().decode(VideoSidePayload.self, from: Data(json.utf8))
+                            request.finish(.success(ResolvedVideoSide(
+                                url: payload.url,
+                                width: payload.width,
+                                height: payload.height,
+                                itag: payload.itag,
+                                mimeType: payload.mimeType,
+                                codecs: payload.codecs,
+                                bitrate: payload.bitrate,
+                                headers: payload.headers ?? [:],
+                                availableVideoHeights: payload.availableVideoHeights ?? [],
+                                hasNParameter: payload.urlHasNParameter ?? false,
+                                clientName: payload.clientName,
+                                profileId: payload.profileId,
+                                musicVideoType: payload.musicVideoType,
+                                renditions: (payload.renditions ?? []).map {
+                                    VideoRendition(url: $0.url, width: $0.width, height: $0.height,
+                                                   itag: $0.itag, codecs: $0.codecs, bitrate: $0.bitrate)
+                                }
+                            )))
+                        } catch {
+                            request.finish(.failure(error))
+                        }
                     }
-                    do {
-                        let payload = try JSONDecoder().decode(VideoSidePayload.self, from: Data(json.utf8))
-                        continuation.resume(returning: ResolvedVideoSide(
-                            url: payload.url,
-                            width: payload.width,
-                            height: payload.height,
-                            itag: payload.itag,
-                            mimeType: payload.mimeType,
-                            codecs: payload.codecs,
-                            bitrate: payload.bitrate,
-                            headers: payload.headers ?? [:],
-                            availableVideoHeights: payload.availableVideoHeights ?? [],
-                            hasNParameter: payload.urlHasNParameter ?? false,
-                            clientName: payload.clientName,
-                            profileId: payload.profileId,
-                            musicVideoType: payload.musicVideoType
-                        ))
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-            )
-        }
+                )
+                request.setID(id)
+            }
+        } onCancel: { request.cancel() }
     }
 
     struct StreamError: Error, LocalizedError {
@@ -248,6 +259,17 @@ private struct VideoSidePayload: Decodable {
     let clientName: String
     let profileId: String
     let musicVideoType: String?
+    /// Absent on payloads minted before renditions existed.
+    let renditions: [VideoRenditionPayload]?
+}
+
+private struct VideoRenditionPayload: Decodable {
+    let url: String
+    let width: Int
+    let height: Int
+    let itag: Int?
+    let codecs: String?
+    let bitrate: Int?
 }
 
 private final class VideoCallbackAdapter: PlayerBridgeVideoCallback {
@@ -279,6 +301,37 @@ private final class ResolutionRequest: @unchecked Sendable {
         if cancel { PlayerBridge.shared.cancelResolve(requestId: value) }
     }
     func finish(_ result: Result<ResolvedYouTubeStream, Error>) {
+        lock.lock()
+        guard !completed, !cancelled, let value = continuation else { lock.unlock(); return }
+        completed = true; continuation = nil; lock.unlock()
+        value.resume(with: result)
+    }
+    func cancel() {
+        lock.lock(); cancelled = true
+        let value = continuation; continuation = nil
+        let requestID = id; lock.unlock()
+        value?.resume(throwing: CancellationError())
+        if let requestID { PlayerBridge.shared.cancelResolve(requestId: requestID) }
+    }
+}
+
+/// The same cancellation contract as `ResolutionRequest`, for a video side.
+private final class VideoResolutionRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<ResolvedVideoSide, Error>?
+    private var id: Int64?
+    private var cancelled = false
+    private var completed = false
+    func install(_ value: CheckedContinuation<ResolvedVideoSide, Error>) {
+        lock.lock()
+        if cancelled { lock.unlock(); value.resume(throwing: CancellationError()); return }
+        continuation = value; lock.unlock()
+    }
+    func setID(_ value: Int64) {
+        lock.lock(); id = value; let cancel = cancelled; lock.unlock()
+        if cancel { PlayerBridge.shared.cancelResolve(requestId: value) }
+    }
+    func finish(_ result: Result<ResolvedVideoSide, Error>) {
         lock.lock()
         guard !completed, !cancelled, let value = continuation else { lock.unlock(); return }
         completed = true; continuation = nil; lock.unlock()

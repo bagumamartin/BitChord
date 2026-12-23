@@ -429,6 +429,11 @@ extension PlaybackController {
 
     var outputHealth: OutputHealthRec { engine.outputHealth() }
 
+    func persistPosition() {
+        guard queue.indices.contains(playingIndex) else { return }
+        LastPlayed.savePosition(position, of: queue[playingIndex].id)
+    }
+
     func persistSession() {
         guard !queue.isEmpty, queue.indices.contains(playingIndex) else { return }
         PlatformSettings.shared.putString(key: "last_playback_context", value: playbackContext ?? "")

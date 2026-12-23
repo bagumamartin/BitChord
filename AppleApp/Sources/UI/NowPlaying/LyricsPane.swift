@@ -282,7 +282,7 @@ struct LyricsPane: View {
                                         .id(row.id)
                                 }
                             }
-                            .padding(.horizontal, 2)
+                            .padding(.horizontal, 2 + LyricStyle.glowReach)
                             .padding(.vertical, 20)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -296,7 +296,11 @@ struct LyricsPane: View {
                             return frame.height - screen / 8
                         } action: { revealLine = $0 }
                         .animation(LyricStyle.settle, value: translator?.shown)
-                        .mask { LyricsEdgeFade() }
+                        // The page is wider than the words by a glow's reach: cut
+                        // at the words, a held note at the end of a line shone
+                        // up to a hard edge.
+                        .padding(.horizontal, -LyricStyle.glowReach)
+                        .mask { LyricsEdgeFade().padding(.horizontal, -LyricStyle.glowReach) }
                         .background {
                             LyricsFocusTicker(document: document, clock: clock, offsetMs: offsetMs) { next in
                                 if next != self.focus { self.focus = next }

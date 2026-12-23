@@ -348,7 +348,6 @@ struct MacDownloadsButton: View {
         .accessibilityLabel("Downloads")
         .popover(isPresented: $appModel.downloadManagerPresented, arrowEdge: .bottom) {
             DownloadManagerView()
-                .frame(width: 420, height: 520)
         }
     }
 }
@@ -433,7 +432,7 @@ private struct MacLyricsInspector: View {
         LyricsPane(
                 lines: controller.lyrics,
                 loading: controller.lyricsLoading,
-                clock: LyricsClock(playing: controller.isPlaying) { [controller] in
+                clock: LyricsClock(playing: controller.isPlaying, rate: controller.playbackRate) { [controller] in
                     controller.livePosition(at: $0)
                 },
                 fontSize: 24,

@@ -70,7 +70,7 @@ struct YoutubeLibraryView: View {
                             .padding(.horizontal, inset)
                         #endif
 
-                        ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
+                        RecapLibrarySection(inset: inset)
 
                         // Listening history, newest first, from FEmusic_history.
                         if !historySongs.isEmpty {

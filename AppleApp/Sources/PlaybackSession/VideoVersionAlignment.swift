@@ -66,6 +66,20 @@ actor VideoVersionAlignment {
 
     private var maps: [String: Map] = [:]
     private var mapOrder: [String] = []
+
+    /// The map already measured for this pair (memory or disk), without
+    /// measuring. Nil when no earlier play saved one: the picture plays with
+    /// offset 0 until the measured map lands.
+    func cachedMap(songId: String, videoId: String) -> Map? {
+        let key = "\(songId)_\(videoId)"
+        if let known = maps[key] { return known }
+        let file = directory.appendingPathComponent("\(key).json")
+        guard let data = try? Data(contentsOf: file),
+              let saved = try? JSONDecoder().decode(Map.self, from: data),
+              saved.minimumWindowSimilarity >= 0 else { return nil }
+        remember(saved, key: key)
+        return saved
+    }
     private struct Flight {
         let id: UUID
         let task: Task<Map?, Never>

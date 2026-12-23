@@ -194,6 +194,10 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         return !(UserDefaults.standard.object(forKey: "mac.closeToTray") as? Bool ?? true)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        ListeningStore.shared.writeNow(wait: true)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NotificationCenter.default.addObserver(
             self,

@@ -10,6 +10,40 @@ import AVFoundation
 import AppKit
 #endif
 
+/// What each song on screen is doing in the player, observed one song at a
+/// time: when the song changes, only the row left and the row reached redraw.
+@MainActor
+final class PlayingMarks {
+    enum Role { case idle, paused, buffering, playing }
+
+    @Observable
+    final class Mark {
+        fileprivate(set) var role = Role.idle
+    }
+
+    private var marks: [String: Mark] = [:]
+    private var playingId: String?
+    private var playingRole = Role.idle
+
+    func role(_ id: String?) -> Role {
+        guard let id, !id.isEmpty else { return .idle }
+        if let mark = marks[id] { return mark.role }
+        let mark = Mark()
+        if id == playingId { mark.role = playingRole }
+        marks[id] = mark
+        return mark.role
+    }
+
+    fileprivate func follow(_ id: String?, _ state: PlaybackState) {
+        let role: Role = id == nil ? .idle : state == .playing ? .playing : state == .buffering ? .buffering : .paused
+        guard id != playingId || role != playingRole else { return }
+        if id != playingId, let playingId { marks[playingId]?.role = .idle }
+        playingId = id
+        playingRole = role
+        if let id { marks[id]?.role = role }
+    }
+}
+
 extension QueueEntry {
     static func from(_ song: Song) -> QueueEntry {
         QueueEntry(
@@ -117,8 +151,11 @@ final class PlaybackController {
 
     let engine = PlayerEngine()
 
-    var state: PlaybackState = .stopped
-    var current: QueueEntry?
+    var state: PlaybackState = .stopped { didSet { marks.follow(current?.id, state) } }
+    var current: QueueEntry? { didSet { marks.follow(current?.id, state) } }
+    /// Which row or card is the song in the player. Lists read this rather than
+    /// `current`, which would redraw every one of them on each change.
+    @ObservationIgnored let marks = PlayingMarks()
     /// Shelf or collection that started this queue, for the player caption.
     var playbackContext: String?
     /// Stable identity for the collection behind the queue, used by its hero control.
@@ -143,7 +180,15 @@ final class PlaybackController {
             maintainContextWindow()
         }
     }
-    var position: Double = 0
+    var position: Double = 0 {
+        didSet {
+            let second = position.isFinite ? position.rounded(.down) : 0
+            if second != positionSecond { positionSecond = second }
+        }
+    }
+    /// `position` in whole seconds, for the small progress lines: reading it
+    /// redraws them once a second instead of four times.
+    private(set) var positionSecond: Double = 0
     var duration: Double = 0
     var lastError: String?
     var recoveringEntryID: String?
@@ -318,6 +363,10 @@ final class PlaybackController {
     var repeatAllStashSeed: String?
     @ObservationIgnored var autoplayRefresh = AutoplayRefreshState()
     @ObservationIgnored var queueEditRevision: UInt64 = 0
+    /// Open views that show the engine's moving figures.
+    @ObservationIgnored var liveStatsReaders = 0
+    @ObservationIgnored private var listeningTicks = 0
+    @ObservationIgnored private var listeningTickId: String?
     /// Multi-selection state for the queue UI. Owned here so scrolling never
     /// disposes the selection.
     @ObservationIgnored let queueSelection = QueueSelectionState()
@@ -433,6 +482,10 @@ final class PlaybackController {
     var smartTransitionWindow: TransitionWindow?
     /// True during a real Automix (not a plain equal-power fallback).
     var smartMixInProgress = false
+    /// The running blend, or the next planned one, for the mix view. Kept up
+    /// to date only while the view asks for it (`setMixViewWanted`).
+    var mixView: MixTransitionView?
+    @ObservationIgnored let mixViewSession = MixViewSession()
     /// Where in *this* track the last planned transition cued it, in seconds.
     ///
     /// Published so the mix-in point is visible while the track plays rather
@@ -564,6 +617,10 @@ final class PlaybackController {
     /// path) is also wrong — it forgoes the cue and the arm — so the path is
     /// remembered instead.
     var regionTasks: [String: Task<Void, Never>] = [:]
+    /// The song after the next one, while its file is fetched and studied, and
+    /// the one that was, whose transition can then be planned at once.
+    var aheadID: String?
+    var studiedAheadID: String?
     var resolvedVideoIds: [String: String] = [:]
     var preparedRegionSources: Set<String> = []
     /// The last detected edges per source, for C's no-tail instrumentation.
@@ -877,6 +934,7 @@ final class PlaybackController {
                 throw error
             }
         }
+        defer { positionTimer?.tolerance = 0.03 }
         positionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -897,14 +955,16 @@ final class PlaybackController {
                 // engine evidence as playback changes; do not display that stale snapshot.
                 if self.dolbyRenderer == nil {
                     let latest = self.engine.nerdStats()
-                    if self.nerd != latest {
+                    // Buffer depth and gain move on every tick, and whoever
+                    // shows the quality would redraw with them.
+                    if self.liveStatsReaders > 0 ? self.nerd != latest : !latest.soundsLike(self.nerd) {
                         self.nerd = latest
                         self.republishPresenceIfQualityChanged()
                     }
                 }
                 self.position = self.playbackPosition
                 self.positionSampledAt = Date()
-                self.nowPlaying.update(position: self.position)
+                self.nowPlaying.follow(position: self.position, rate: self.playbackRate)
                 if let sample = self.pendingPlaybackLatency,
                    sample.entryID == self.current?.id,
                    let resolvedAt = sample.resolvedAt,
@@ -931,12 +991,19 @@ final class PlaybackController {
                 self.tickSleep()
                 self.tickScrobble()
                 self.tickHistory()
-                self.tickListening()
+                self.listeningTicks += 1
+                if self.listeningTicks >= 4 || self.current?.id != self.listeningTickId {
+                    self.listeningTicks = 0
+                    self.listeningTickId = self.current?.id
+                    self.tickListening()
+                }
                 self.bestPartPositionDidUpdate()
                 self.feedAnalysisGovernor()
                 if Date().timeIntervalSince(self.lastPersistAt) >= 4 {
                     self.lastPersistAt = Date()
-                    self.persistSession()
+                    // Every change of the queue saves itself; only the place in
+                    // the song moves on its own.
+                    self.persistPosition()
                 }
             }
         }
@@ -1223,3 +1290,13 @@ protocol LyricsChoiceStore {
     func remember(_ source: String, for trackId: String)
 }
 
+private extension NerdStatsRec {
+    /// The same format through the same stages, whatever the meters say.
+    func soundsLike(_ other: NerdStatsRec?) -> Bool {
+        guard let other else { return false }
+        return codec == other.codec && sampleRate == other.sampleRate && bitDepth == other.bitDepth
+            && channels == other.channels && kbps == other.kbps && activeStages == other.activeStages
+            && decoderImplementation == other.decoderImplementation && decodedLayout == other.decodedLayout
+            && loudnessOrigin == other.loudnessOrigin
+    }
+}

@@ -121,6 +121,16 @@ extension SettingsView {
                 get: { controller.automixLoopMixEnabled }, set: { controller.setAutomixLoopmixEnabled($0) }
             ))
         }
+        rows.row("Mixing Visuals", "visual", "visuals", "picture", "cover", "artwork", "mix", "style", "automix", when: automix) {
+            SettingsPicker("Mixing Visuals", selection: Binding(
+                get: { VisualMixMode(rawValue: PlatformSettings.shared.getString(key: "visual_mix_mode", default: "MATCH_MIX")) ?? .matchMix },
+                set: { PlatformSettings.shared.putString(key: "visual_mix_mode", value: $0.rawValue) }
+            )) {
+                Text("Match the Mix").tag(VisualMixMode.matchMix)
+                Text("Shuffle").tag(VisualMixMode.shuffle)
+                Text("Crossfade").tag(VisualMixMode.crossfade)
+            }
+        }
 
         rows.group("Song Analysis", footer: "Higher performance finds beats sooner and uses more battery.")
         rows.row("Analysis Performance", "automix performance", "cpu", "threads", "efficient", "balanced", "battery", when: automix) {

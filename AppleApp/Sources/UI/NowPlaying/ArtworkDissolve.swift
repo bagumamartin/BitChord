@@ -172,15 +172,36 @@ struct DissolveStack<Item, Content: View>: View {
 ///
 /// Two tracks off the same album share a cover, and that is not a change.
 /// During an Automix blend the dissolve follows the audio's own progress
-/// instead of running on a timer.
+/// instead of running on a timer. When `mixes` is on, the side is large
+/// enough and both covers are ready, a visual mix is drawn over it: the picture is mixed in the style the audio's technique asks
+/// for, so eyes and ears agree.
 struct DissolvingArtwork: View {
     var entry: QueueEntry?
     var side: CGFloat
+    /// Whether this copy takes part in visual mixing. Small or reflected
+    /// copies opt out; below `minMixSide` the plain dissolve always runs.
+    var mixes: Bool = true
     @Environment(PlaybackController.self) private var controller: PlaybackController?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDimFlashingLights) private var dimFlashingLights
     @State private var blend = ArtworkBlendModel()
+    @State private var visuals = VisualMixCoordinator()
+
+    /// Below this side the plain dissolve is cheaper and reads the same.
+    /// With the video switched on, [PictureMixLayer] draws the mix instead.
+    private var canMix: Bool { mixes && side >= 160 && !VideoPlayback.shared.switchedOn }
+
+    /// The pair the armed plan is about, while no blend is running.
+    private var armedPair: String? {
+        guard canMix, let controller, !controller.smartMixInProgress,
+              controller.pendingAutomixPlan != nil,
+              let current = controller.current, let next = controller.upNextEntry
+        else { return nil }
+        return "\(current.id)→\(next.id)"
+    }
 
     var body: some View {
-        Group {
+        ZStack {
             if let entry {
                 DissolveStack(
                     item: entry,
@@ -192,8 +213,34 @@ struct DissolvingArtwork: View {
             } else {
                 ArtworkView(entry: nil, side: side)
             }
+            // Over the dissolve, never instead of it: a stage that has no frame
+            // yet, or cannot draw, leaves the cover as it always was.
+            if let mix = visuals.mix {
+                VisualMixStage(
+                    mix: mix,
+                    isPaused: controller?.isPlaying == false,
+                    mixBeat: { [weak controller] in controller?.mixBeat() },
+                    blendProgress: { [blend] in blend.progress }
+                )
+                .id(mix.id)
+                .frame(width: side, height: side)
+                .allowsHitTesting(false)
+            }
         }
         .artworkBlendWiring(controller: controller, model: blend)
+        .task(id: armedPair) {
+            guard armedPair != nil else { return }
+            visuals.prepare(outgoing: controller?.current, incoming: controller?.upNextEntry, side: side)
+        }
+        .onChange(of: blend.progress != nil) { _, blending in
+            guard blending, canMix, let session = controller?.mixViewSession else { visuals.end(); return }
+            visuals.begin(
+                plan: session.runningPlan, outgoing: session.runningOutgoingEntry,
+                incoming: controller?.current,
+                reduceMotion: reduceMotion, dimFlashingLights: dimFlashingLights
+            )
+        }
+        .onDisappear { visuals.leave() }
     }
 
     static func key(_ entry: QueueEntry) -> String { entry.thumbnailUrl ?? entry.id }

@@ -109,7 +109,8 @@ struct ArtworkBlendWiring: ViewModifier {
             .onChange(of: controller?.smartMixInProgress ?? false) { _, mixing in
                 model.mixingChanged(mixing, controller: controller)
             }
-            .onChange(of: controller?.position) { _, position in
+            // Watched only during a blend: nothing else wants the playhead here.
+            .onChange(of: controller?.smartMixInProgress == true ? controller?.position : nil) { _, position in
                 model.positionSampled(position, controller: controller)
             }
     }

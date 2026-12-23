@@ -10,11 +10,10 @@ import BitChordShared
 //
 // Now the work is split by how often it actually changes:
 // - the document (rows, words, timings) is prepared once per lyric;
-// - which lines are sung is read thirty times a second by a ticker that draws
-//   nothing and only hands the pane a new focus when it differs, which is once
-//   per line;
-// - only the line being sung reads the clock every frame, and it only redraws
-//   its own glyphs through [LyricSweepRenderer] — no layout, no list.
+// - which lines are sung is read by a ticker that sleeps until the next line,
+//   draws nothing and only hands the pane a new focus when it differs;
+// - the line being sung is lit by Core Animation on the song's own timeline
+//   ([SweptLine]) — nothing is drawn by the app between one line and the next.
 
 /// Where the transport is, for the views that need to know between ticks.
 ///
@@ -23,6 +22,8 @@ import BitChordShared
 /// whole pane every time it moved.
 struct LyricsClock {
     var playing: Bool
+    /// How fast the song runs, for what keeps its own time.
+    var rate: Double = 1
     var read: (Date) -> Double
 
     /// The lyric clock in milliseconds: the transport, `offsetMs` behind.
@@ -149,6 +150,24 @@ struct LyricTimeline {
             lead: lead < 0 ? 0 : min(lead, starts.count - 1),
             gap: latest >= 0 && gaps[latest] ? latest : nil
         )
+    }
+
+    /// The next moment the focus can differ: a line starting or ending, or the
+    /// list moving ahead to the coming one.
+    func nextChange(after ms: Int64) -> Int64? {
+        guard synced else { return nil }
+        var next: Int64?
+        func offer(_ time: Int64) {
+            if time > ms, next.map({ time < $0 }) ?? true { next = time }
+        }
+        let ahead = ms + scrollLead(latest: lastStarted(by: ms))
+        if let coming = starts.first(where: { $0 > ahead }) { offer(ms + coming - ahead) }
+        for index in starts.indices {
+            offer(starts[index])
+            if holds[index] { offer(ends[index]) }
+            if starts[index] > ms + 10_000 { break }
+        }
+        return next
     }
 
     private func scrollLead(latest: Int) -> Int64 {
@@ -328,6 +347,8 @@ enum LyricStyle {
     static let wordRise: CGFloat = 2
     static let glowAlpha = 0.62
     static let glowRadius: CGFloat = 6
+    /// How far past the words a glow is still seen.
+    static let glowReach: CGFloat = 20
     /// A note held at least this long glows; quick syllables never do.
     static let heldNoteMs: Int64 = 900
     /// The visible page of lyrics, for telling where a tap landed on it.
@@ -342,97 +363,10 @@ struct LyricRowLook: Equatable {
     var scale: CGFloat
 }
 
-// MARK: - Sweep
-
-/// A word's timing, carried on its glyph run to the renderer.
-struct LyricWordTiming: TextAttribute {
-    let startMs: Int64
-    let endMs: Int64
-}
-
-/// Draws the line being sung: words ahead of the singer held back, the sung
-/// part lit by a feathered wavefront rather than a hard cut, each word lifting
-/// a couple of points as it is reached, and a soft bloom only on notes that are
-/// actually held. No underline, no change of weight — the text never reflows.
-///
-/// Drawing only: the layout is the `Text`'s own and is not redone per frame.
-struct LyricSweepRenderer: TextRenderer {
-    var ms: Int64
-    var glow: Bool
-
-    var displayPadding: EdgeInsets {
-        let room = LyricStyle.glowRadius * 2
-        return EdgeInsets(top: room, leading: room, bottom: room, trailing: room)
-    }
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                guard let timing = run[LyricWordTiming.self] else {
-                    // The spaces between words: nothing to light.
-                    var dim = context
-                    dim.opacity = LyricStyle.unsungAlpha
-                    dim.draw(run)
-                    continue
-                }
-                draw(run, timing: timing, in: context)
-            }
-        }
-    }
-
-    private func draw(_ run: Text.Layout.Run, timing: LyricWordTiming, in base: GraphicsContext) {
-        let span = max(1, timing.endMs - timing.startMs)
-        let progress = min(1, max(0, Double(ms - timing.startMs) / Double(span)))
-        var context = base
-        if progress > 0 {
-            // Up in the first third of the word, and it stays up for the rest of
-            // the line.
-            let rise = 1 - pow(1 - min(1, progress * 3), 3)
-            context.translateBy(x: 0, y: -LyricStyle.wordRise * rise)
-        }
-        if progress >= 1 {
-            context.draw(run)
-            return
-        }
-        var dim = context
-        dim.opacity = LyricStyle.unsungAlpha
-        dim.draw(run)
-        guard progress > 0 else { return }
-
-        let rect = run.typographicBounds.rect
-        if glow, span >= LyricStyle.heldNoteMs {
-            // Swells and blooms over the note, gone again as it ends.
-            let envelope = sin(Double.pi * progress)
-            var halo = context
-            halo.addFilter(.blur(radius: LyricStyle.glowRadius))
-            halo.opacity = LyricStyle.glowAlpha * envelope
-            halo.draw(run)
-        }
-
-        let feather = LyricStyle.wipeFeather
-        let travel = rect.width + feather
-        let rtl = run.layoutDirection == .rightToLeft
-        let edge = rtl ? rect.maxX + feather - progress * travel : rect.minX - feather + progress * travel
-        let band = rect.insetBy(dx: -feather, dy: -LyricStyle.glowRadius)
-        var lit = context
-        lit.clipToLayer { mask in
-            mask.fill(
-                Path(band),
-                with: .linearGradient(
-                    Gradient(colors: [.white, .white.opacity(0)]),
-                    startPoint: CGPoint(x: edge, y: band.midY),
-                    endPoint: CGPoint(x: rtl ? edge - feather : edge + feather, y: band.midY)
-                )
-            )
-        }
-        lit.draw(run)
-    }
-}
-
 // MARK: - Views
 
-/// Reads the clock thirty times a second and reports the focus when it changes.
-/// Draws nothing, so its own updates cost almost nothing.
+/// Reports the focus when it changes. Sleeps until a line is due, waking four
+/// times a second in between so a seek is followed too; draws nothing.
 struct LyricsFocusTicker: View {
     let document: PreparedLyrics
     let clock: LyricsClock
@@ -440,17 +374,39 @@ struct LyricsFocusTicker: View {
     let onChange: (LyricFocusState) -> Void
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.playing)) { timeline in
-            let focus = document.timeline.focus(
-                at: clock.lyricMs(at: timeline.date, offsetMs: offsetMs),
-                document: ObjectIdentifier(document)
-            )
-            Color.clear
-                .onChange(of: focus, initial: true) { _, focus in onChange(focus) }
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: Key(document: ObjectIdentifier(document), playing: clock.playing, offsetMs: offsetMs)) {
+                await follow()
+            }
+    }
+
+    private struct Key: Equatable {
+        var document: ObjectIdentifier
+        var playing: Bool
+        var offsetMs: Int32
+    }
+
+    @MainActor
+    private func follow() async {
+        var last: LyricFocusState?
+        while !Task.isCancelled {
+            let ms = clock.lyricMs(at: Date(), offsetMs: offsetMs)
+            let focus = document.timeline.focus(at: ms, document: ObjectIdentifier(document))
+            if focus != last {
+                last = focus
+                onChange(focus)
+            }
+            var wait: Int64 = 250
+            if clock.playing, let next = document.timeline.nextChange(after: ms) {
+                // Closing in by halves keeps the line on time at any speed.
+                let left = next - ms
+                wait = min(wait, max(12, left > 60 ? left / 2 : left))
+            }
+            do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
         }
-        .frame(width: 0, height: 0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
@@ -481,7 +437,7 @@ struct LyricRowView: View, Equatable {
         lhs.row.id == rhs.row.id && lhs.document == rhs.document && lhs.sub == rhs.sub && lhs.active == rhs.active &&
             lhs.look == rhs.look && lhs.fontSize == rhs.fontSize && lhs.duet == rhs.duet &&
             lhs.picked == rhs.picked && lhs.picking == rhs.picking && lhs.tapMode == rhs.tapMode &&
-            lhs.offsetMs == rhs.offsetMs && (!lhs.active || lhs.clock.playing == rhs.clock.playing)
+            lhs.offsetMs == rhs.offsetMs && (!lhs.active || (lhs.clock.playing == rhs.clock.playing && lhs.clock.rate == rhs.clock.rate))
     }
 
     private var trailingSide: Bool { row.secondVoice != row.rightToLeft }
@@ -527,12 +483,11 @@ struct LyricRowView: View, Equatable {
     private func line(_ plain: String, swept: Text?, size: CGFloat, glow: Bool) -> some View {
         Group {
             if active, let swept {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !clock.playing)) { timeline in
-                    swept.textRenderer(LyricSweepRenderer(
-                        ms: clock.lyricMs(at: timeline.date, offsetMs: offsetMs),
-                        glow: glow
-                    ))
-                }
+                SweptLine(text: swept, clock: clock, offsetMs: offsetMs, look: LyricSweepLook(
+                    unsungAlpha: LyricStyle.unsungAlpha, rise: LyricStyle.wordRise,
+                    glowAlpha: glow ? LyricStyle.glowAlpha : 0, glowRadius: LyricStyle.glowRadius,
+                    feather: LyricStyle.wipeFeather, heldNoteMs: LyricStyle.heldNoteMs
+                ))
             } else {
                 Text(verbatim: plain)
             }
@@ -563,9 +518,7 @@ struct LyricGapRow: View {
     var body: some View {
         ZStack(alignment: row.secondVoice ? .trailing : .leading) {
             if open {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.playing)) { timeline in
-                    dots(through: through(at: timeline.date))
-                }
+                SweptDots(fromMs: row.timeMs, untilMs: row.untilMs, size: dot, spacing: spacing, clock: clock, offsetMs: offsetMs)
                 .transition(.opacity.combined(with: .scale(scale: 0.76, anchor: .leading)))
             }
         }
@@ -582,22 +535,5 @@ struct LyricGapRow: View {
         .accessibilityLabel("Instrumental break")
         .accessibilityHint("Double-tap to seek to this break")
         .accessibilityAction(named: Text("Seek to instrumental break")) { onTap(.zero) }
-    }
-
-    private func through(at date: Date) -> Double {
-        let now = clock.lyricMs(at: date, offsetMs: offsetMs)
-        let span = max(1, row.untilMs - row.timeMs)
-        return min(1, max(0, Double(now - row.timeMs) / Double(span)))
-    }
-
-    private func dots(through: Double) -> some View {
-        HStack(spacing: spacing) {
-            ForEach(0..<3, id: \.self) { index in
-                let lit = min(1, max(0, through * 3 - Double(index)))
-                Circle()
-                    .fill(.white.opacity(0.25 + 0.75 * lit))
-                    .frame(width: dot, height: dot)
-            }
-        }
     }
 }

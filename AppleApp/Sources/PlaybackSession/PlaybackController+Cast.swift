@@ -93,6 +93,7 @@ extension PlaybackController {
         }
         if !loading {
             position = session.position
+            bestPartPositionDidUpdate()
             positionSampledAt = Date()
             if session.durationSeconds > 0, abs(duration - session.durationSeconds) > 0.5 { handleDuration(session.durationSeconds) }
         }
@@ -102,7 +103,7 @@ extension PlaybackController {
             publishReceiverState()
         }
         guard next == .playing else { return }
-        nowPlaying.update(position: position)
+        nowPlaying.follow(position: position, rate: isPlaying ? 1 : 0)
         tickScrobble()
         tickHistory()
         tickListening()

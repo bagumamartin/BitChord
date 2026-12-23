@@ -317,6 +317,7 @@ final class AuthController {
         // `AuthStore.signOut` clears it for the same reason.
         AccountStore.shared.clearTransition()
         UserDefaults.standard.set(true, forKey: "shared_session_sync_suppressed")
+        RecapStore.clearDiskCache()
         Task { await PageRequestCoordinator.shared.invalidate() }
         if let remaining = AccountStore.shared.activeAccount() {
             AccountStore.shared.restore()
@@ -498,11 +499,13 @@ final class AuthController {
             return false
         }
         guard removingActive else {
+            RecapStore.clearDiskCache()
             refreshAccounts()
             return true
         }
         // Local removal must not delete iCloud credentials or restore the removed login.
         UserDefaults.standard.set(true, forKey: "shared_session_sync_suppressed")
+        RecapStore.clearDiskCache()
         Task { await PageRequestCoordinator.shared.invalidate() }
         if let remaining = AccountStore.shared.activeAccount() {
             AccountStore.shared.restore()

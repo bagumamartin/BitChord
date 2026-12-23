@@ -44,8 +44,13 @@ actor OfflineArtworkStore {
         return max(width.intValue, height.intValue)
     }
     nonisolated static func normalized(_ data: Data) -> Data? {
-        guard pixels(data) != nil, let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        guard let size = pixels(data), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        // Already what this would make: re-encoding costs time and quality.
+        if size <= 1200, data.count <= 2 * 1024 * 1024, CGImageSourceGetStatus(source) == .statusComplete,
+           CGImageSourceGetType(source).map({ $0 as String }) == UTType.jpeg.identifier,
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1 == 1 { return data }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 1200,

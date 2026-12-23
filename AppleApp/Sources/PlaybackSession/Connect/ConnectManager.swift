@@ -630,6 +630,7 @@ final class ConnectManager {
         stateTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pushStateIfNeeded() }
         }
+        stateTimer?.tolerance = 0.2
     }
 
     /// The speaker pushes State every second and Queue when it changes, so the

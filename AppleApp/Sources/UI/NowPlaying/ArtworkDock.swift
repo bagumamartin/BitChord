@@ -45,7 +45,7 @@ final class ArtworkDock {
     private var allowed: Bool {
         !UIAccessibility.isReduceMotionEnabled
             && !PlatformSettings.shared.getBoolean(key: "reduce_animation", default: false)
-            && !VideoPlayback.shared.showsVideo
+            && !VideoPlayback.shared.presents
     }
 
     /// The player is on its way in: thumbnail to large cover.

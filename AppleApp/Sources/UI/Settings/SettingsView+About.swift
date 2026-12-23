@@ -1,14 +1,11 @@
 import SwiftUI
 import BitChordShared
 
-// Replay and backup, advanced options, About, and the search rows of the
+// Genres and backup, advanced options, About, and the search rows of the
 // pages that are screens of their own.
 extension SettingsView {
     func buildYourDataRows(_ rows: inout SettingsRows) {
-        rows.group("Replay", footer: "Genres are looked up by sending artist names to Last.fm.")
-        rows.row("Replay", "top songs", "top artists", "stats", "year", "listening") {
-            Button("Open Replay") { appModel.replayPresented = true }
-        }
+        rows.group(footer: "Genres are looked up by sending artist names to Last.fm.")
         rows.row("Show Genres", "work out genres", "last.fm", "chart") {
             Toggle("Show Genres", isOn: $replayGenres)
         }

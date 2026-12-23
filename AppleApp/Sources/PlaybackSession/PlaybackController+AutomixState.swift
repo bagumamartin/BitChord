@@ -30,6 +30,7 @@ extension PlaybackController {
         }
         automixCueSeconds = plan.cueSeconds
         publishSmartWindow()
+        noteMixViewPlan(plan)
     }
 
     nonisolated static func displayAutomixReason(_ reason: String) -> String {
@@ -65,8 +66,13 @@ extension PlaybackController {
             mixFadeUntil = nil
             pendingAutomixPlan = nil
             analysisTier = nil
+            mixViewBlendEnded()
             return
         }
+        // The handoff has already flipped the current entry to the incoming
+        // track, and this clears the plan below: keep both for the mix view
+        // first.
+        mixViewBlendStarted(plan: plan)
         smartMixInProgress = true
         let fade = plan.fadeSeconds > 0 ? plan.fadeSeconds : 6
         mixFadeUntil = Date().addingTimeInterval(fade)

@@ -21,6 +21,7 @@ enum LastPlayed {
 
     private static let key = "bitchord_last_played"
     private static let backupKey = "bitchord_last_played_previous"
+    private static let positionKey = "bitchord_last_played_position"
     private static let keepBehind = 10
     private static let maxTracks = 60
 
@@ -67,7 +68,15 @@ enum LastPlayed {
                 defaults.set(previous, forKey: backupKey)
             }
             defaults.set(data, forKey: key)
+            defaults.removeObject(forKey: positionKey)
         }
+    }
+
+    /// Where the playing song has got to since the last full save. Kept apart,
+    /// so the whole queue is not written again every few seconds.
+    static func savePosition(_ position: Double, of id: String, defaults: UserDefaults = .standard) {
+        guard position.isFinite, position >= 0 else { return }
+        defaults.set(["id": id, "seconds": position] as [String: Any], forKey: positionKey)
     }
 
     static func load(defaults: UserDefaults = .standard) -> Snapshot? {
@@ -79,10 +88,16 @@ enum LastPlayed {
         }.first
         guard let stored else { return nil }
         let tracks = stored.tracks.map(\.entry)
+        let index = stored.index.clamped(to: 0...max(0, tracks.count - 1))
+        var position = Double(max(0, stored.positionMs)) / 1000
+        if let later = defaults.dictionary(forKey: positionKey), later["id"] as? String == tracks[index].id,
+           let seconds = later["seconds"] as? Double {
+            position = seconds
+        }
         return Snapshot(
             tracks: tracks,
-            index: stored.index.clamped(to: 0...max(0, tracks.count - 1)),
-            position: Double(max(0, stored.positionMs)) / 1000,
+            index: index,
+            position: position,
             repeatMode: PlaybackController.RepeatMode(rawValue: stored.repeatMode) ?? .off,
             shuffleEnabled: stored.shuffle,
             volume: boundedVolume(stored.volume),

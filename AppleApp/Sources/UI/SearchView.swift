@@ -1191,7 +1191,6 @@ struct SearchView: View {
     private func librarySongRow(_ entry: QueueEntry, play: @escaping () -> Void) -> some View {
         SongRow(
             entry: entry,
-            isCurrent: controller.current?.id == entry.id,
             play: play,
             playNext: { controller.playNext(entry) },
             addToQueue: { controller.addToQueue(entry) }

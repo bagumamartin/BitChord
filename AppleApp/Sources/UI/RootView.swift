@@ -15,7 +15,6 @@ struct RootView: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(AppModel.self) private var appModel
     @Environment(AuthController.self) private var auth
-    @Environment(ToastCenter.self) private var toast
     @State private var updateChecker = UpdateChecker.shared
     @State private var whatsNew = WhatsNewCenter.shared
     #if os(macOS)
@@ -141,12 +140,6 @@ struct RootView: View {
             DownloadManagerView()
         }
         #endif
-        .sheet(isPresented: Binding(
-            get: { appModel.replayPresented },
-            set: { appModel.replayPresented = $0 }
-        )) {
-            ReplayView()
-        }
         // Listen Together, presented over whatever the listener was doing. A party
         // invite is a request to look at a party, and the screen that answers it has
         // to be the one that arrives.
@@ -289,14 +282,7 @@ struct RootView: View {
         // used to be rendered as a hard-coded red bar at the top of Home,
         // Explore and Search results, which is both the wrong place and the wrong
         // severity for a transient failure.
-        .onChange(of: controller.current?.videoId) { _, id in
-            // A shelf video can end while the full player is dismissed.
-            if VideoPlayback.shared.hasShelfRequest { VideoPlayback.shared.setTrack(id) }
-        }
-        .onChange(of: controller.lastError) { _, message in
-            guard let message, !message.isEmpty else { return }
-            toast.show(message, kind: .failure)
-        }
+        .background { PlaybackWatcher() }
     }
 
     @ViewBuilder
@@ -966,7 +952,7 @@ enum MacSide: Hashable {
 
     var hostsOwnToolbarControls: Bool {
         switch self {
-        case .search, .songs, .albums, .artists, .playlists:
+        case .home, .search, .songs, .albums, .artists, .playlists:
             true
         default:
             false
@@ -1550,3 +1536,22 @@ extension EnvironmentValues {
     }
 }
 #endif
+
+/// What the root does when playback changes. A view of its own, so that a new
+/// song does not rebuild the whole shell and its sidebar.
+private struct PlaybackWatcher: View {
+    @Environment(PlaybackController.self) private var controller
+    @Environment(ToastCenter.self) private var toast
+
+    var body: some View {
+        Color.clear
+            .onChange(of: controller.current?.videoId) { _, id in
+                // A shelf video can end while the full player is dismissed.
+                if VideoPlayback.shared.hasShelfRequest { VideoPlayback.shared.setTrack(id) }
+            }
+            .onChange(of: controller.lastError) { _, message in
+                guard let message, !message.isEmpty else { return }
+                toast.show(message, kind: .failure)
+            }
+    }
+}

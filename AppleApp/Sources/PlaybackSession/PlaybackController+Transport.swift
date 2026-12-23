@@ -437,6 +437,7 @@ extension PlaybackController {
         nowPlaying.update(position: seconds)
         position = seconds
         positionSampledAt = Date()
+        bestPartPositionDidUpdate()
         VideoPlayback.shared.transportClockChanged()
         // Seeking can abandon the mixer's armed incoming voice. Re-arm the
         // already-local loop so the next EOS does not fall back to a cold load.

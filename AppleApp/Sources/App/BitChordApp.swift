@@ -229,7 +229,7 @@ struct BitChordApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     appModel.scenePhase = phase
                     // A daily backup goes out on the way in or out of the app,
-                    // and Replay picks up what other devices have saved.
+                    // and listening history picks up what other devices have saved.
                     AutoBackupEngine.scheduleIfDue()
                     if phase == .active { ReplayMerge.cache.refreshIfStale() }
                     LoadingMonitor.shared.setActive(phase == .active)
@@ -247,6 +247,7 @@ struct BitChordApp: App {
                         // and serves Automix from its disk cache instead.
                         MusicUnderstandingAnalyzer.noteBackground()
                         controller.persistSession()
+                        ListeningStore.shared.writeNow(wait: true)
                         // Keep the offer current as the app goes away. The
                         // playhead is written at save time, so this is about the
                         // track and the paused/running state.
@@ -482,21 +483,10 @@ final class AppModel {
     var playerPath: [BrowseDestination] = []
     var playlistPicker: PlaylistPickerRequest?
     var downloadManagerPresented = false
-    var replayPresented = false
     /// The two import flows, reachable from the Mac's File menu from any page:
     /// the command switches to Playlists and asks the page to open its sheet.
     var spotifyImportPresented = false
     var playlistFileImportPresented = false
-    /// Which Replay story to open when the sheet arrives. Set alongside
-    /// `replayPresented` by library heroes — a tapped card opens Replay at
-    /// its chart, the empty-state banner at the intro — and consumed by
-    /// `ReplayView` on appear. Nil means the main Replay page.
-    var replayInitialPage: ReplayStoryPage?
-    /// Open Replay, optionally at one story page. Upstream's `onOpenReplay`.
-    func openReplay(at page: ReplayStoryPage? = nil) {
-        replayInitialPage = page
-        replayPresented = true
-    }
     /// The first-run Automix models offer. Set by ``offerAutomixModelsIfNeeded()``
     /// and consumed by `RootView`.
     var automixModelsPresented = false

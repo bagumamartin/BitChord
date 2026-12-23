@@ -94,6 +94,7 @@ struct ShelfCard: Codable, Identifiable, Hashable {
 private struct FeedPage: Codable {
     let shelves: [FeedShelf]
     let continuation: String?
+    let recap: RecapPage?
 }
 
 
@@ -106,63 +107,100 @@ struct HomeChip: Codable, Hashable, Identifiable, Sendable {
     var id: String { params }
 }
 
-/// One editorial panel in YouTube Music's real "Your Recap" header.
-struct RecapPanel: Codable, Hashable, Identifiable {
+/// One of the listener's own Recaps from the `FErecap_landing` page: a year
+/// Recap, a season, or a past year. Decoded from the shared module's
+/// serialized `RecapEntry`.
+struct RecapEntry: Codable, Hashable, Identifiable {
     let title: String
-    let strapline: String
-    let description: String
-    let thumbnailUrl: String?
-    let backgroundUrl: String?
-    let browseId: String?
-    let params: String?
-    let videoId: String?
-    let ctaTitle: String?
-    var id: String { [browseId, videoId, title].compactMap { $0 }.joined(separator: "|") }
+    let browseId: String
+    let coverUrl: String?
+    let songCount: Int?
+    let year: Int?
+    let yearly: Bool
+    /// The thumbnail's own background colour, as an ARGB long.
+    let color: Int64?
+    var id: String { browseId }
 
     enum CodingKeys: String, CodingKey {
-        case title, strapline, description, thumbnailUrl, backgroundUrl, browseId, params, videoId, ctaTitle
+        case title, browseId, coverUrl, songCount, year, yearly, color
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        strapline = try c.decodeIfPresent(String.self, forKey: .strapline) ?? ""
-        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        thumbnailUrl = try c.decodeIfPresent(String.self, forKey: .thumbnailUrl)
-        backgroundUrl = try c.decodeIfPresent(String.self, forKey: .backgroundUrl)
-        browseId = try c.decodeIfPresent(String.self, forKey: .browseId)
-        params = try c.decodeIfPresent(String.self, forKey: .params)
-        videoId = try c.decodeIfPresent(String.self, forKey: .videoId)
-        ctaTitle = try c.decodeIfPresent(String.self, forKey: .ctaTitle)
+        browseId = try c.decodeIfPresent(String.self, forKey: .browseId) ?? ""
+        coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl)
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount)
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        yearly = try c.decodeIfPresent(Bool.self, forKey: .yearly) ?? false
+        color = try c.decodeIfPresent(Int64.self, forKey: .color)
+    }
+    init(title: String, browseId: String, coverUrl: String? = nil, songCount: Int? = nil,
+         year: Int? = nil, yearly: Bool = false, color: Int64? = nil) {
+        self.title = title
+        self.browseId = browseId
+        self.coverUrl = coverUrl
+        self.songCount = songCount
+        self.year = year
+        self.yearly = yearly
+        self.color = color
     }
 }
 
-/// YouTube Music's real "Your Recap" page (`FEmusic_listening_review`).
-/// Multiple recaps and the current year's recap arrive in the panels and
-/// shelves exactly as the service sent them — nothing is synthesized locally.
-struct RecapPage: Codable, Hashable {
+/// A monthly "Top Listener" badge from the `FErecap_landing` page's trophy
+/// shelf. Decoded from the shared module's serialized `RecapBadge`.
+struct RecapBadge: Codable, Hashable, Identifiable {
     let title: String
-    let subtitle: String
-    let description: String
-    let coverUrl: String?
-    let panels: [RecapPanel]
-    let shelves: [FeedShelf]
-
-    var isEmpty: Bool {
-        title.isEmpty && subtitle.isEmpty && description.isEmpty &&
-            coverUrl == nil && panels.isEmpty && shelves.isEmpty
-    }
+    let detail: String
+    let date: String
+    let imageUrl: String?
+    let badgeUrl: String?
+    let artistBrowseId: String?
+    var id: String { [title, date].joined(separator: "|") }
 
     enum CodingKeys: String, CodingKey {
-        case title, subtitle, description, coverUrl, panels, shelves
+        case title, detail, date, imageUrl, badgeUrl, artistBrowseId
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
-        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
-        coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl)
-        panels = try c.decodeIfPresent([RecapPanel].self, forKey: .panels) ?? []
-        shelves = try c.decodeIfPresent([FeedShelf].self, forKey: .shelves) ?? []
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        date = try c.decodeIfPresent(String.self, forKey: .date) ?? ""
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        badgeUrl = try c.decodeIfPresent(String.self, forKey: .badgeUrl)
+        artistBrowseId = try c.decodeIfPresent(String.self, forKey: .artistBrowseId)
+    }
+    init(title: String, detail: String, date: String, imageUrl: String? = nil,
+         badgeUrl: String? = nil, artistBrowseId: String? = nil) {
+        self.title = title
+        self.detail = detail
+        self.date = date
+        self.imageUrl = imageUrl
+        self.badgeUrl = badgeUrl
+        self.artistBrowseId = artistBrowseId
+    }
+}
+
+/// The listener's own Recaps page (`FErecap_landing`): their Recaps, their
+/// monthly badges, and the public playlists YouTube puts beside them.
+/// Decoded from the shared module's serialized `RecapPage`.
+struct RecapPage: Codable, Hashable {
+    let recaps: [RecapEntry]
+    let badges: [RecapBadge]
+    let popular: [ShelfCard]
+
+    var isEmpty: Bool { recaps.isEmpty }
+
+    enum CodingKeys: String, CodingKey { case recaps, badges, popular }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        recaps = try c.decodeIfPresent([RecapEntry].self, forKey: .recaps) ?? []
+        badges = try c.decodeIfPresent([RecapBadge].self, forKey: .badges) ?? []
+        popular = try c.decodeIfPresent([ShelfCard].self, forKey: .popular) ?? []
+    }
+    init(recaps: [RecapEntry], badges: [RecapBadge], popular: [ShelfCard]) {
+        self.recaps = recaps
+        self.badges = badges
+        self.popular = popular
     }
 }
 
@@ -432,7 +470,8 @@ final class InnertubeFeed: Sendable {
                         let page = try JSONDecoder().decode(FeedPage.self, from: Data(json.utf8))
                         continuation.resume(returning: FeedResult(
                             shelves: page.shelves,
-                            continuation: page.continuation
+                            continuation: page.continuation,
+                            recap: page.recap
                         ))
                     } catch {
                         continuation.resume(throwing: error)

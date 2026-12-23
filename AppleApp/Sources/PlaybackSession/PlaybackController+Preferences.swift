@@ -89,7 +89,18 @@ extension PlaybackController {
         let skip = automixEnabled || PlatformSettings.shared.getBoolean(key: "skip_non_music", default: false)
         let engine = self.engine
         regionTasks[source] = Task { [weak self] in
+            var looked: Int64 = 0
             for _ in 0..<300 {
+                // Each look at an arriving file reads it again from the start, so
+                // only once it has doubled, or has all arrived.
+                let arrived = !FileManager.default.fileExists(atPath: source + ".grow") || FileManager.default.fileExists(atPath: source + ".complete")
+                let size = ((try? FileManager.default.attributesOfItem(atPath: source))?[.size] as? NSNumber)?.int64Value ?? 0
+                if trim, !arrived, looked > 0, size < looked * 2 {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled else { break }
+                    continue
+                }
+                looked = size
                 let regions = await PlaybackRegionStore.shared.regions(path: source, videoId: videoId, trimEdges: trim, skipSegments: skip)
                 guard !Task.isCancelled, let self, self.playGeneration == generation,
                       self.loadedSourcePath == source || self.queueNextRevision == revision else { break }

@@ -264,6 +264,7 @@ struct PlaybackPill: View {
                 // the list stays where it is; a second click closes it.
                 inspectorToggle(.lyrics, icon: .bchLyrics)
                 inspectorToggle(.queue, icon: .bchQueue)
+                    .modifier(QueueStateMarks(size: 6.5, outset: -1, shown: inspector.wrappedValue != .queue))
                 if !tight {
                     connectButton
                         .popover(isPresented: $connectPresented, arrowEdge: .bottom) {
@@ -604,12 +605,12 @@ struct PlaybackPill: View {
     @ViewBuilder
     private var playerActionsButton: some View {
         #if os(macOS)
-        Menu { playerActionItems } label: { playerActionLabel }
+        LazyMenu { playerActionItems } label: { playerActionLabel }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .disabled(controller.current == nil)
         #else
-        Menu { playerActionItems } label: { playerActionLabel }
+        LazyMenu { playerActionItems } label: { playerActionLabel }
             .disabled(controller.current == nil)
         #endif
     }
@@ -678,6 +679,7 @@ struct PlaybackPill: View {
         .foregroundStyle(.secondary)
         .help("Queue")
         .accessibilityLabel("Queue")
+        .modifier(QueueStateMarks(size: 6.5, outset: -1))
     }
 
     private var reduceBlur: Bool {
@@ -713,7 +715,7 @@ struct PlaybackPill: View {
     private var progressHairline: some View {
         GeometryReader { geo in
             let progress = controller.duration > 0
-                ? controller.position / controller.duration
+                ? min(max(controller.positionSecond / controller.duration, 0), 1)
                 : 0
             Capsule()
                 .fill(.tertiary)
@@ -1009,15 +1011,16 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
                 VStack(spacing: 3) {
                     if scrubbing {
                         HStack {
-                            Text(clock(controller.position))
+                            Text(clock(controller.positionSecond))
                             Spacer(minLength: 0)
-                            Text(clock(max(controller.duration - controller.position, 0), remaining: true))
+                            Text(clock(max(controller.duration - controller.positionSecond, 0), remaining: true))
                         }
                         .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundStyle(.white.opacity(0.9))
                     }
                     SlotSeekLine(
-                        progress: min(max(controller.position / controller.duration, 0), 1),
+                        progress: min(max((dragging ? controller.position : controller.positionSecond)
+                            / controller.duration, 0), 1),
                         thick: scrubbing,
                         onSeek: { fraction in
                             controller.seek(to: fraction * controller.duration)

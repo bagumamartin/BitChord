@@ -138,6 +138,8 @@ struct UpNextPane: View {
             } else {
                 ScrollViewReader { proxy in
                     List {
+                        // Read once: each is a pass over the whole queue.
+                        let manual = manualUpcoming, context = contextUpcoming, autoplay = autoplayUpcoming
                         if !queueSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                            filteredHistoryRows.isEmpty, filteredManualUpcoming.isEmpty,
                            filteredContextUpcoming.isEmpty, filteredAutoplayUpcoming.isEmpty {
@@ -164,7 +166,7 @@ struct UpNextPane: View {
                             sectionHeader(Text(manualSectionTitle), accessibilityTitle: manualSectionTitle, count: filteredManualUpcoming.count, expanded: $manualExpanded, topPadding: Self.primarySectionTopPadding, section: .manual)
                             if manualExpanded {
                                 ForEach(Array(filteredManualUpcoming.enumerated()), id: \.element.id) { localIndex, item in
-                                    queueListRow(item, section: 0, index: manualUpcoming.firstIndex(where: { $0.index == item.index }) ?? localIndex, rows: manualUpcoming)
+                                    queueListRow(item, section: 0, index: place(of: item, near: localIndex, in: manual), rows: manual)
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredManualUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredManualUpcoming) }
@@ -181,7 +183,7 @@ struct UpNextPane: View {
                             )
                             if contextExpanded {
                                 ForEach(Array(filteredContextUpcoming.enumerated()), id: \.element.id) { localIndex, item in
-                                    queueListRow(item, section: 1, index: contextUpcoming.firstIndex(where: { $0.index == item.index }) ?? localIndex, rows: contextUpcoming)
+                                    queueListRow(item, section: 1, index: place(of: item, near: localIndex, in: context), rows: context)
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredContextUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredContextUpcoming) }
@@ -198,14 +200,14 @@ struct UpNextPane: View {
                             )
                             if autoplayExpanded {
                                 ForEach(Array(filteredAutoplayUpcoming.enumerated()), id: \.element.id) { localIndex, item in
-                                    queueListRow(item, section: 2, index: autoplayUpcoming.firstIndex(where: { $0.index == item.index }) ?? localIndex, rows: autoplayUpcoming)
+                                    queueListRow(item, section: 2, index: place(of: item, near: localIndex, in: autoplay), rows: autoplay)
                                 }
                                 .onMove { source, dest in move(source, dest, rows: filteredAutoplayUpcoming) }
                                 .onDelete { offsets in remove(offsets, rows: filteredAutoplayUpcoming) }
                             }
                         }
                         if queueSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                           manualUpcoming.isEmpty, contextUpcoming.isEmpty, autoplayUpcoming.isEmpty {
+                           manual.isEmpty, context.isEmpty, autoplay.isEmpty {
                             Text("Queue Is Empty")
                                 .font(.callout)
                                 .foregroundStyle(.white.opacity(0.55))
@@ -927,6 +929,13 @@ struct UpNextPane: View {
     private var contextUpcoming: [QueueRow] { rows(for: .context) }
     private var autoplayUpcoming: [QueueRow] { rows(for: .autoplay) }
 
+    /// Where a row sits in its whole section; the hint is right unless the
+    /// list is filtered.
+    private func place(of item: QueueRow, near hint: Int, in rows: [QueueRow]) -> Int {
+        if rows.indices.contains(hint), rows[hint].index == item.index { return hint }
+        return rows.firstIndex { $0.index == item.index } ?? hint
+    }
+
     private func rows(for tier: PlaybackQueuePolicy.QueueTier) -> [QueueRow] {
         PlaybackQueuePolicy.upcomingIndices(
             controller.queue, after: controller.playingIndex, tier: tier
@@ -961,7 +970,7 @@ struct UpNextPane: View {
                     label: controller.isLiked ? String(localized: "Remove Like") : String(localized: "Like")
                 ) { controller.toggleLike() }
             }
-            Menu {
+            LazyMenu {
                 if let current = controller.current {
                     SongActionButtons(entry: current, showSleepTimer: true, showDebugLog: true)
                 }

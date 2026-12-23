@@ -350,11 +350,7 @@ private final class WelcomeWallStore: @unchecked Sendable {
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
-        #if os(iOS)
-        return UIImage(cgImage: cg)
-        #else
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        #endif
+        return DisplayImage.make(cg)
     }
 
     private static func cost(of image: PlatformImage) -> Int {

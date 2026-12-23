@@ -58,7 +58,7 @@ extension PlaybackController {
         engineLoadedId = entry.id
         loadedSourcePath = info.source
         loadedSourceHeaders = headers
-        Self.releaseObsoleteStreams(keeping: Set([entry.id, nextEntry?.id].compactMap { $0 }))
+        Self.releaseObsoleteStreams(keeping: streamsWanted(with: entry.id))
         position = startAt
         positionSampledAt = Date()
         duration = info.durationSeconds
@@ -223,14 +223,85 @@ extension PlaybackController {
         new - old >= max(old / 4, 512 * 1024)
     }
 
-    /// Holds next-track preparation until this track is ~15 s in, at most 20 s,
+    /// The streams worth keeping: this song's, the next one's, and that of the
+    /// one after it if it is being studied.
+    private func streamsWanted(with id: String?) -> Set<String> {
+        if aheadID != followingEntry?.id { aheadID = nil }
+        return Set([id, nextEntry?.id, aheadID].compactMap { $0 })
+    }
+
+    /// Fetches and studies the song after the next one while this one plays on.
+    ///
+    /// The work is what the start of the next song would have to do, moved to
+    /// minutes when nothing else is going on: that song then opens without it,
+    /// and where it will mix into this one is on its bar within seconds. Not on
+    /// a metered connection, on a hot or saving device, or near a transition.
+    private func studyAhead(
+        of next: ResolvedSource, duration nextDuration: Double, generation: UInt64, revision: UInt64,
+        accountGeneration: Int64, prefs: ResolvePrefs
+    ) async {
+        guard let entry = followingEntry, studiedAheadID != entry.id, entry.id != nextEntry?.id, !entry.isLocal,
+              automixPerformanceMode != "EFFICIENT", !karaokeEnabled else { return }
+        func wanted() -> Bool {
+            !Task.isCancelled && playGeneration == generation && queueNextRevision == revision
+                && followingEntry?.id == entry.id && PageSession.generation() == accountGeneration
+                && NetworkQuality.shared.connected && !NetworkQuality.shared.metered && !OfflinePlaybackPolicy.isEnabled
+                && !Self.holdsEarlyAnalysis && duration - playbackPosition > 75
+        }
+        // A listener going through a list leaves songs within the first minute.
+        while wanted(), playbackPosition < 50 { try? await Task.sleep(for: .seconds(3)) }
+        guard wanted() else { return }
+        aheadID = entry.id
+        Self.releaseObsoleteStreams(keeping: streamsWanted(with: current?.id))
+        guard let selection = try? await Self.resolveSource(entry, prefs: prefs, preparationBudget: 20),
+              let arriving = try? await Self.bufferPreparedSource(selection, mediaId: entry.id).source,
+              !arriving.isLiveHLS else { return }
+        // The kept copy, under the name it will have when its turn comes.
+        var file: String?
+        while wanted(), file == nil {
+            if Self.fileSettled(arriving.source) {
+                file = await StreamFileCache.shared.path(for: entry.id, allowGrowing: false, allowQualityFallback: true)
+            }
+            if file == nil { try? await Task.sleep(for: .seconds(2)) }
+        }
+        guard wanted(), let file else { return }
+        let engine = engine
+        let length = entry.durationSeconds > 0 ? entry.durationSeconds : Double(arriving.durationSec ?? 0)
+        if MusicUnderstandingAnalyzer.isAvailable {
+            _ = await AnalysisTurns.take {
+                await MusicUnderstandingAnalyzer.analyzeAndSeed(filePath: file) { path, destination in
+                    engine.writeAnalysisWav(
+                        source: path, dest: destination.path, headers: [:],
+                        maxSeconds: length > 0 ? length + 5 : 0, targetRate: nil
+                    )
+                }
+            }
+        }
+        guard wanted() else { return }
+        let nextText = nextEntry?.itemText ?? "", text = entry.itemText
+        // The plan itself is thrown away; the study of each song is kept.
+        _ = await AnalysisTurns.take {
+            engine.planAutomix(
+                outgoingPath: next.source, incomingPath: file, outgoingText: nextText, incomingText: text,
+                albumSequential: false, crossfadeSeconds: 0,
+                outgoingDurationSeconds: nextDuration, incomingDurationSeconds: length,
+                outgoingHeaders: next.headers, incomingHeaders: [:], allowEffects: false
+            )
+        }
+        MemoryRelief.soon()
+        guard wanted() else { return }
+        studiedAheadID = entry.id
+        debugLog.record("automix: studied ahead", about: entry.id)
+    }
+
+    /// Holds next-track preparation until this track is [settledAt] in, at most 20 s,
     /// and never when the track is too short to spare the time.
     private nonisolated static func waitForOpeningToSettle(
         engine: PlayerEngine,
+        settledAt: Double,
         outgoingDuration: Double,
         transitionSeconds: Double
     ) async throws {
-        let settledAt = 15.0
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
             let position = engine.positionSeconds()
@@ -257,7 +328,7 @@ extension PlaybackController {
         // Recommendation replies can arrive before the selected song has loaded.
         // Read-ahead starts after that load, using its authoritative audio path.
         guard engineLoadedId != nil, engineLoadedId == current?.id else { return }
-        Self.releaseObsoleteStreams(keeping: Set([current?.id, nextEntry?.id].compactMap { $0 }))
+        Self.releaseObsoleteStreams(keeping: streamsWanted(with: current?.id))
         queueNextRevision &+= 1
         let revision = queueNextRevision
         let gate = loadSubmissionGate
@@ -335,6 +406,9 @@ extension PlaybackController {
         let nextText = next.itemText
         // A self-mix is never an album gapless splice — force a real blend.
         let albumSequential = !selfMix && !shuffleEnabled && (current?.sameAlbum(as: next) ?? false)
+        // Studied while the last song played: nothing heavy is left to do, so
+        // the transition is planned, and its place shown, right away.
+        let studied = automix && studiedAheadID == nextId
         let prefs = ResolvePrefs.current()
         // `.utility` is deferrable. The scheduler was holding this until the
         // song was nearly over, so the next download — and the plan that waits
@@ -355,7 +429,7 @@ extension PlaybackController {
                 // artwork all compete too. Let the opening settle first; a
                 // short track or a late queue change skips the wait.
                 try await Self.waitForOpeningToSettle(
-                    engine: engine, outgoingDuration: outgoingDuration,
+                    engine: engine, settledAt: studied ? 3 : 15, outgoingDuration: outgoingDuration,
                     transitionSeconds: fadeSeconds
                 )
                 let selection: ResolveOutcome
@@ -459,6 +533,7 @@ extension PlaybackController {
                 // ResolveSource returns when the progressive intro is on disk.
                 // Analyze it now against the queued safety overlap, then refresh
                 // the plan as more of either file arrives while the mixer is arming.
+                let quietUntil = Date().addingTimeInterval(studied ? 0 : 4)
                 var attempt = 0
                 var muOutgoingDone = false
                 var muIncomingDone = false
@@ -482,7 +557,10 @@ extension PlaybackController {
                     // finished files; only a transition that is close plans
                     // from what has arrived. A hot or low-power device holds
                     // finished files to the same deadline.
-                    while !(Self.fileSettled(currentSource) && Self.fileSettled(resolved.source))
+                    // And not in a song's first seconds, which are already the
+                    // busiest: the player, lyrics and artwork all change then.
+                    while Date() < quietUntil
+                        || !(Self.fileSettled(currentSource) && Self.fileSettled(resolved.source))
                         || Self.holdsEarlyAnalysis {
                         let remaining = outgoingDuration - engine.positionSeconds()
                         if outgoingDuration <= 0 || remaining < safetyFade + 60 { break }
@@ -644,7 +722,13 @@ extension PlaybackController {
                     // tail guards below end this loop once further evidence is
                     // unavailable or the safety fade is about to start.
                     let settled = Self.fileSettled(currentSource) && Self.fileSettled(resolved.source)
-                    if settled { return }
+                    if settled {
+                        await self.studyAhead(
+                            of: resolved, duration: incomingDuration, generation: generation, revision: revision,
+                            accountGeneration: accountGeneration, prefs: prefs
+                        )
+                        return
+                    }
                     let lead = max(plan.fadeSeconds, safetyFade) + 8
                     // Each plan re-analyses a grown file from the top (decode,
                     // beat model, vocals). Replanning every two seconds repeated

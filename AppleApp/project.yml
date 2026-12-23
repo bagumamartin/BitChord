@@ -108,6 +108,11 @@ targets:
     info:
       path: BitChord-Info.plist
       properties:
+        # The Mac's allocator keeps freed memory back for later: 270 MB of it
+        # while a song played. This has it return what is not in use. iOS
+        # ignores the key.
+        LSEnvironment:
+          MallocSpaceEfficient: "1"
         CFBundleDisplayName: BitChord
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"

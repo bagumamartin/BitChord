@@ -65,7 +65,7 @@ enum ListeningPeriod: String, CaseIterable, Sendable, Identifiable {
 /// Local listening aggregates for Replay — monthly JSON buckets, same idea as
 /// upstream `ListeningStats`: add on the way in, merge a handful of months
 /// when Replay asks. The open month is in memory; the rest live on disk.
-/// Not `@MainActor` so ReplayView's static `load` can call `summary(period:)`
+/// Not `@MainActor` so any view's loader can call `summary(period:)`
 /// without a hop — samples still come from the playback MainActor.
 final class ListeningStore {
     static let shared = ListeningStore()
@@ -97,15 +97,17 @@ final class ListeningStore {
     )
     /// Fastest the store will rewrite the disk while a track is playing. The
     /// model is in memory regardless, so the exposure is at most this much
-    /// listening time if the app is killed outright.
-    private let persistInterval: TimeInterval = 2
-    private var pendingPersist: (month: StoredBucket, bucket: Bucket)?
+    /// listening time if the app is killed outright: pausing, going to the
+    /// background and quitting all write at once ([writeNow]). It was two
+    /// seconds, which encoded the whole library's history around the clock.
+    private let persistInterval: TimeInterval = 60
+    private var needsPersist = false
     private var persistRunning = false
     private var lastPersistAt = Date.distantPast
-    /// Filled by Replay after `ArtistFacts.warmup` so genre ranking is MainActor-cheap.
+    /// Filled by `ArtistFacts.learnGenres` so genre ranking is MainActor-cheap.
     var knownGenres: [String: [String]] = [:]
 
-    /// v1 all-time mirror so existing ReplayView / Settings backup still decode
+    /// v1 all-time mirror so an existing Settings backup still decode
     /// `listening_stats_v1` until the UI worker binds `summary(period:)`.
     struct Bucket: Codable {
         var tracks: [String: Track] = [:]
@@ -227,6 +229,10 @@ final class ListeningStore {
     }
 
     private var open: OpenBucket
+    /// When each song was last played in the closed months, whose files no
+    /// longer change.
+    private var pastLastPlayed: (months: [String], times: [String: Double])?
+    private var tasteCache: (at: Date, genres: Int, summary: ReplaySummary)?
     /// All-time v1 mirror (tracks + ISO day keys).
     private var bucket: Bucket
 
@@ -284,39 +290,48 @@ final class ListeningStore {
         currentId = nil
         lastSampleAt = nil
         persist()
+        writeNow()
     }
 
     func persist() {
         #if DEBUG
         if Self.persistenceDisabled { return }
         #endif
-        pendingPersist = (open.snapshot(), bucket)
+        needsPersist = true
         schedulePersist()
     }
 
-    /// Starts a writer unless one is already running or the interval has not
-    /// elapsed. The snapshot taken in `persist` is always the newest, so a
-    /// burst of samples collapses into one write of the final state — and the
-    /// write that lands while another is queued replaces it instead of queueing
-    /// behind it.
+    /// Starts a writer unless one is already waiting. What it writes is taken
+    /// when it runs, so everything recorded in the meantime goes with it.
     private func schedulePersist() {
-        guard !persistRunning, let snapshot = pendingPersist else { return }
-        pendingPersist = nil
+        guard needsPersist, !persistRunning else { return }
         persistRunning = true
-        let wait = max(0, persistInterval - Date().timeIntervalSince(lastPersistAt))
-        persistQueue.asyncAfter(deadline: .now() + wait) { [weak self] in
+        let wait = max(0.5, persistInterval - Date().timeIntervalSince(lastPersistAt))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, qos: .utility) { [weak self] in
             guard let self else { return }
-            self.writeMonth(snapshot.month)
-            if let data = try? JSONEncoder().encode(snapshot.bucket) {
-                UserDefaults.standard.set(data, forKey: self.v1Key)
-            }
-            DispatchQueue.main.async {
-                self.lastPersistAt = Date()
-                self.persistRunning = false
-                // Anything recorded while this ran still has to land.
-                self.schedulePersist()
+            self.persistRunning = false
+            self.writeNow()
+        }
+    }
+
+    /// Writes what has been recorded since the last write. `wait` holds the
+    /// caller until it is on disk, for an app that is about to be gone.
+    /// Main thread only.
+    func writeNow(wait: Bool = false) {
+        guard needsPersist else {
+            if wait { persistQueue.sync {} }
+            return
+        }
+        needsPersist = false
+        lastPersistAt = Date()
+        let month = open.snapshot(), all = bucket
+        let write = { [self] in
+            writeMonth(month)
+            if let data = try? JSONEncoder().encode(all) {
+                UserDefaults.standard.set(data, forKey: v1Key)
             }
         }
+        if wait { persistQueue.sync(execute: write) } else { persistQueue.async(execute: write) }
     }
 
     /// All-time Replay — existing call sites keep working.
@@ -596,15 +611,33 @@ final class ListeningStore {
     /// Autoplay needs the full recency map so repeats outside that short list
     /// still count as recently heard.
     func lastPlayedByTrack() -> [String: Double] {
-        persist()
-        var result: [String: Double] = [:]
-        for month in collected(period: .allTime) {
-            for track in month.tracks {
+        let past = Self.monthFiles().filter { $0 != open.key }
+        if pastLastPlayed?.months != past {
+            var times: [String: Double] = [:]
+            for track in past.compactMap(Self.readMonth).flatMap(\.tracks) {
                 guard let last = track.last else { continue }
-                result[track.id] = max(result[track.id] ?? 0, last)
+                times[track.id] = max(times[track.id] ?? 0, last)
             }
+            pastLastPlayed = (past, times)
+        }
+        var result = pastLastPlayed?.times ?? [:]
+        for track in open.tracks.values {
+            guard let last = track.last else { continue }
+            result[track.id] = max(result[track.id] ?? 0, last)
         }
         return result
+    }
+
+    /// The all-time favourites, for ordering a queue. Read on every song, and
+    /// ten minutes of listening does not change them, so the months behind them
+    /// are not read again for each one.
+    func taste(now: Date = Date()) -> ReplaySummary {
+        if let tasteCache, now.timeIntervalSince(tasteCache.at) < 600, tasteCache.genres == knownGenres.count {
+            return tasteCache.summary
+        }
+        let summary = summary(includeGenres: true)
+        tasteCache = (now, knownGenres.count, summary)
+        return summary
     }
 
     /// Everything played since a day, with only the plays and minutes from then
@@ -740,7 +773,7 @@ final class ListeningStore {
         open.days[day, default: 0] += playedMs
         pruneOpen()
 
-        // All-time v1 mirror for ReplayView until it binds period summaries.
+        // All-time v1 mirror for older backups.
         var v1 = bucket.tracks[id] ?? Track(
             id: id, title: title, artist: artist, album: album,
             albumId: albumId, artistId: artistId, art: art, ms: 0, plays: 0, last: nil
@@ -853,6 +886,8 @@ final class ListeningStore {
             }
         }
         bucket = rebuilt
+        pastLastPlayed = nil
+        tasteCache = nil
         let nowKey = Self.monthKey()
         open = Self.readMonth(nowKey).map(OpenBucket.from) ?? OpenBucket(key: nowKey)
         persist()

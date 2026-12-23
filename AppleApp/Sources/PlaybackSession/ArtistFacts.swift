@@ -1,7 +1,7 @@
 import Foundation
 import BitChordShared
 
-/// Last.fm genre tags for Replay — port of upstream `ArtistFacts`.
+/// Last.fm genre tags for Home's mood and Top Picks rows — port of upstream `ArtistFacts`.
 /// Sends only the artist name; nothing else. Off when Settings “Work out genres”
 /// is disabled or no Last.fm API key is set.
 actor ArtistFacts {
@@ -34,6 +34,30 @@ actor ArtistFacts {
     nonisolated static var genresEnabled: Bool {
         PlatformSettings.shared.getBoolean(key: "replay_genres", default: true)
             && !PlatformSettings.shared.getString(key: "lastfm_api_key", default: "").isEmpty
+    }
+
+    /// Looks up the genres of the artists played this month and all time, and
+    /// hands them to the listening counts. Once per launch.
+    @MainActor private static var learned = false
+    @MainActor static func learnGenres() {
+        guard !learned, genresEnabled else { return }
+        learned = true
+        let store = ListeningStore.shared
+        var artists = store.summary(period: .thisMonth, includeGenres: false).artists.map(\.name)
+        for name in store.summary(period: .allTime, includeGenres: false).artists.map(\.name) where !artists.contains(name) {
+            artists.append(name)
+        }
+        Task(priority: .utility) {
+            var map = await shared.known(for: artists)
+            store.knownGenres = map
+            await shared.warmup(artists: artists)
+            map = await shared.known(for: artists)
+            store.knownGenres = map
+        }
+    }
+
+    private func known(for artists: [String]) -> [String: [String]] {
+        Dictionary(artists.map { ($0, genresFor($0)) }, uniquingKeysWith: { first, _ in first })
     }
 
     func genresFor(_ artist: String) -> [String] {

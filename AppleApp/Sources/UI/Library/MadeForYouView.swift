@@ -188,8 +188,7 @@ struct MadeForYouGridCard: View {
 
     /// Whether this card is the track loaded in the player right now.
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -201,7 +200,7 @@ struct MadeForYouGridCard: View {
                     .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
                     .modifier(NowPlayingCardAccent(
                         isCurrent: isCurrentTrack,
-                        isPlaying: controller.isPlaying
+                        isPlaying: controller.marks.role(card.videoId) == .playing
                     ))
                     .overlay(alignment: .bottomTrailing) {
                         if hovering {

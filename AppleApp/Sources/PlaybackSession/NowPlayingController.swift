@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 #if os(macOS)
 import AppKit
@@ -51,9 +52,18 @@ enum NowPlayingCanvasPolicy {
 final class NowPlayingController {
     private var metadataKey: String?
     private var artwork: MPMediaItemArtwork?
+    /// The picture bytes `artwork` was made from, when the track carries its own.
+    private var artworkBytes: Data?
+    /// What the system is to be told. Kept here because reading it back from
+    /// the system waits until it has finished with the last cover, which held
+    /// the main thread for most of a second on a skip.
+    private var info: [String: Any]?
+    private var publishWaiting = false
     /// URL that `artwork` was built from — not the in-flight request.
     private var artworkURL: String?
     private var lastRequestedURL: String?
+    /// What the system was last told of the playhead, and when.
+    private var told: (position: Double, at: Date, rate: Double)?
     private var handlers: [Any] = []
     /// Explicit-content flag from the catalogue, published to system surfaces.
     private var isExplicit: Bool?
@@ -167,6 +177,7 @@ final class NowPlayingController {
                             canNext: Bool, canPrevious: Bool, canSeek: Bool,
                             isExplicit: Bool? = nil) {
         self.isExplicit = isExplicit
+        told = nil
         rememberMetadata(id: id, title: title, artist: artist, duration: duration,
                          artworkData: artworkData, thumbnailUrl: thumbnailUrl,
                          isPlaying: false, position: position)
@@ -217,7 +228,7 @@ final class NowPlayingController {
         if let explicit = self.isExplicit { info[MPMediaItemPropertyIsExplicit] = NSNumber(value: explicit) }
         if let position {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        } else if let old = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] {
+        } else if let old = self.info?[MPNowPlayingInfoPropertyElapsedPlaybackTime] {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = old
         }
         if lastRequestedURL != thumbnailUrl { lastRequestedURL = nil }
@@ -228,10 +239,7 @@ final class NowPlayingController {
         } else if let artwork, artworkURL == thumbnailUrl {
             info[MPMediaItemPropertyArtwork] = artwork
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-#if os(macOS)
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-#endif
+        publish(info)
         if let thumbnailUrl, !thumbnailUrl.isEmpty, artworkData == nil,
            artworkURL != thumbnailUrl, lastRequestedURL != thumbnailUrl {
             fetchArtwork(
@@ -312,6 +320,7 @@ final class NowPlayingController {
         if metadataKey != id {
             hasPublishedMetadata = false
             artwork = nil
+            artworkBytes = nil
             artworkURL = nil
             lastRequestedURL = nil
             canvasURL = nil
@@ -347,36 +356,61 @@ final class NowPlayingController {
         commands.changePlaybackPositionCommand.isEnabled = canSeek
     }
 
+    /// The playhead on a tick. The system runs its own clock from the last
+    /// position and rate it was given, so it is only told when that has gone
+    /// wrong: telling it four times a second sent the cover again each time.
+    func follow(position: Double, rate: Double) {
+        if let told, abs(told.position + Date().timeIntervalSince(told.at) * told.rate - position) < 0.75, told.rate == rate { return }
+        update(position: position)
+        told = (position, Date(), rate)
+    }
+
     func update(position: Double) {
+        told = nil
 #if os(iOS)
         if #available(iOS 27, *), let model = modern as? ModernNowPlaying {
             model.updatePosition(position)
             return
         }
 #endif
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        guard var info else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publish(info)
     }
 
     func updateRate(_ rate: Double, position: Double? = nil) {
+        told = nil
 #if os(iOS)
         if #available(iOS 27, *), let model = modern as? ModernNowPlaying {
             model.updateRate(rate, position: position)
             return
         }
 #endif
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        guard var info else { return }
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         if let position {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         }
-        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publish(info)
+    }
+
+    /// Hands the system the newest description. Starting a song updates it
+    /// several times within a few milliseconds, and the system converts the
+    /// cover again for each one it is given, so it is given the last.
+    private func publish(_ info: [String: Any]) {
+        self.info = info
+        guard !publishWaiting else { return }
+        publishWaiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.publishWaiting = false
+            guard let info = self.info else { return }
+            let center = MPNowPlayingInfoCenter.default()
+            center.nowPlayingInfo = info
 #if os(macOS)
-        MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
+            center.playbackState = (info[MPNowPlayingInfoPropertyPlaybackRate] as? Double ?? 0) > 0 ? .playing : .paused
 #endif
+        }
     }
 
     /// Called after audio activation and engine playback have succeeded.
@@ -434,6 +468,7 @@ final class NowPlayingController {
         canvasPrewarmTask = nil
         metadataKey = nil
         hasPublishedMetadata = false
+        info = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
 #if os(macOS)
         MPNowPlayingInfoCenter.default().playbackState = .stopped
@@ -442,25 +477,36 @@ final class NowPlayingController {
 
     private func artworkFromBytes(_ data: Data?) -> MPMediaItemArtwork? {
         guard let data else { return nil }
+        if let artwork, artworkBytes == data { return artwork }
+        guard let image = Self.cover(data) else { return nil }
+        artworkBytes = data
+        let item = Self.item(image)
+        artwork = item
+        return item
+    }
+
+    /// The cover at the largest size the system shows it, decoded once.
+    nonisolated private static func cover(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 600,
+        ] as CFDictionary)
+    }
+
+    /// Asked for several sizes on a queue of the system's own, so it hands
+    /// over the decoded picture and draws nothing.
+    nonisolated private static func item(_ image: CGImage) -> MPMediaItemArtwork {
+        let size = CGSize(width: image.width, height: image.height)
+        return MPMediaItemArtwork(boundsSize: size) { requested in
 #if os(iOS)
-        guard let image = UIImage(data: data) else { return nil }
-        let size = image.size
-        let item = MPMediaItemArtwork(boundsSize: size) { _ in image }
-        artwork = item
-        return item
+            UIImage(cgImage: image)
 #else
-        guard let image = NSImage(data: data) else { return nil }
-        let size = image.size
-        let item = MPMediaItemArtwork(boundsSize: size) { requested in
-            let canvas = NSImage(size: requested)
-            canvas.lockFocus()
-            image.draw(in: NSRect(origin: .zero, size: requested))
-            canvas.unlockFocus()
-            return canvas
-        }
-        artwork = item
-        return item
+            NSImage(cgImage: image, size: requested)
 #endif
+        }
     }
 
     /// Fetch the thumbnail off-main, then publish it. `lastRequestedURL` is
@@ -473,18 +519,15 @@ final class NowPlayingController {
         let headers = LocalArtwork.isReference(sized) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: sized)
         Task.detached(priority: .utility) { [weak self] in
             guard let data = await ArtworkRequests.shared.data(url: sized, headers: headers),
-                  !data.isEmpty else { return }
+                  !data.isEmpty, let image = Self.cover(data) else { return }
             await MainActor.run { [weak self] in
                 guard let self, self.metadataKey == id, self.lastRequestedURL == url else { return }
-                guard let item = self.artworkFromBytes(data) else { return }
+                let item = Self.item(image)
+                self.artwork = item
                 self.artworkURL = url
-                var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                guard var info = self.info else { return }
                 info[MPMediaItemPropertyArtwork] = item
-                info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
-                if let isExplicit = self.isExplicit {
-                    info[MPMediaItemPropertyIsExplicit] = NSNumber(value: isExplicit)
-                }
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+                self.publish(info)
             }
         }
     }

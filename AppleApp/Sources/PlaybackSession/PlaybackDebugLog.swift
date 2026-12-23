@@ -12,6 +12,10 @@ final class PlaybackDebugLog: @unchecked Sendable {
     private let runFile: URL
     private let limit = 2 * 1024 * 1024
     private var observers: [NSObjectProtocol] = []
+    /// This run's file and its length, held open: a song start writes dozens of
+    /// lines. Used on `writer` only.
+    private var handle: FileHandle?
+    private var length = 0
 
     init(capacity: Int = 80, directory: URL? = nil) {
         self.capacity = capacity
@@ -29,9 +33,9 @@ final class PlaybackDebugLog: @unchecked Sendable {
         }
     }
     deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
-    static func sanitize(_ text: String, limit: Int? = 32768) -> String {
-        var value = limit.map { String(text.prefix($0)) } ?? text
-        let patterns: [(String, String)] = [
+    /// Compiled once: every line goes through them, on the thread it came from.
+    private static let patterns: [(String, NSRegularExpression, String)] = {
+        let sources: [(String, String)] = [
             (#"(?im)^.*(?:authorization\s*[:=]|cookie\s*[:=]|set-cookie\s*[:=]).*$"#, "<credential redacted>"),
             (#"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer <redacted>"),
             (#"(?i)([\"']?(?:access_token|refresh_token|id_token|token|sapisid|sid|authUser|accountId|pageId|dataSyncId|client_secret|code)[\"']?\s*[:=]\s*[\"']?)[^\s,;\"'}]+"#, "$1<redacted>"),
@@ -39,16 +43,20 @@ final class PlaybackDebugLog: @unchecked Sendable {
             (#"(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,256}@[A-Z0-9.-]{1,253}\.[A-Z]{2,63}"#, "<email redacted>"),
             (#"/(?:Users|private|var|home|Volumes)/[^\n\"']+"#, "<path redacted>")
         ]
-        for (pattern, replacement) in patterns {
+        return sources.compactMap { source, replacement in
+            (try? NSRegularExpression(pattern: source, options: [.caseInsensitive])).map { (source, $0, replacement) }
+        }
+    }()
+    static func sanitize(_ text: String, limit: Int? = 32768) -> String {
+        var value = limit.map { String(text.prefix($0)) } ?? text
+        for (pattern, regex, replacement) in patterns {
             if pattern.contains("@["), !value.contains("@") { continue }
             if pattern.contains("authorization"), !value.localizedCaseInsensitiveContains("authorization"), !value.localizedCaseInsensitiveContains("cookie") { continue }
             if pattern.contains("bearer"), !value.localizedCaseInsensitiveContains("bearer") { continue }
             if pattern.contains("https?"), !value.contains("http") { continue }
             if pattern.contains("access_token"), !value.contains("="), !value.contains(":") { continue }
             if pattern.contains("Users|private"), !value.contains("/") { continue }
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                value = regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: replacement)
-            }
+            value = regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: replacement)
         }
         return value
     }
@@ -65,22 +73,28 @@ final class PlaybackDebugLog: @unchecked Sendable {
     private func append(_ line: String) {
         guard let data = line.data(using: .utf8) else { return }
         do {
-            if !FileManager.default.fileExists(atPath: runFile.path) { try data.write(to: runFile, options: .atomic); return }
-            let size = ((try FileManager.default.attributesOfItem(atPath: runFile.path)[.size]) as? NSNumber)?.intValue ?? 0
-            if size + data.count > limit {
-                let old = try Data(contentsOf: runFile)
-                var compact = Data(old.prefix(512)); compact += Data("\nEVENT HISTORY COMPACTED\n".utf8)
-                compact += old.suffix(limit / 2); compact += data
-                try compact.write(to: runFile, options: .atomic)
-            } else {
-                let handle = try FileHandle(forWritingTo: runFile); defer { try? handle.close() }
-                try handle.seekToEnd(); try handle.write(contentsOf: data)
+            if let handle, length + data.count <= limit {
+                try handle.write(contentsOf: data)
+                length += data.count
+                return
             }
+            var whole = data
+            if let handle {
+                try? handle.close()
+                self.handle = nil
+                let old = try Data(contentsOf: runFile)
+                whole = Data(old.prefix(512)); whole += Data("\nEVENT HISTORY COMPACTED\n".utf8)
+                whole += old.suffix(limit / 2); whole += data
+            }
+            try whole.write(to: runFile, options: .atomic)
+            let opened = try FileHandle(forWritingTo: runFile)
+            length = Int(try opened.seekToEnd())
+            handle = opened
         } catch { /* Disk failure never interrupts transport. */ }
     }
     func markCleanExit() { writer.sync { append("RUN CLEAN EXIT\n") } }
     func clearHistory() {
-        writer.sync { for file in runFiles() { try? FileManager.default.removeItem(at: file) }; append("RUN START history cleared\n") }
+        writer.sync { try? handle?.close(); handle = nil; for file in runFiles() { try? FileManager.default.removeItem(at: file) }; append("RUN START history cleared\n") }
         lock.lock(); lines.removeAll(); lock.unlock()
     }
     func saveReport(snapshot: String) throws -> URL {

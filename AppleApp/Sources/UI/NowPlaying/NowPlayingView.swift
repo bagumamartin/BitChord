@@ -83,6 +83,12 @@ struct NowPlayingView: View {
     @State var showSing = false
     @State var showSpeedPitch = false
     @State var showMorePopover = false
+    /// The Automix mix view, opened from the "Mixing" label under the scrubber
+    /// or "Automix overview" in the more menu; mounted by the overlay line in
+    /// `body` below.
+    @State var mixViewOpen = false
+    /// A visual mix is drawn over the sleeve and the video card.
+    @State var pictureMixing = false
     /// Lyric share-picking, driven from the lyrics header: upstream's header
     /// three-dot becomes the way in (and the way out) of picking lines for a
     /// share card while the lyrics pane is up.
@@ -125,10 +131,18 @@ struct NowPlayingView: View {
             iOSBody
             #endif
         }
+        // The player itself is one surface for as long as it is open: the
+        // switch, the network policy and the clock hooks keep working with
+        // the sleeve showing and no thumbnail mounted. The card and the
+        // theater do not register separately; the pill and mini-player
+        // thumbnails keep their own registration, they are surfaces of
+        // their own while the player is closed.
+        .modifier(VideoSurfaceRegistration(isPlayer: true))
         #if os(iOS)
         .statusBarHidden(hideStatusBarInPlayer)
         #endif
         .modifier(KeepAwakeModifier(enabled: keepScreenOn))
+        .overlay { MixViewOverlay(isPresented: $mixViewOpen) }
         .sheet(isPresented: $showPipeline) {
             NavigationStack {
                 AudioPipelineSheet()
@@ -247,11 +261,13 @@ struct NowPlayingView: View {
 
     var videoRequested: Bool { showMusicVideos || VideoPlayback.shared.hasShelfRequest }
 
-    /// A music video is on screen. The phone's backdrop is then the blurred
-    /// sleeve, as on Mac and iPad: the cover continued under the hero fought
-    /// the video for contrast.
+    /// The picture owns the artwork's place — from the tap, while it loads,
+    /// and while it shows. The phone's backdrop is then the blurred sleeve, as
+    /// on Mac and iPad: the cover continued under the hero fought the video
+    /// for contrast. Driven by `presents` so the backdrop changes on the tap,
+    /// not only once the first frame is up.
     var videoShowing: Bool {
-        VideoPlayback.shared.showsVideo
+        VideoPlayback.shared.presents
     }
 
     /// A regular-width window: an iPad, or a Max phone on its side. The player
@@ -283,7 +299,10 @@ struct NowPlayingView: View {
     }
 
     var queuePlaybackDeckVisible: Bool {
-        QueuePlaybackDeckPolicy.isVisible(
+        // A mix in progress keeps the deck up on the queue pane too: the
+        // listener is watching the blend and must not lose the transport to
+        // the queue's own collapse. portraitPlayer reads this same var.
+        controller.smartMixInProgress || QueuePlaybackDeckPolicy.isVisible(
             queueOpen: pane == .queue,
             controlsOpen: queueControlsOpen,
             selectionActive: controller.queueSelection.active,

@@ -11,6 +11,9 @@ enum VideoSyncPolicy {
     static let seekDriftSeconds: Double = 0.15
     /// Inside this the difference is not worth a rate change.
     static let ignoreDriftSeconds: Double = 0.02
+    /// A picture already running at the engine's rate is left alone until it is
+    /// a frame out: every rate change makes the system set the video up again.
+    static let settledDriftSeconds: Double = 0.04
     /// How far the picture's rate may be pushed either way to catch up.
     static let maxRateNudge: Float = 0.1
     /// One seek per this long, so a slow seek cannot become a seek loop.
@@ -72,7 +75,8 @@ enum VideoSyncPolicy {
         }
 
         let base = engineRate.isFinite && engineRate > 0 ? Float(engineRate) : 1
-        let rawNudge = abs(drift) <= ignoreDriftSeconds ? 0 : Float(drift * nudgeGain)
+        let slack = abs(videoRate - base) <= 0.005 ? settledDriftSeconds : ignoreDriftSeconds
+        let rawNudge = abs(drift) <= slack ? 0 : Float(drift * nudgeGain)
         let nudge = min(max(rawNudge, -maxRateNudge), maxRateNudge)
         let target = min(max(base + nudge, 0.1), 2.0)
         if videoRate == 0 || abs(videoRate - target) > 0.01 {

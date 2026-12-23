@@ -160,10 +160,6 @@ struct HeroArtwork: View {
                 )
                 .frame(width: geo.size.width, height: geo.size.height)
                 .allowsHitTesting(false)
-                // The picture takes the artwork's place edge to edge, cropped
-                // to the hero and dissolving under the same mask: a 16:9 band
-                // across the middle left the cover showing above and below.
-                VideoSurface(cornerRadius: 0, fillSlot: false, announcesLoading: true, presentation: .fill) { Color.clear }
             }
             .compositingGroup()
             .artworkDockRest(entry: entry, side: max(geo.size.width, geo.size.height), radius: 0)
@@ -567,11 +563,7 @@ private enum PlayerArtworkBlurCache {
         guard let output = filter.outputImage?.cropped(to: scaled.extent),
               let blurred = context.createCGImage(output, from: scaled.extent)
         else { return nil }
-        #if os(iOS)
-        return UIImage(cgImage: blurred)
-        #else
-        return NSImage(cgImage: blurred, size: NSSize(width: blurred.width, height: blurred.height))
-        #endif
+        return DisplayImage.make(blurred)
     }
 }
 
@@ -586,7 +578,7 @@ struct HeroCrown: View {
     var body: some View {
         let overlap: CGFloat = 38
         ZStack(alignment: .top) {
-            DissolvingArtwork(entry: entry, side: width)
+            DissolvingArtwork(entry: entry, side: width, mixes: false)
                 .frame(width: width, height: inset, alignment: .top)
                 .clipped()
                 .scaleEffect(x: 1, y: -1)

@@ -111,14 +111,7 @@ struct SpeedDialShelf: View {
     /// The side padding of the page the shelf sits in.
     var inset: CGFloat = 24
 
-    @Environment(PlaybackController.self) private var controller
     @State private var width: CGFloat = 0
-
-    /// The cards that are the current track, for the playing indicator.
-    private func isCurrent(_ card: ShelfCard) -> Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
@@ -131,8 +124,7 @@ struct SpeedDialShelf: View {
                                 SpeedDialTile(
                                     card: card,
                                     side: tileSide,
-                                    preferTrack: preferTrack,
-                                    showPlaying: isCurrent(card) && controller.isPlaying
+                                    preferTrack: preferTrack
                                 )
                             }
                         }
@@ -156,14 +148,14 @@ private struct SpeedDialTile: View {
     let card: ShelfCard
     let side: CGFloat
     var preferTrack: Bool = true
-    var showPlaying: Bool = false
 
     @Environment(PlaybackController.self) private var controller
     @State private var hovering = false
 
+    private var showPlaying: Bool { controller.marks.role(card.videoId) == .playing }
+
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -185,8 +177,8 @@ private struct SpeedDialTile: View {
                     .padding(.horizontal, 7)
                     .padding(.bottom, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if showPlaying {
-                    PlayingBars(color: .white)
+                if isCurrentTrack {
+                    PlayingBars(color: .white, moving: showPlaying)
                         .frame(width: 16, height: 12)
                         .padding(6)
                         .background(.black.opacity(0.52), in: Capsule())

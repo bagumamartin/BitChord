@@ -20,10 +20,26 @@ struct VideoSegmentIndex: Equatable, Sendable {
     /// Bytes `0..<initEnd` are `ftyp` + `moov`.
     let initEnd: Int64
     let segments: [Segment]
+    /// Where the file really is, when its address redirected there: the player
+    /// then asks that server directly instead of being sent on for every piece.
+    var location: String?
 
     /// Parses the boxes at the head of the file. Nil when the head is not a
     /// fragmented MP4 with a `sidx`, or does not reach the end of it (the
     /// caller can fetch a longer head and try again).
+    /// The names of the boxes at the head of a file, for the log.
+    static func boxes(in head: Data) -> String {
+        let bytes = [UInt8](head)
+        var position = 0
+        var names: [String] = []
+        while position + 8 <= bytes.count, names.count < 6 {
+            names.append(String(decoding: bytes[(position + 4)..<(position + 8)], as: UTF8.self) + " \(bytes.uint32(at: position))")
+            guard bytes.uint32(at: position) >= 8 else { break }
+            position += Int(bytes.uint32(at: position))
+        }
+        return names.joined(separator: ", ")
+    }
+
     static func parse(head: Data) -> VideoSegmentIndex? {
         let bytes = [UInt8](head)
         var position = 0

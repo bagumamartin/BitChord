@@ -6,10 +6,7 @@ enum VideoAudioDownloader {
     static func download(
         source: URL, headers: [String: String], to destination: URL,
         fetch: @escaping Fetch = { request in
-            guard let url = request.url,
-                  let session = ProxyTransport.shared.session(for: url)
-            else { throw URLError(.badServerResponse) }
-            return try await session.data(for: request)
+            try await GuardedHTTP.shared.response(to: request)
         }
     ) async throws {
         let chunk: Int64 = 1 << 20

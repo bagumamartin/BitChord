@@ -65,8 +65,8 @@ struct LibraryLandingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                // 1. Replay hero: cards when there is listening data, banner before.
-                ReplayHeroSection(inset: inset) { page in appModel.openReplay(at: page) }
+                // 1. Recaps: YouTube's own, when signed in.
+                RecapLibrarySection(inset: inset)
 
                 // 2. Signed-out prompt or Signed-in Library shelves
                 if !auth.signedIn {

@@ -58,9 +58,22 @@ extension NowPlayingView {
                 } else {
                     portraitPlayer
                 }
+
+                // The full-screen video player fills the window as an overlay,
+                // not a sheet: the window and its toolbar stay in place.
+                if VideoTheaterHost.shared.presented {
+                    VideoTheaterView(controller: controller)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                        .zIndex(10)
+                }
             }
+            .animation(.easeInOut(duration: 0.25), value: VideoTheaterHost.shared.presented)
         }
-        .toolbar { macPlayerToolbar }
+        .toolbar {
+            // The full-screen video brings its own controls to the same row.
+            if !VideoTheaterHost.shared.presented { macPlayerToolbar }
+        }
         .toolbar(removing: .title)
         .toolbar(removing: .sidebarToggle)
         .toolbarBackground(.hidden, for: .windowToolbar)

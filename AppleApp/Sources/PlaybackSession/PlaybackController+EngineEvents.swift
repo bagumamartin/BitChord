@@ -43,7 +43,10 @@ extension PlaybackController {
         if newState == .stopped {
             nowPlaying.stop()
         }
-        if newState == .paused { persistSession() }
+        if newState == .paused {
+            persistSession()
+            ListeningStore.shared.writeNow()
+        }
     }
 
     func handleHandoff(_ info: TrackInfoRec) {
@@ -312,6 +315,13 @@ extension PlaybackController {
     func nextPlayableIndex(after index: Int) -> Int? {
         let now = Date()
         return queue.indices.first { $0 > index && (unplayableUntil[queue[$0].id] ?? .distantPast) <= now }
+    }
+
+    /// The song after [nextEntry], when the queue already has one.
+    var followingEntry: QueueEntry? {
+        guard repeatMode != .one, let next = nextPlayableIndex(after: playingIndex),
+              let after = nextPlayableIndex(after: next) else { return nil }
+        return queue[after]
     }
 
     /// Steps the queue over [entry] for ten minutes, upstream's window for a

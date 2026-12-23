@@ -969,6 +969,7 @@ final class TopPicksStore {
         force: Bool = false,
         epoch: Int? = nil
     ) async {
+        ArtistFacts.learnGenres()
         let currentSlot = slot()
         let sameSession = builtEpoch == nil || builtEpoch == epoch
         if !force, slotShown == currentSlot, !picks.isEmpty, sameSession {

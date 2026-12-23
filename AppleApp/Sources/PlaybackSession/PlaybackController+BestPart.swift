@@ -34,14 +34,14 @@ extension PlaybackController {
     /// Whether the Best Part pill should be visible right now: a best part
     /// exists, playback is before it, the listener hasn't used it this
     /// session, the feature is enabled, and we're not scrubbing.
+    ///
+    /// It never reads the playhead: the main menu shows this too, and was built
+    /// again on every tick. `bestPartPositionDidUpdate` clears a part that has
+    /// been passed.
     var showsBestPartPill: Bool {
-        guard bestPartEnabled else { return false }
-        guard let ms = _bestPartMs else { return false }
-        guard let id = current?.videoId else { return false }
-        guard !_bestPartHeardIds.contains(id) else { return false }
-        let bestPartSeconds = Double(ms) / 1000.0
-        guard position < bestPartSeconds else { return false }
-        return true
+        guard bestPartEnabled, !smartMixInProgress else { return false }
+        guard _bestPartMs != nil, let id = current?.videoId else { return false }
+        return !_bestPartHeardIds.contains(id)
     }
 
     /// Skip to the best part of the current track, through the normal seek
@@ -69,8 +69,8 @@ extension PlaybackController {
         scheduleBestPartFetch(for: entry, videoId: videoId)
     }
 
-    /// Called periodically (from the position timer) to hide the pill once
-    /// playback passes the best-part start.
+    /// Hides the pill once playback passes the best-part start. Called by the
+    /// position timer, by a seek, and when the best part arrives.
     func bestPartPositionDidUpdate() {
         guard let ms = _bestPartMs, let id = current?.videoId else { return }
         let bestPartSeconds = Double(ms) / 1000.0
@@ -114,6 +114,7 @@ extension PlaybackController {
         if let cached = BestPartDiskCache.shared.getEntry(for: videoId) {
             guard generation == bestPartFetchGeneration, current?.id == itemId else { return }
             _bestPartMs = cached.result?.startMillis
+            bestPartPositionDidUpdate()
             return
         }
 
@@ -141,6 +142,7 @@ extension PlaybackController {
                               let result = try? JSONDecoder().decode(BestPartResultDTO.self, from: data) else { return }
                         BestPartDiskCache.shared.put(for: videoId, result: result)
                         self._bestPartMs = result.startMillis
+                        self.bestPartPositionDidUpdate()
                     }
                 }
                 BestPartBridge.shared.fetch(
@@ -151,6 +153,33 @@ extension PlaybackController {
                     callback: adapter
                 )
             }
+        }
+    }
+}
+
+/// The best part of any song, for a caller that is not playing it.
+enum BestPart {
+    /// Seconds into the song, or nil when it has none or none came in time.
+    static func start(of videoId: String, duration: Double, within patience: Double) async -> Double? {
+        if let known = BestPartDiskCache.shared.getEntry(for: videoId) {
+            return known.result.map { Double($0.startMillis) / 1000 }
+        }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Double?, Never>) in
+            let once = OSAllocatedUnfairLock(initialState: false)
+            let answer: @Sendable (Double?) -> Void = { value in
+                let first = once.withLock { done in defer { done = true }; return !done }
+                if first { continuation.resume(returning: value) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + patience) { answer(nil) }
+            BestPartBridge.shared.fetch(
+                videoId: videoId, trackDurationMillis: Int64(duration * 1000),
+                lyricLineStartsMillis: [], downbeatMillis: [],
+                callback: BestPartAdapter { json, message in
+                    let result = json.flatMap { try? JSONDecoder().decode(BestPartResultDTO.self, from: Data($0.utf8)) }
+                    if result != nil || message == nil { BestPartDiskCache.shared.put(for: videoId, result: result) }
+                    answer(result.map { Double($0.startMillis) / 1000 })
+                }
+            )
         }
     }
 }

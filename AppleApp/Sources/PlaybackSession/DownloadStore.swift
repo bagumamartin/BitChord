@@ -105,6 +105,7 @@ final class DownloadStore {
     private var transferring: Set<String> = []
     private var leasePaths: Set<String> = []
     private var timer: Timer?
+    @ObservationIgnored private var idleTicks = 0
     private var syncs: Set<String> = []
     private var writable = true
     private let backend: any DownloadBackend
@@ -155,9 +156,7 @@ final class DownloadStore {
                 let actions = self.restoreActions; self.restoreActions.removeAll()
                 actions.forEach { $0() }
                 self.refresh()
-                self.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.pump(); self?.prune() }
-                }
+                self.timer = Self.workTimer { [weak self] in self?.workTick() }
                 self.pump()
             }
             return
@@ -179,11 +178,27 @@ final class DownloadStore {
         refreshDownloadedEntryKeys()
         if startWorker {
             refresh()
-            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.pump(); self?.prune() }
-            }
+            timer = Self.workTimer { [weak self] in self?.workTick() }
             pump()
         }
+    }
+
+    private static func workTimer(_ tick: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            Task { @MainActor in tick() }
+        }
+        timer.tolerance = 0.5
+        return timer
+    }
+
+    /// Every change prunes by itself; the timer only starts queued jobs and
+    /// retries a file that was in use, so an idle app sweeps once a minute.
+    private func workTick() {
+        pump()
+        idleTicks += 1
+        guard idleTicks >= 30 || activeCount > 0 else { return }
+        idleTicks = 0
+        prune()
     }
 
     func waitUntilReady() async { await restoreTask?.value }
@@ -868,9 +883,16 @@ final class DownloadStore {
         let requests = Set(index.owners.values.flatMap(\.requests))
         let previousJobs = jobs.count, previousBindings = index.bindings.count
         for job in jobs where !requests.contains(job.id) && job.status == .running { cancel(job.id, restartWorker: false) }
-        jobs.removeAll { !requests.contains($0.id) }
-        index.bindings = index.bindings.filter { requests.contains($0.key) }
-        index.requestEntryKeys = index.requestEntryKeys?.filter { requests.contains($0.key) }
+        // Written only when something goes: every write redraws whoever shows it.
+        if jobs.contains(where: { !requests.contains($0.id) }) {
+            jobs.removeAll { !requests.contains($0.id) }
+        }
+        if index.bindings.keys.contains(where: { !requests.contains($0) }) {
+            index.bindings = index.bindings.filter { requests.contains($0.key) }
+        }
+        if index.requestEntryKeys?.keys.contains(where: { !requests.contains($0) }) == true {
+            index.requestEntryKeys = index.requestEntryKeys?.filter { requests.contains($0.key) }
+        }
         let assets = Set(index.bindings.values)
         var removedAsset = false
         for asset in Array(index.assets.values) where !assets.contains(asset.id) && !leasePaths.contains(canonicalPath(asset.path)) && !sourceHasPlaybackReaders(source: asset.path) {

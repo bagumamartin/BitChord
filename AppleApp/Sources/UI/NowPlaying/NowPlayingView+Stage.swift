@@ -69,7 +69,7 @@ extension NowPlayingView {
     }
 
     var lyricsClock: LyricsClock {
-        LyricsClock(playing: controller.isPlaying) { [controller] in controller.livePosition(at: $0) }
+        LyricsClock(playing: controller.isPlaying, rate: controller.playbackRate) { [controller] in controller.livePosition(at: $0) }
     }
 
     /// Whether the stage and deck sit over the raw artwork mesh — and, in
@@ -193,7 +193,7 @@ extension NowPlayingView {
         return .modifier(active: state(1), identity: state(0))
     }
 
-    /// The artwork sleeve.
+    /// The artwork sleeve, or the music-video card when a picture is wanted.
     ///
     /// A button exactly when there is somewhere to go back to, which is the whole
     /// point of the collapse: upstream shrinks the artwork into a header when a
@@ -201,12 +201,15 @@ extension NowPlayingView {
     /// main pane it is not a button, because a big artwork that does nothing when
     /// tapped is a control that lies about being one.
     ///
-    /// The card is [SleeveArt] — still art with the canvas over it and the
+    /// At rest the card is [SleeveArt] — still art with the canvas over it and the
     /// paused shrink inside a fixed slot — unless full-bleed is on and the
     /// window is one the setting acts on, in which case it is the [HeroArtwork]
-    /// banner, edge to edge with its bottom dissolved into the mesh.
+    /// banner, edge to edge with its bottom dissolved into the mesh. From the
+    /// moment a picture is wanted ([VideoPlayback.presents]) the cover gives way
+    /// to a [VideoCard] in the picture's own shape; the collapsed header always
+    /// keeps the still sleeve, so opening a pane puts the picture away.
     @ViewBuilder
-    func artworkStage(side: CGFloat, collapsed: Bool, hero: Bool = false) -> some View {
+    func artworkStage(side: CGFloat, collapsed: Bool, hero: Bool = false, controlsEnabled: Bool = true, coverAlignment: Alignment = .center) -> some View {
         if collapsed {
             Button {
                 Haptics.play(.tap)
@@ -225,20 +228,47 @@ extension NowPlayingView {
             .padding(.top, 8)
             .padding(.bottom, 4)
         } else if hero {
-            HeroArtwork(
-                entry: controller.current,
-                canvasURL: controller.canvasURL,
-                fallbackURL: controller.canvasFallbackURL,
-                isPlaying: controller.isPlaying,
-                canvasActive: !VideoPlayback.shared.showsVideo,
-                readabilityScrim: needsReadabilityScrim(width: side)
-            )
-            .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
+            // The cover stays mounted under the card: when the picture goes
+            // away the cover is in place before the card has faded, so the
+            // swap never flashes black. The cover's crown, mask and scrim
+            // give way to the blurred-sleeve backdrop behind.
+            let presents = VideoPlayback.shared.presents
+            ZStack(alignment: coverAlignment) {
+                HeroArtwork(
+                    entry: controller.current,
+                    canvasURL: controller.canvasURL,
+                    fallbackURL: controller.canvasFallbackURL,
+                    isPlaying: controller.isPlaying,
+                    canvasActive: !presents,
+                    readabilityScrim: needsReadabilityScrim(width: side)
+                )
+                .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
+                .opacity(presents || pictureMixing ? 0 : 1)
+                // Hiding follows the swap's spring; reappearing is instant,
+                // underneath the card that is still fading out.
+                .animation(
+                    presents
+                        ? (motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85))
+                        : nil,
+                    value: presents
+                )
+                .accessibilityHidden(presents)
+                if presents {
+                    VideoCard(horizontalInset: 12, controlsEnabled: controlsEnabled)
+                        .opacity(pictureMixing ? 0 : 1)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+                if coverAlignment == .center { PictureMixLayer(covering: $pictureMixing) }
+            }
             // Hero size is the actual viewport width, independent of the
             // remaining height above the controls.
             .frame(width: side, height: side)
+            .animation(
+                motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85),
+                value: presents
+            )
             .overlay(alignment: .top) {
-                if let caption = playbackOriginCaption {
+                if !presents, let caption = playbackOriginCaption {
                     Text(caption)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.92))
@@ -250,24 +280,65 @@ extension NowPlayingView {
                 BestPartPill()
                     .padding(.bottom, 16)
             }
+            .overlay {
+                if let notice = VideoPlayback.shared.notice {
+                    VideoNoticeCaption(notice: notice)
+                }
+            }
             .accessibilityLabel(controller.current?.title ?? String(localized: "Nothing playing"))
         } else {
-            VideoSurface(cornerRadius: 12, announcesLoading: true, presentation: .card) {
+            // The sleeve stays mounted under the card: when the picture goes
+            // away the sleeve is in place before the card has faded, so the
+            // swap never flashes black. The card takes the sleeve's place:
+            // the picture's own shape, spanning the player's width, centred
+            // where the sleeve sits.
+            let presents = VideoPlayback.shared.presents
+            ZStack(alignment: coverAlignment) {
                 SleeveArt(
                     entry: controller.current,
                     canvasURL: controller.canvasURL,
                     fallbackURL: controller.canvasFallbackURL,
                     isPlaying: controller.isPlaying,
-                    canvasActive: !VideoPlayback.shared.showsVideo,
+                    canvasActive: !presents,
                     side: side
                 )
+                .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
+                .opacity(presents || pictureMixing ? 0 : 1)
+                // Hiding follows the swap's spring; reappearing is instant,
+                // underneath the card that is still fading out.
+                .animation(
+                    presents
+                        ? (motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85))
+                        : nil,
+                    value: presents
+                )
+                .accessibilityHidden(presents)
+                if presents {
+                    VideoCard(horizontalInset: 12, controlsEnabled: controlsEnabled)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(height: side)
+                        .opacity(pictureMixing ? 0 : 1)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+                if coverAlignment == .center {
+                    PictureMixLayer(cover: .init(radius: 12), covering: $pictureMixing)
+                        .frame(height: side)
+                }
             }
-            .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
+            .animation(
+                motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.85),
+                value: presents
+            )
             .padding(.top, 12)
             .padding(.bottom, 20)
             .overlay(alignment: .bottom) {
                 BestPartPill()
                     .padding(.bottom, 28)
+            }
+            .overlay {
+                if let notice = VideoPlayback.shared.notice {
+                    VideoNoticeCaption(notice: notice)
+                }
             }
             .accessibilityLabel(controller.current?.title ?? String(localized: "Nothing playing"))
         }

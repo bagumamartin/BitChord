@@ -175,6 +175,7 @@ struct AudioPipelineSheet: View {
                 .presentationDragIndicator(.visible)
                 #endif
         }
+        .modifier(ReadsLiveStats())
     }
 
     // MARK: - Stage building blocks
@@ -706,6 +707,7 @@ struct PlaybackDiagnosticsSheet: View {
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 380)
         #endif
+        .modifier(ReadsLiveStats())
     }
 
     private var diagnosticsSection: some View {
@@ -1107,3 +1109,14 @@ private struct SystemRoutePickerView: NSViewRepresentable {
     func updateNSView(_ nsView: AVRoutePickerView, context: Context) {}
 }
 #endif
+
+/// Keeps the engine's figures moving while a view that shows them is open.
+private struct ReadsLiveStats: ViewModifier {
+    @Environment(PlaybackController.self) private var controller
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { controller.liveStatsReaders += 1 }
+            .onDisappear { controller.liveStatsReaders = max(0, controller.liveStatsReaders - 1) }
+    }
+}

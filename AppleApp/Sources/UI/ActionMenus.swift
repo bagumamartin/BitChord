@@ -228,6 +228,7 @@ struct NowPlayingMorePopover: View {
     @Binding var showLyricsOffset: Bool
     @Binding var showPipeline: Bool
     @Binding var showOutputDevice: Bool
+    @Binding var showMixView: Bool
 
     @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
@@ -415,6 +416,13 @@ struct NowPlayingMorePopover: View {
                     .padding(.leading, 14)
                 }
 
+                // The same popup "Mixing" opens mid-blend, on the transition
+                // still to come.
+                if controller.automixEnabled {
+                    popoverRow("Automix overview", systemImage: "waveform") {
+                        DispatchQueue.main.async { showMixView = true }
+                    }
+                }
                 popoverRow("Speed & Pitch…", systemImage: "gauge.with.needle") {
                     DispatchQueue.main.async { showSpeedPitch = true }
                 }
@@ -580,6 +588,7 @@ struct NowPlayingMoreMenuContent: View {
     @Binding var showLyricsOffset: Bool
     @Binding var showPipeline: Bool
     @Binding var showOutputDevice: Bool
+    @Binding var showMixView: Bool
 
     @Environment(PlaybackController.self) private var controller
     @Environment(AuthController.self) private var auth
@@ -701,6 +710,13 @@ struct NowPlayingMoreMenuContent: View {
             toast.showTrackLog(entry)
         }
         SleepTimerMenu()
+        // The same popup "Mixing" opens mid-blend, on the transition still to
+        // come.
+        if controller.automixEnabled {
+            Button("Automix overview", systemImage: "waveform") {
+                DispatchQueue.main.async { showMixView = true }
+            }
+        }
         Button("Speed & Pitch…", systemImage: "gauge.with.needle") {
             DispatchQueue.main.async { showSpeedPitch = true }
         }

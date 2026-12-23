@@ -99,6 +99,9 @@ final class UbiquitousLyricsChoiceStore: LyricsChoiceStore, @unchecked Sendable 
     private let cloud: NSUbiquitousKeyValueStore
     private let key: String
     private var observer: NSObjectProtocol?
+    /// The iCloud snapshot the local store already holds, so asking for a song's
+    /// choice doesn't merge and rewrite both lists again.
+    private let merged = OSAllocatedUnfairLock<Data?>(initialState: nil)
 
     init(
         defaults: UserDefaults = .standard,
@@ -142,7 +145,10 @@ final class UbiquitousLyricsChoiceStore: LyricsChoiceStore, @unchecked Sendable 
 
     private func synchronizeSnapshots(preferLocal: Bool) {
         let cloudData = cloud.object(forKey: key) as? Data
-        guard let data = local.merge(with: cloudData, preferLocal: preferLocal), data != cloudData else { return }
+        if !preferLocal, let cloudData, merged.withLock({ $0 == cloudData }) { return }
+        guard let data = local.merge(with: cloudData, preferLocal: preferLocal) else { return }
+        merged.withLock { $0 = data }
+        guard data != cloudData else { return }
         cloud.set(data, forKey: key)
         cloud.synchronize()
     }

@@ -1,4 +1,10 @@
 import SwiftUI
+import QuartzCore
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// One line that crawls in place, only when it is too long for its width.
 ///
@@ -10,12 +16,10 @@ import SwiftUI
 /// five seconds. The line fades out at its end while it overflows, and at its
 /// start while it is away from its resting place.
 ///
-/// Each pass is a single linear Core Animation driven by `.task(id:)`, never a
-/// per-frame timer. Non-overflowing text renders a plain static copy with no
-/// offset animation at all, and every reset increments `trackEpoch` under a
-/// disabled-animation transaction so an interrupted linear pass (for example
-/// during a sheet zoom transition) can never leave an additive animation
-/// sliding the title or artist in from the right.
+/// The crawl is a picture of the line moved by Core Animation. Moved by SwiftUI
+/// it was worked out in the app for every frame, with the layout of the whole
+/// window each time: a quarter of a core for a title. The words themselves stay
+/// in place, unseen, for taps and VoiceOver.
 struct Marquee<Content: View>: View {
     var enabled = true
     var startDelay: Double = 0
@@ -24,24 +28,9 @@ struct Marquee<Content: View>: View {
 
     @State private var contentWidth: CGFloat = 0
     @State private var boxWidth: CGFloat = 0
-    @State private var offset: CGFloat = 0
-    @State private var crawling = false
-    @State private var trackEpoch = 0
-
-    private static var gap: CGFloat { 48 }
-    private static var speed: CGFloat { 26 }
-    private static var initialRest: Double { 2.0 }
-    private static var rest: Double { 5.0 }
-    private static var fade: CGFloat { 20 }
 
     private var overflowing: Bool { boxWidth > 0 && contentWidth > boxWidth + 1.0 }
     private var crawls: Bool { enabled && overflowing }
-    private var travel: CGFloat { contentWidth + Self.gap }
-    private var passDuration: Double { max(0.4, Double(travel / Self.speed)) }
-
-    private var crawlKey: String {
-        "\(crawls)-\(Int(contentWidth.rounded()))-\(Int(boxWidth.rounded()))-\(Int((startDelay * 10).rounded()))"
-    }
 
     var body: some View {
         content
@@ -56,19 +45,17 @@ struct Marquee<Content: View>: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boxWidth = $0 }
             .transaction { $0.animation = nil }
             .overlay(alignment: .leading) {
-                if crawls {
-                    HStack(spacing: Self.gap) {
-                        content.fixedSize()
-                        content.fixedSize()
-                    }
-                    .id(trackEpoch)
-                    .offset(x: offset)
+                content
+                    .fixedSize()
+                    // Clear rather than hidden: still there for a tap.
+                    .colorMultiply(crawls ? .clear : .white)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .mask(fadeMask(away: crawling))
-                } else {
-                    content
-                        .fixedSize()
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            .overlay {
+                if crawls {
+                    CrawlingLine(content: AnyView(content.fixedSize()), startDelay: startDelay)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .animation(nil, value: contentWidth)
@@ -77,53 +64,196 @@ struct Marquee<Content: View>: View {
             .onChange(of: crawls, initial: true) { _, now in
                 onOverflowChange(now)
             }
-            .task(id: crawlKey) {
-                resetImmediately()
-                guard crawls else { return }
-                do {
-                    try await Task.sleep(for: .seconds(Self.initialRest + max(0, startDelay)))
-                    while !Task.isCancelled {
-                        guard crawls else { return }
-                        let distance = travel
-                        let duration = passDuration
-                        crawling = true
-                        withAnimation(.linear(duration: duration)) {
-                            offset = -distance
-                        }
-                        try await Task.sleep(for: .seconds(duration))
-                        resetImmediately()
-                        try await Task.sleep(for: .seconds(Self.rest))
-                    }
-                } catch {
-                    resetImmediately()
-                }
-            }
+    }
+}
+
+#if os(iOS)
+private typealias CrawlRepresentable = UIViewRepresentable
+private typealias CrawlBase = UIView
+#else
+private typealias CrawlRepresentable = NSViewRepresentable
+private typealias CrawlBase = NSView
+#endif
+
+private struct CrawlingLine: CrawlRepresentable {
+    let content: AnyView
+    let startDelay: Double
+    @Environment(\.displayScale) private var scale
+    @Environment(\.layoutDirection) private var direction
+
+    private func apply(_ view: CrawlView) {
+        view.content = content
+        view.show(startDelay: startDelay, scale: scale, mirrored: direction == .rightToLeft)
     }
 
-    private func resetImmediately() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            crawling = false
-            offset = 0
-            trackEpoch &+= 1
+    #if os(iOS)
+    func makeUIView(context: Context) -> CrawlView { CrawlView() }
+    func updateUIView(_ view: CrawlView, context: Context) { apply(view) }
+    static func dismantleUIView(_ view: CrawlView, coordinator: ()) { view.stop() }
+    #else
+    func makeNSView(context: Context) -> CrawlView { CrawlView() }
+    func updateNSView(_ view: CrawlView, context: Context) { apply(view) }
+    static func dismantleNSView(_ view: CrawlView, coordinator: ()) { view.stop() }
+    #endif
+}
+
+private final class CrawlView: CrawlBase {
+    private static let gap: CGFloat = 48
+    private static let speed: CGFloat = 26
+    private static let initialRest = 2.0
+    private static let rest = 5.0
+    private static let fade: CGFloat = 20
+    /// Room either side of the picture for a shadow.
+    private static let margin: CGFloat = 8
+
+    var content = AnyView(EmptyView())
+    private let track = CALayer()
+    private let copies = [CALayer(), CALayer()]
+    private let edges = CAGradientLayer()
+    private var startDelay = 0.0
+    private var scale: CGFloat = 2
+    private var mirrored = false
+    private var lineWidth: CGFloat = 0
+    private var shownSize = CGSize.zero
+    private var passes: Task<Void, Never>?
+
+    init() {
+        super.init(frame: .zero)
+        #if os(iOS)
+        isUserInteractionEnabled = false
+        let root = layer
+        #else
+        wantsLayer = true
+        let root = layer!
+        #endif
+        track.anchorPoint = .zero
+        copies.forEach { track.addSublayer($0) }
+        root.addSublayer(track)
+        edges.startPoint = CGPoint(x: 0, y: 0.5)
+        edges.endPoint = CGPoint(x: 1, y: 0.5)
+        root.mask = edges
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func show(startDelay: Double, scale: CGFloat, mirrored: Bool) {
+        let changed = self.startDelay != startDelay || self.scale != scale || self.mirrored != mirrored
+        self.startDelay = startDelay
+        self.scale = scale
+        self.mirrored = mirrored
+        if changed, passes != nil { start() }
+    }
+
+    func stop() {
+        passes?.cancel()
+        passes = nil
+        track.removeAllAnimations()
+        edges.removeAllAnimations()
+    }
+
+    #if os(iOS)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        sizeChanged()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        windowChanged()
+    }
+    #else
+    override func layout() {
+        super.layout()
+        sizeChanged()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowChanged()
+    }
+    #endif
+
+    private func windowChanged() {
+        if window == nil { stop() } else if bounds.width > 0 { start() }
+    }
+
+    private func sizeChanged() {
+        guard bounds.size != shownSize, window != nil, bounds.width > 0 else { return }
+        start()
+    }
+
+    /// Back to rest, then a pass at a time. One at a time rather than a loop
+    /// that never ends, so nothing on screen is animating during a rest.
+    private func start() {
+        stop()
+        shownSize = bounds.size
+        draw()
+        passes = Task { [weak self, startDelay] in
+            var wait = Self.initialRest + max(0, startDelay)
+            while true {
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                guard let duration = self?.crawl() else { return }
+                do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+                wait = Self.rest
+            }
         }
     }
 
-    @ViewBuilder
-    private func fadeMask(away: Bool) -> some View {
-        if overflowing {
-            HStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(away ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: Self.fade)
-                    .animation(.easeInOut(duration: 0.3), value: away)
-                Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: Self.fade)
-            }
-        } else {
-            Rectangle()
+    private func draw() {
+        let margin = Self.margin
+        let renderer = ImageRenderer(content: content.padding(.horizontal, margin))
+        renderer.scale = scale
+        guard let picture = renderer.cgImage else { return }
+        let size = CGSize(width: CGFloat(picture.width) / scale, height: CGFloat(picture.height) / scale)
+        lineWidth = size.width - margin * 2
+        let step = lineWidth + Self.gap
+        let first = mirrored ? bounds.width - lineWidth : 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        track.position = .zero
+        for (index, copy) in copies.enumerated() {
+            copy.contents = picture
+            copy.contentsScale = scale
+            let x = first + CGFloat(index) * (mirrored ? -step : step) - margin
+            copy.frame = CGRect(x: x, y: ((bounds.height - size.height) / 2 * scale).rounded() / scale,
+                                width: size.width, height: size.height)
         }
+        edges.frame = bounds
+        let near = min(0.5, Self.fade / max(1, bounds.width))
+        edges.locations = [0, near, 1 - near, 1].map { NSNumber(value: Double($0)) }
+        edges.colors = shades(away: false)
+        CATransaction.commit()
+    }
+
+    /// Clear at the end it runs off, and at its start too while it is away.
+    private func shades(away: Bool) -> [CGColor] {
+        let solid = CGColor(gray: 0, alpha: 1)
+        let clear = CGColor(gray: 0, alpha: 0)
+        let ends = [away ? clear : solid, solid, solid, clear]
+        return mirrored ? ends.reversed() : ends
+    }
+
+    private func crawl() -> Double? {
+        guard window != nil, lineWidth > 0 else { return nil }
+        // Drawn again for each pass, in case the words changed colour.
+        draw()
+        let distance = lineWidth + Self.gap
+        let duration = max(0.4, Double(distance / Self.speed))
+
+        let slide = CABasicAnimation(keyPath: "position.x")
+        slide.fromValue = 0
+        slide.toValue = mirrored ? distance : -distance
+        slide.duration = duration
+        slide.timingFunction = CAMediaTimingFunction(name: .linear)
+        track.add(slide, forKey: "crawl")
+
+        let turn = min(0.3, duration / 4)
+        let shade = CAKeyframeAnimation(keyPath: "colors")
+        shade.values = [shades(away: false), shades(away: true), shades(away: true), shades(away: false)]
+        shade.keyTimes = [0, turn / duration, 1 - turn / duration, 1].map { NSNumber(value: $0) }
+        shade.duration = duration
+        edges.add(shade, forKey: "crawl")
+        return duration
     }
 }
 

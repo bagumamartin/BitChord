@@ -100,11 +100,13 @@ final class FeedLoader {
                 if source == .home { chips = result.chips ?? [] }
                 if let recap = result.recap, !recap.isEmpty {
                     self.recap = recap
+                    RecapStore.noteSeen(recap)
                     sawRecap = true
                 }
                 if !result.shelves.isEmpty {
                     mergeProgressive(result.shelves, into: &snapshot)
                     phase = .loaded(snapshot)
+                    MemoryRelief.soon(after: 8)
                     Task { await LaunchReadiness.shared.contentAppeared() }
                     if first {
                         PlaybackDebugLog.shared.record("\(pageName) first content: \(started.duration(to: .now))")
@@ -763,7 +765,7 @@ struct ShelfCardTap<Content: View>: View {
         } label: {
             content
                 .overlay(alignment: .topLeading) {
-                    if controller.current?.id == videoId && controller.isBuffering {
+                    if controller.marks.role(videoId) == .buffering {
                         ProgressView()
                             .controlSize(.small)
                             .padding(8)
@@ -776,8 +778,8 @@ struct ShelfCardTap<Content: View>: View {
 
 /// The now-playing accent a shelf card shows when this card is the track
 /// playing: the bars sit on a black pill at the artwork's foot, upstream's
-/// search-badge style, and the caller tints the title. Nothing moves for a
-/// paused current track — the tint alone says which card it is.
+/// search-badge style, and the caller tints the title. They stand still for a
+/// paused track.
 struct NowPlayingCardAccent: ViewModifier {
     let isCurrent: Bool
     let isPlaying: Bool
@@ -785,8 +787,8 @@ struct NowPlayingCardAccent: ViewModifier {
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .bottomLeading) {
-                if isCurrent, isPlaying {
-                    PlayingBars(color: .white)
+                if isCurrent {
+                    PlayingBars(color: .white, moving: isPlaying)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
                         .background(.black.opacity(0.52), in: Capsule())
@@ -837,7 +839,7 @@ struct ShelfCardView: View {
                     .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
                     .modifier(NowPlayingCardAccent(
                         isCurrent: isCurrentTrack,
-                        isPlaying: controller.isPlaying
+                        isPlaying: controller.marks.role(card.videoId) == .playing
                     ))
                 if isPinned {
                     Image(systemName: "pin.fill")
@@ -881,8 +883,7 @@ struct ShelfCardView: View {
 
     /// Whether this card is the track loaded in the player right now.
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 }
 
@@ -909,8 +910,7 @@ struct ShelfTrackRow: View {
 
     /// Whether this row is the track loaded in the player right now.
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -922,7 +922,7 @@ struct ShelfTrackRow: View {
                         .clipShape(.rect(cornerRadius: 7, style: .continuous))
                         .modifier(NowPlayingCardAccent(
                             isCurrent: isCurrentTrack,
-                            isPlaying: controller.isPlaying
+                            isPlaying: controller.marks.role(card.videoId) == .playing
                         ))
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
@@ -946,7 +946,7 @@ struct ShelfTrackRow: View {
                 .contentShape(.rect)
             }
 
-            Menu { ShelfCardActionButtons(card: card) } label: {
+            LazyMenu { ShelfCardActionButtons(card: card) } label: {
                 Image(systemName: "ellipsis")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -988,8 +988,7 @@ struct ShelfVideoCard: View {
 
     /// Whether this card is the track loaded in the player right now.
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -1001,7 +1000,7 @@ struct ShelfVideoCard: View {
                     .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
                     .modifier(NowPlayingCardAccent(
                         isCurrent: isCurrentTrack,
-                        isPlaying: controller.isPlaying
+                        isPlaying: controller.marks.role(card.videoId) == .playing
                     ))
                 HStack(spacing: 4) {
                     Text(card.title)
@@ -1121,8 +1120,7 @@ struct HeroCard: View {
 
     /// Whether this card is the track loaded in the player right now.
     private var isCurrentTrack: Bool {
-        guard let videoId = card.videoId, !videoId.isEmpty else { return false }
-        return controller.current?.id == videoId
+        controller.marks.role(card.videoId) != .idle
     }
 
     var body: some View {
@@ -1160,7 +1158,7 @@ struct HeroCard: View {
             // of the tile, and the gradient would grey it out from beneath.
             .modifier(NowPlayingCardAccent(
                 isCurrent: isCurrentTrack,
-                isPlaying: controller.isPlaying
+                isPlaying: controller.marks.role(card.videoId) == .playing
             ))
             .clipShape(.rect(cornerRadius: 18, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
@@ -1232,8 +1230,6 @@ struct HomeFeedContent: View {
     let topPicks: [TopPick]
     let topPicksLoading: Bool
     let listenerName: String?
-    /// YouTube Music's real "Your Recap", when the account has one.
-    var recap: RecapPage? = nil
     var inset: CGFloat = 24
 
     @Environment(PlaybackController.self) private var controller
@@ -1256,9 +1252,6 @@ struct HomeFeedContent: View {
         )
 
         VStack(alignment: .leading, spacing: Theme.Metrics.sectionSpacing) {
-            if let recap, !recap.isEmpty {
-                HomeRecapFeature(recap: recap)
-            }
             ForEach(arranged) { section in
                 sectionView(for: section, speedDialKey: speedDialKey)
             }
