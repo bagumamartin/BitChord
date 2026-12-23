@@ -141,7 +141,7 @@ object InnertubeParser {
         if (title.isBlank()) return null
         val subtitle = columns.getOrNull(1)
             .o("musicResponsiveListItemFlexColumnRenderer").o("text").runs()
-        if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
+        if (PageWords.mentionsVideo(title) || PageWords.mentionsVideo(subtitle)) return null
 
         return BrowseItem(
             browseId = browseId,
@@ -188,12 +188,10 @@ object InnertubeParser {
                 column.o("musicResponsiveListItemFixedColumnRenderer")
                     .o("text").runs().takeIf { it.matches(DURATION) }
             }
-        val rowType = parts.firstOrNull { it.lowercase() in TYPE_WORDS }?.lowercase()
+        val rowType = parts.firstOrNull()?.let(PageWords::kind)
         // A track row on an album lists its play count where a search row
         // lists the artist, so a segment that reads as a tally is no credit.
-        val artist = parts.firstOrNull {
-            !it.matches(DURATION) && it.lowercase() !in TYPE_WORDS && !it.matches(TALLY)
-        }
+        val artist = creditIn(parts)
 
         // The artist/album names in the subtitle carry browse endpoints; pull
         // them out so rows know where their pages are.
@@ -234,7 +232,60 @@ object InnertubeParser {
             setVideoId = renderer.o("playlistItemData").s("playlistSetVideoId"),
             isVideo = rowType == "video" || (videoType ?: thumbnails.isNotSquare()),
             isExplicit = renderer.hasExplicitBadge(),
+            // The "Remove from history" feedback token on a history row's menu.
+            feedbackToken = extractFeedbackToken(renderer),
         )
+    }
+
+    /**
+     * The "Remove from history" feedback token on a history row's menu, or
+     * null. Only accepts items with icon type REMOVE_FROM_HISTORY or DELETE.
+     * Port of upstream's `extractFeedbackToken`.
+     */
+    private fun extractFeedbackToken(renderer: JsonObject): String? {
+        val items = renderer.o("menu")?.o("menuRenderer")?.a("items") ?: return null
+
+        for (item in items) {
+            val rendererKey = (item as? JsonObject)?.keys?.firstOrNull() ?: continue
+            // Skip toggle items (like, dislike, library add/remove, etc.)
+            if (rendererKey == "toggleMenuServiceItemRenderer") continue
+
+            val service = item.o("menuServiceItemRenderer") ?: continue
+
+            // Check icon type — accept both the old DELETE and the current REMOVE_FROM_HISTORY.
+            val iconType = service.o("icon")?.s("iconType")
+                ?: service.o("defaultIcon")?.s("iconType")
+            if (iconType != "DELETE" && iconType != "REMOVE_FROM_HISTORY") continue
+
+            // Find the token at any depth inside this item's subtree.
+            return findFeedbackTokenInSubtree(service)
+        }
+
+        return null
+    }
+
+    /**
+     * Search [root]'s subtree for a `feedbackEndpoint.feedbackToken` string
+     * at any depth. JSON trees have no cycles, so unbounded recursion is safe.
+     */
+    private fun findFeedbackTokenInSubtree(root: JsonElement?): String? {
+        if (root == null) return null
+        if (root is JsonObject) {
+            val fe = root["feedbackEndpoint"] as? JsonObject ?: let {
+                for (value in root.values) {
+                    findFeedbackTokenInSubtree(value)?.let { return it }
+                }
+                return null
+            }
+            val token = fe["feedbackToken"] as? JsonPrimitive ?: return null
+            return token.contentOrNull?.takeIf { it.isNotBlank() }
+        }
+        if (root is JsonArray) {
+            for (element in root) {
+                findFeedbackTokenInSubtree(element)?.let { return it }
+            }
+        }
+        return null
     }
 
     /** The artist / album pages a run list links out to, and their names. */
@@ -282,15 +333,15 @@ object InnertubeParser {
         val parts = lines.flatMap { line ->
             line.joinToString("") { it.s("text").orEmpty() }.split(" • ").map(String::trim)
         }
-        if (parts.none { it.lowercase() in RELEASE_WORDS }) return Credits()
+        if (parts.none(PageWords::isRelease)) return Credits()
 
         val credits = creditsOf(lines.flatten())
         if (credits.artistName?.isNotBlank() == true) return credits
         // An artist YouTube has no page for is named in the same line
         // without a link to follow, leaving the name as the only lead.
         val name = parts.firstOrNull {
-            it.isNotBlank() && it.lowercase() !in TYPE_WORDS && !it.matches(TALLY) &&
-                !it.matches(YEAR) && !it.matches(DURATION)
+            it.isNotBlank() && PageWords.kind(it) == null && !PageWords.isTally(it) &&
+                !PageWords.isYear(it) && !it.matches(DURATION)
         }
         return credits.copy(artistName = name)
     }
@@ -691,7 +742,7 @@ object InnertubeParser {
         // A shelf billed as videos ("Video charts", "Recommended music videos")
         // keeps the videos it can play and loses the video compilations, which
         // open onto pages with nothing on them.
-        val items = if (VIDEO_WORD.containsMatchIn(title)) parsed.filter { it.videoId != null } else parsed
+        val items = if (PageWords.mentionsVideo(title)) parsed.filter { it.videoId != null } else parsed
         if (items.isEmpty()) return null
         val shelfTitle = title.ifBlank { "For you" }
         val fromList = contents.firstOrNull().o("musicResponsiveListItemRenderer") != null
@@ -845,7 +896,7 @@ object InnertubeParser {
             !resolvedBrowseId.startsWith("PL") &&
             !resolvedBrowseId.startsWith("MPRE") &&
             !resolvedBrowseId.startsWith("UC") &&
-            (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle))
+            (PageWords.mentionsVideo(title) || PageWords.mentionsVideo(subtitle))
         ) {
             return null
         }
@@ -1141,7 +1192,9 @@ object InnertubeParser {
                 albumName = credits.albumName,
                 // A catalogue track is credited "Artist • Album • Year"; the
                 // matching music video is "Artist • 417M views • 2.4M likes".
-                isVideo = byline.any { it.contains("views", ignoreCase = true) },
+                // The byline only decides where YouTube states no type.
+                isVideo = renderer.musicVideoType().asVideoOrNull()
+                    ?: byline.any(PageWords::isTally),
                 isExplicit = renderer.hasExplicitBadge(),
             )
         }
@@ -1363,12 +1416,10 @@ object InnertubeParser {
         val subtitle = subtitleRuns.joinToString("") { it.s("text").orEmpty() }
         val parts = subtitle.split(" • ").filter { it.isNotBlank() }
         val duration = parts.lastOrNull()?.takeIf { it.matches(DURATION) }
-        val rowType = parts.firstOrNull { it.lowercase() in TYPE_WORDS }?.lowercase()
+        val rowType = parts.firstOrNull()?.let(PageWords::kind)
         val credits = creditsOf(subtitleRuns)
         val creditedArtists = artistNamesFromRuns(subtitleRuns)
-        val artist = parts.firstOrNull {
-            !it.matches(DURATION) && it.lowercase() !in TYPE_WORDS && !it.matches(TALLY)
-        }
+        val artist = creditIn(parts)
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
 
@@ -1432,7 +1483,7 @@ object InnertubeParser {
         val subtitle = renderer.o("subtitle").runs()
         // A card whose own title or subtitle says "video" is a video, and the
         // mixed page is music-only.
-        if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
+        if (PageWords.mentionsVideo(title) || PageWords.mentionsVideo(subtitle)) return null
         return BrowseItem(
             browseId = browseId,
             title = title,
@@ -1478,9 +1529,16 @@ object InnertubeParser {
      */
     fun artistFromSubtitle(subtitle: String): String {
         val parts = subtitle.split(" • ").map(String::trim).filter { it.isNotBlank() }
-        return parts.firstOrNull {
-            it.lowercase() !in TYPE_WORDS && !it.matches(TALLY) && !it.matches(DURATION)
-        } ?: subtitle
+        return creditIn(parts) ?: subtitle
+    }
+
+    /**
+     * The first segment that can be a name. The kind of row ("Song") is only
+     * ever the first one, so an artist called "Film" further along is kept.
+     */
+    private fun creditIn(parts: List<String>): String? {
+        val afterKind = if (parts.firstOrNull()?.let(PageWords::kind) != null) parts.drop(1) else parts
+        return afterKind.firstOrNull { !it.matches(DURATION) && !PageWords.isTally(it) }
     }
 
     private fun browseTypeOf(pageType: String): BrowseType = when {
@@ -1489,17 +1547,6 @@ object InnertubeParser {
         "ARTIST" in pageType -> BrowseType.ARTIST
         else -> BrowseType.OTHER
     }
-
-    private val TALLY = Regex(
-        """[\d.,]+\s*[KMB]?\s+(plays|views|likes|songs|tracks|subscribers|""" +
-            """hours?|minutes?|seconds?)\b.*""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val TYPE_WORDS = setOf(
-        "song", "video", "album", "single", "ep", "artist",
-        "playlist", "podcast", "episode",
-    )
-    private val VIDEO_WORD = Regex("""\bvideos?\b""", RegexOption.IGNORE_CASE)
 
     /**
      * Whether this element carries an explicit-content badge, or null if it says
@@ -1529,8 +1576,6 @@ object InnertubeParser {
         }
         return if (explicit) true else null
     }
-    private val YEAR = Regex("""\d{4}""")
-    private val RELEASE_WORDS = setOf("album", "single", "ep")
     private val HEADER_RENDERERS = listOf(
         "musicResponsiveHeaderRenderer",
         "musicDetailHeaderRenderer",

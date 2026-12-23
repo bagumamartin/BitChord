@@ -38,6 +38,12 @@ data class Song(
     /** File path for local device tracks (Apple: a plain path or bookmark-resolved URL). */
     val localPath: String? = null,
     val sourceQuality: String? = null,
+    /**
+     * Opaque feedback token minted per row by YouTube, used to remove this
+     * entry from the account's listening history. Null on non-history rows
+     * (search results, library, etc.). Port of upstream's `Song.feedbackToken`.
+     */
+    val feedbackToken: String? = null,
 )
 
 /**

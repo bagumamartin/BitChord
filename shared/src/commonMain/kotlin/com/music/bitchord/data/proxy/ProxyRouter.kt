@@ -46,18 +46,18 @@ sealed interface ProxyDecision {
  *  - **Module script fetches and downloads (Swift `ModuleJsEngine`).**
  *    Enforced. The Swift `ProxyTransport` asks this table for the route via
  *    `SourceResolverBridge.proxyConfigFor` and vends a `URLSession` configured
- *    with `connectionProxyDictionary` for HTTP proxies. SOCKS5 routes fail
- *    closed — URLSession cannot speak SOCKS5 — and a broken route fails the
- *    call rather than connecting direct. Redirects are walked by hand so each
- *    hop re-consults the table.
+ *    with `connectionProxyDictionary` for HTTP proxies and with
+ *    Network.framework `proxyConfigurations` (a SOCKSv5 `ProxyConfiguration`,
+ *    credentials applied, failover off) for SOCKS5 routes. A broken route
+ *    fails the call rather than connecting direct. Redirects are walked by
+ *    hand so each hop re-consults the table.
  *  - **Addon search/stream/manifest calls (Kotlin `AddonClient` over Ktor
  *    Darwin).** Enforced by [ProxyHttpClients]: every call — manifest, search,
  *    stream, each redirect hop, and the renewal transport — asks this table
  *    for its route and fetches through a dedicated Ktor Darwin client whose
  *    session carries that route's proxy dictionary, one client per distinct
  *    endpoint, mirroring the Swift `ProxyTransport`. A broken route throws
- *    before any connection is planned, a SOCKS5 route throws as unsupported,
- *    and only an explicit [ProxyDecision.Direct] takes the shared direct
+ *    before any connection is planned, and only an explicit [ProxyDecision.Direct] takes the shared direct
  *    client.
  *  - **The shared `Http` seam** (lyrics, WebDAV, InnerTube metadata, stream
  *    probes and downloads). Enforced. Every `Http.*` method and every direct
@@ -72,15 +72,25 @@ sealed interface ProxyDecision {
  *    per-URL client provider that production wires to [ProxyHttpClients].
  *  - **Swift URLSession users** (artwork, video chunks, updates, WebDAV
  *    uploads, canvas media, JioSaavn, SponsorBlock). Enforced by routing
- *    through `ProxyTransport.shared.session(for:)`.
+ *    through `ProxyTransport.shared.session(for:)` — HTTP and SOCKS5.
+ *  - **WebSocket connections.** The party socket and the Discord gateway are
+ *    enforced: their sessions come from `ProxyTransport.webSocketSession(for:)`,
+ *    which expresses an HTTP endpoint as an HTTP CONNECT proxy configuration
+ *    and a SOCKS5 endpoint as a SOCKSv5 one (`connectionProxyDictionary` is
+ *    not consulted for the upgrade). `ConnectSession` stays direct — it is
+ *    LAN-only by design.
+ *  - **File downloads** (`FileDownloadTransport`). Enforced per download: a
+ *    background `URLSession` takes its proxy as a whole-session configuration
+ *    fixed at creation, so a download whose route names a proxy runs on a
+ *    foreground session carrying that proxy (HTTP via
+ *    `connectionProxyDictionary`, SOCKS5 via `proxyConfigurations`); a direct
+ *    route keeps the background session, and a broken route throws rather
+ *    than connecting direct.
  *  - **The native decoder's ureq agent** (`native-core`). Enforced via
  *    `set_http_proxy`, pushed from the app layer when the global proxy changes.
- *  - **WebSocket connections** (party socket, Discord gateway, Connect). Not
- *    enforced — URLSession WebSocket tasks cannot take a
- *    `connectionProxyDictionary` for the handshake.
- *  - **Background file downloads** (`FileDownloadTransport`). Not enforced
- *    per-request — a background `URLSession` takes its proxy as a whole-session
- *    configuration fixed at creation time.
+ *    The agent builds with ureq's `socks-proxy` feature, so `socks5://` (local
+ *    DNS) and `socks5h://` (proxy-side DNS) URLs are honored;
+ *    `SourceResolverBridge.globalProxyUrl` hands over the latter.
  *  - **The thread-scoped `withSource`.** Not ported. It exists to attribute
  *    redirect hops inside a synchronous module fetch to one source; the Swift
  *    transport walks redirects explicitly and re-consults the table per hop,

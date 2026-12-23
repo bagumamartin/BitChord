@@ -204,8 +204,11 @@ object HomeBridge {
                 Innertube.checkSession(generation)
                 Innertube.ensureSessionScope()
                 if (Innertube.cookie == null) Innertube.ensureVisitorData()
+                // hl="en": the Swift side resolves mood categories by their
+                // English names and scores shelves against English scene words,
+                // so this one request keeps English while gl stays real.
                 val sections = InnertubeParser.parseMoodAndGenres(
-                    Innertube.browse("FEmusic_moods_and_genres")
+                    Innertube.browse("FEmusic_moods_and_genres", hl = "en")
                 )
                 check(sections.isNotEmpty()) { "No mood or genre categories" }
                 callback.onResult(
@@ -241,7 +244,9 @@ object HomeBridge {
             // generation), so they go as soon as a new one asks.
             moodGenreFlights.keys.removeAll { !it.startsWith("$generation:") }
             moodGenreFlights[key] ?: bridgeScope.async(start = CoroutineStart.LAZY) {
-                val shelves = InnertubeParser.parseHome(Innertube.browse(browseId, params))
+                // hl="en": MoodStation scores these shelves against English
+                // scene words; the real gl still rides along.
+                val shelves = InnertubeParser.parseHome(Innertube.browse(browseId, params, hl = "en"))
                 Innertube.checkSession(generation)
                 shelves
             }.also { moodGenreFlights[key] = it; it.start() }

@@ -111,6 +111,30 @@ object LibraryBridge {
         }
     }
 
+    /**
+     * The first page of Home or Mixed for You as it reads in English.
+     *
+     * YouTube tells an account's mixes apart, and marks its Listen again shelf,
+     * by title alone. The ids are the same in every language, so callers match
+     * on those and take only the names from here.
+     */
+    fun inEnglish(mixes: Boolean, callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.checkSession(generation)
+                Innertube.ensureSessionScope()
+                val page = Innertube.browse(if (mixes) MIXED_FOR_YOU else "FEmusic_home", hl = "en")
+                val grid = if (mixes) InnertubeParser.parseLibraryItems(page) else emptyList()
+                val shelves = if (grid.isEmpty()) InnertubeParser.parseHome(page) else listOf(HomeShelf("Mixes", grid))
+                Innertube.checkSession(generation)
+                callback.onResult(json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves)), null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: e.toString())
+            }
+        }
+    }
+
     fun library(callback: FeedCallback) {
         val generation = Innertube.sessionGeneration
         bridgeScope.launch {
