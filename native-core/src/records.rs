@@ -665,6 +665,18 @@ pub struct AlignmentSegmentRec {
     pub offset: f64,
 }
 
+/// Which stretches of a song its music video carries (see `picture`).
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct PictureMapRec {
+    pub stretches: Vec<AlignmentSegmentRec>,
+    pub exact: f64,
+    pub covered: f64,
+    pub correlation: f64,
+    pub confident: bool,
+    /// For a video the catalogue itself pairs with the song.
+    pub confident_if_paired: bool,
+}
+
 /// Where a song's moments fall in another upload of the same recording (see
 /// `align`). `confident` is the gate for laying a picture by it.
 #[derive(uniffi::Record, Debug, Clone)]
@@ -675,4 +687,25 @@ pub struct VersionAlignmentRec {
     pub minimum_window_similarity: f64,
     pub coverage: f64,
     pub confident: bool,
+}
+
+/// Where one lyric word is sung (see `lyric_fit`).
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct LyricWordFitRec {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// Zero is certain; NaN for a word with no letters to listen for.
+    pub confidence: f32,
+}
+
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct LyricFitRec {
+    pub words: Vec<LyricWordFitRec>,
+    /// How much later this recording runs than the lyric's own line times.
+    pub offset_ms: i64,
+    /// The share of lines that agree on that offset.
+    pub support: f32,
+    /// Whether the lyric's line times were followed.
+    pub guided: bool,
+    pub score: f32,
 }

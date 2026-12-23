@@ -1175,8 +1175,9 @@ impl PlayerEngine {
         duration_seconds: f64,
         headers: std::collections::HashMap<String, String>,
         target_rate: Option<u32>,
+        soon: bool,
     ) -> Option<crate::records::DecodedPcm> {
-        crate::api::decode_region_pcm_impl(&source, start_seconds, duration_seconds, &headers, target_rate)
+        crate::api::decode_region_pcm_impl(&source, start_seconds, duration_seconds, &headers, target_rate, soon)
             .ok()
     }
 
