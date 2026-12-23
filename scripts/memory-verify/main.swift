@@ -64,6 +64,8 @@ private final class Callback: EngineCallback, @unchecked Sendable {
             expect(writeTrackTags(path: path, title: title, artist: "Artist", album: "Album", artwork: index == 2 ? Data() : cover), "fixture tag write failed")
         }
         setenv("BITCHORD_LIBRARY_PATH", folder.path, 1)
+        // The fixture is a three-second tone, which "Hide Clips and Recordings" would hide.
+        PlatformSettings.shared.putBoolean(key: "filter_non_music_audio", value: false)
         let library = LocalLibrary()
         library.restore()
         await library.waitForScan()

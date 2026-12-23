@@ -33,6 +33,7 @@ xcrun swiftc -O -disable-sandbox -parse-as-library -module-cache-path "$work/mod
  "$repo/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" "$repo/AppleApp/Sources/App/GuardedHTTP.swift" "$work/DiskCache.swift" \
  "$repo/AppleApp/Sources/PlaybackSession/SecurityScopedResourceLease.swift" "$repo/AppleApp/Sources/PlaybackSession/LocalLibrary.swift" \
  "$repo/AppleApp/Sources/PlaybackSession/LocalTrackOrder.swift" \
+ "$repo/AppleApp/Sources/UI/Settings/LocalMusicEligibility.swift" \
  "$work/ModelPolicy.swift" \
  "$repo/scripts/memory-verify/main.swift"
 MEMORY_FIXTURE="$repo/native-core/tests/fixtures/seek-tone.m4a" "$work/verify"

@@ -11,10 +11,13 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
-        if urlsplit(self.path).path != "/video.mp4":
+        # Any .mp4 path serves the same fixture bytes: the two renditions of
+        # the master-playlist test are two URLs over one file.
+        if not urlsplit(self.path).path.endswith(".mp4"):
             self.send_error(404)
             return
         requested = self.headers.get("Range")
+        print(f"{time.monotonic():.3f} GET {self.path} Range={requested}", flush=True)
         first, last = 0, len(payload) - 1
         if requested:
             span = requested.removeprefix("bytes=").split("-")

@@ -150,9 +150,9 @@ private func until(_ check: () async -> Bool) async throws {
         expect(warm == a && state.get("requests") == 1, "prepared segment index still needed a network probe")
         _ = try await cache.index(source: source, headers: ["Authorization": "test-b"])
         expect(state.get("requests") == 2, "startup cache crossed credential boundaries")
-        for i in 0..<4 { _ = try await cache.index(source: source.appendingPathComponent("\(i)"), headers: [:]) }
+        for i in 0..<VideoIndexCache.capacity { _ = try await cache.index(source: source.appendingPathComponent("\(i)"), headers: [:]) }
         _ = try await cache.index(source: source, headers: ["Authorization": "test-a"])
-        expect(state.get("requests") == 7, "startup cache failed to evict old entries")
+        expect(state.get("requests") == VideoIndexCache.capacity + 3, "startup cache failed to evict old entries")
         let malformed = VideoIndexCache(fetch: { request in
             (Data([0,1,2]), HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: nil, headerFields: [:])!)
         })

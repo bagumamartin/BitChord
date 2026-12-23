@@ -28,6 +28,7 @@ xcrun swiftc -O -module-cache-path /tmp/bitchord-swift-module-cache -o "$bin" \
   "$repo/AppleApp/Sources/PlaybackSession/MusicAnalysisQueue.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/VideoAudioDownloader.swift" \
   "$repo/AppleApp/Sources/PlaybackSession/ProxyTransport.swift" \
+  "$repo/AppleApp/Sources/App/GuardedHTTP.swift" \
   "$repo/AppleApp/Sources/App/YouTubePlayerJs.swift" \
   "$repo/AppleApp/Sources/App/ApplePoTokenProvider.swift" \
   "$repo/AppleApp/Sources/App/InnertubeStreamResolver.swift" \

@@ -19,7 +19,13 @@ enum PlaybackController { enum RepeatMode: Int { case off, all, one } }
         precondition(restored.volume == 0, "Muted playback must remain muted after restart")
         precondition(restored.position == 137.25 && restored.repeatMode == .all && restored.shuffleEnabled)
         precondition(restored.tracks[0].isExplicit == false)
+        LastPlayed.savePosition(180.5, of: "track-0", defaults: defaults)
+        precondition(LastPlayed.load(defaults: defaults)!.position == 180.5, "The later place in the same song wins")
+        LastPlayed.savePosition(12, of: "another", defaults: defaults)
+        precondition(LastPlayed.load(defaults: defaults)!.position == 137.25, "Another song's place must not be applied")
+        LastPlayed.savePosition(180.5, of: "track-0", defaults: defaults)
         save([track(1, explicit: true)], volume: 0.4)
+        precondition(LastPlayed.load(defaults: defaults)!.position == 137.25, "A full save replaces the later place")
         precondition(LastPlayed.load(defaults: defaults)!.tracks[0].isExplicit == true)
         defaults.set(Data("broken json".utf8), forKey: key)
         restored = LastPlayed.load(defaults: defaults)!
