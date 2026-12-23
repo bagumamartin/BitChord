@@ -5,15 +5,15 @@
 # listeners are not offered it; nightly listeners opted in in Version &
 # Updates.
 #
-# Start it by pushing a tag (git tag nightly-v1.2.2 && git push origin
-# nightly-v1.2.2) or from the Actions tab. Before either, AppleApp/project.yml
-# must carry the version and a new build number, and release-notes/<version>.md
-# must exist on that commit.
+# Start it from the Nightly branch, in the Actions tab or with
+#   gh workflow run nightly.yml --ref Nightly -f version=1.2.2 -f mode=publish
+# and it makes the nightly-v1.2.2 tag itself. Do not push that tag: a run
+# started by a tag cannot use the build cache of the branch. Before starting,
+# AppleApp/project.yml must carry the version and a new build number, and
+# release-notes/<version>.md must exist on the branch.
 name: Nightly
 
 on:
-  push:
-    tags: ['nightly-v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
       version:
@@ -36,29 +36,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      skip: ${{ steps.exists.outputs.skip }}
-    steps:
-      - id: exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          if [[ "${{ github.event_name }}" == push ]] && gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "::notice::Release $TAG already exists; nothing to build."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  nightly:
-    needs: check
-    outputs:
       version: ${{ steps.version.outputs.version }}
-    if: needs.check.outputs.skip != 'true'
-    # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
-    runs-on: xcode-27
-    timeout-minutes: 180
     env:
-      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
-      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      VERSION: ${{ inputs.version }}
+      MODE: ${{ inputs.mode }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Normalise the version
@@ -72,13 +53,15 @@ jobs:
           echo "TAG=nightly-v$v" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Check the release inputs
         env:
           HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
         run: |
+          # Another branch would publish the wrong source and miss this one's build cache.
+          if [[ "$MODE" == publish && "$GITHUB_REF" != refs/heads/Nightly ]]; then
+            echo "::error::Publish a nightly from the Nightly branch, not $GITHUB_REF"; exit 1
+          fi
           [[ -f "release-notes/$VERSION.md" ]] || { echo "::error::release-notes/$VERSION.md is missing"; exit 1; }
           if [[ "$MODE" != build ]] && gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::GitHub release $TAG already exists"; exit 1
@@ -87,39 +70,43 @@ jobs:
             echo "::error::The SPARKLE_ED_PRIVATE_KEY secret is not set"; exit 1
           fi
 
+  build:
+    needs: check
+    uses: ./.github/workflows/apple-build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      nightly: true
+
+  nightly:
+    needs: [check, build]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: nightly-v${{ needs.check.outputs.version }}
+      MODE: ${{ inputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Select Xcode 27
         run: |
           xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
           [[ -n "$xcode" ]] || { echo "::error::This runner image has no Xcode 27"; ls -d /Applications/Xcode*.app; exit 1; }
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
-          # The Mix view is drawn with a Metal shader, and Xcode ships without the
-          # compiler for those.
-          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          brew install xcodegen
 
-      - uses: actions/setup-java@v4
+      - uses: actions/download-artifact@v4
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
+          pattern: part-*
+          path: build/release
+          merge-multiple: true
 
-      - name: Install Rust targets and tools
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
-          brew install xcodegen create-dmg
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.konan
-            ~/.cargo/registry
-            ~/.cargo/git
-            native-core/target
-          key: build-${{ runner.os }}-${{ hashFiles('native-core/Cargo.lock', '*.gradle.kts', 'shared/*.gradle.kts','gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: build-${{ runner.os }}-
-
-      - name: Build the nightly files
-        run: scripts/release-apple.sh "$VERSION" --nightly --output-dir build/release
+      - name: Write the manifest and checksums
+        run: scripts/release-apple.sh "$VERSION" --nightly --part finish --output-dir build/release
 
       - name: Keep the files as a workflow artifact
         uses: actions/upload-artifact@v4
@@ -131,12 +118,13 @@ jobs:
       - name: Create the prerelease
         if: env.MODE != 'build'
         run: |
+          scripts/release-body.sh "$TAG" "release-notes/$VERSION.md" build/release > "$RUNNER_TEMP/release-body.md"
           cd build/release
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
             --prerelease \
             --title "BitChord $VERSION (Nightly)" \
-            --notes-file "$GITHUB_WORKSPACE/release-notes/$VERSION.md" \
+            --notes-file "$RUNNER_TEMP/release-body.md" \
             BitChord-$VERSION-build*-ios-unsigned.ipa \
             BitChord-$VERSION-build*-mac-arm64.dmg \
             BitChord-$VERSION-build*-mac-intel.dmg \
@@ -148,6 +136,7 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           spm="$RUNNER_TEMP/spm"
+          (cd AppleApp && xcodegen generate --spec project.yml)
           xcodebuild -resolvePackageDependencies -project AppleApp/BitChord.xcodeproj -clonedSourcePackagesDirPath "$spm" >/dev/null
           export SPARKLE_GENERATE_APPCAST="$(find "$spm" -path '*/artifacts/sparkle/Sparkle/bin/generate_appcast' -type f -print -quit)"
           key="$RUNNER_TEMP/sparkle-ed-key"
@@ -177,25 +166,3 @@ jobs:
           git add appcast-nightly.xml appcast-nightly-intel.xml
           git commit -m "release: nightly appcast for $VERSION"
           git push origin main
-
-  # The runner above is Apple silicon and cannot open the Intel app, so a real
-  # Intel Mac does. Run the workflow in build mode first: this comes after
-  # publishing in the others.
-  intel-launch:
-    needs: nightly
-    # Not macos-15-intel: any SwiftUI Canvas aborts in Metal on its virtual GPU
-    # (actions/runner-images#15251), before the app itself is tested.
-    runs-on: macos-26-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: BitChord-nightly-${{ needs.nightly.outputs.version }}
-          path: build/release
-      - run: scripts/check-intel-launch.sh build/release/BitChord-*-mac-intel.dmg
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: intel-launch
-          path: build/intel-launch/

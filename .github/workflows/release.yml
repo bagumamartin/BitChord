@@ -39,6 +39,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.exists.outputs.skip }}
+      version: ${{ steps.version.outputs.version }}
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - id: exists
         env:
@@ -50,19 +55,6 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
-  release:
-    needs: check
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    if: needs.check.outputs.skip != 'true'
-    # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
-    runs-on: xcode-27
-    timeout-minutes: 180
-    env:
-      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
-      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
       - name: Normalise the version
         id: version
         run: |
@@ -73,10 +65,9 @@ jobs:
           echo "TAG=v$v" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Check the release inputs
+        if: steps.exists.outputs.skip != 'true'
         env:
           HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
         run: |
@@ -88,39 +79,43 @@ jobs:
             echo "::error::The SPARKLE_ED_PRIVATE_KEY secret is not set"; exit 1
           fi
 
+  build:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    uses: ./.github/workflows/apple-build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  release:
+    needs: [check, build]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: v${{ needs.check.outputs.version }}
+      MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Select Xcode 27
         run: |
           xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
           [[ -n "$xcode" ]] || { echo "::error::This runner image has no Xcode 27"; ls -d /Applications/Xcode*.app; exit 1; }
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
-          # The Mix view is drawn with a Metal shader, and Xcode ships without the
-          # compiler for those.
-          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          brew install xcodegen
 
-      - uses: actions/setup-java@v4
+      - uses: actions/download-artifact@v4
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
+          pattern: part-*
+          path: build/release
+          merge-multiple: true
 
-      - name: Install Rust targets and tools
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
-          brew install xcodegen create-dmg
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.konan
-            ~/.cargo/registry
-            ~/.cargo/git
-            native-core/target
-          key: build-${{ runner.os }}-${{ hashFiles('native-core/Cargo.lock', '*.gradle.kts', 'shared/*.gradle.kts','gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: build-${{ runner.os }}-
-
-      - name: Build the release files
-        run: scripts/release-apple.sh "$VERSION" --output-dir build/release
+      - name: Write the manifest and checksums
+        run: scripts/release-apple.sh "$VERSION" --part finish --output-dir build/release
 
       - name: Keep the files as a workflow artifact
         uses: actions/upload-artifact@v4
@@ -132,13 +127,14 @@ jobs:
       - name: Create the GitHub release
         if: env.MODE != 'build'
         run: |
+          scripts/release-body.sh "$TAG" "release-notes/$VERSION.md" build/release > "$RUNNER_TEMP/release-body.md"
           cd build/release
           flags=()
           [[ "$MODE" == draft ]] && flags+=(--draft)
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
             --title "BitChord $VERSION" \
-            --notes-file "$GITHUB_WORKSPACE/release-notes/$VERSION.md" \
+            --notes-file "$RUNNER_TEMP/release-body.md" \
             "${flags[@]}" \
             BitChord-$VERSION-build*-ios-unsigned.ipa \
             BitChord-$VERSION-build*-mac-arm64.dmg \
@@ -151,6 +147,7 @@ jobs:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           spm="$RUNNER_TEMP/spm"
+          (cd AppleApp && xcodegen generate --spec project.yml)
           xcodebuild -resolvePackageDependencies -project AppleApp/BitChord.xcodeproj -clonedSourcePackagesDirPath "$spm" >/dev/null
           export SPARKLE_GENERATE_APPCAST="$(find "$spm" -path '*/artifacts/sparkle/Sparkle/bin/generate_appcast' -type f -print -quit)"
           key="$RUNNER_TEMP/sparkle-ed-key"
@@ -166,25 +163,3 @@ jobs:
           git add appcast.xml appcast-intel.xml
           git commit -m "release: appcast for $VERSION"
           git push origin main
-
-  # The runner above is Apple silicon and cannot open the Intel app, so a real
-  # Intel Mac does. Run the workflow in build mode first: this comes after
-  # publishing in the others.
-  intel-launch:
-    needs: release
-    # Not macos-15-intel: any SwiftUI Canvas aborts in Metal on its virtual GPU
-    # (actions/runner-images#15251), before the app itself is tested.
-    runs-on: macos-26-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: BitChord-${{ needs.release.outputs.version }}
-          path: build/release
-      - run: scripts/check-intel-launch.sh build/release/BitChord-*-mac-intel.dmg
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: intel-launch
-          path: build/intel-launch/
