@@ -58,6 +58,10 @@ for signer in SignerApp.allCases where signer != .other {
     }
     check(signer.home != nil, "\(signer.rawValue) can be opened on its own")
 }
+let source = "https://bagumamartin.github.io/BitChord/nightly/source.json"
+for signer in [SignerApp.esign, .altStore, .sideStore, .feather] {
+    check(signer.addSource(source)?.absoluteString.hasSuffix(source) == true, "\(signer.rawValue) is given the channel's source")
+}
 check(SignerApp.other.install(ipa) == nil && SignerApp.other.home == nil, "Other has nothing to open")
 check(SignerApp.sideStore.install(URL(string: "https://example.com/BitChord.ipa")!) == nil, "a file from elsewhere is refused")
 check(SignerApp.guess(installed: [.esign, .sideStore], shortLived: true) == .sideStore, "a week-long signature points to SideStore")

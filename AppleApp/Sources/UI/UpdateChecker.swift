@@ -255,6 +255,7 @@ struct ReleaseInstallationView: View {
 #if os(iOS)
 struct IOSSourceInstaller: View {
     let ipa: URL?
+    var channel = UpdateChannel.current
     @AppStorage(SignerApp.key) private var signerName = SignerApp.esignReborn.rawValue
     @State private var copied = false
     @Environment(\.openURL) private var openURL
@@ -267,25 +268,26 @@ struct IOSSourceInstaller: View {
             ForEach(SignerApp.allCases) { Text($0.rawValue).tag($0.rawValue) }
         }
         .onChange(of: signerName) { failed = false }
+        .onChange(of: channel) { failed = false; copied = false }
         if let installURL = signer.install(ipa) {
             Button("Install with \(signerName)") {
                 openURL(installURL) { accepted in failed = !accepted }
             }
         }
-        if let url = signer.addSource {
+        if let url = signer.addSource(channel.source) {
             Button("Add Source to \(signerName)") {
                 openURL(url) { accepted in failed = !accepted }
             }
         }
         Button(copied ? "Source Address Copied" : "Copy Source Address") {
-            UIPasteboard.general.string = SignerApp.source
+            UIPasteboard.general.string = channel.source
             copied = true
         }
         if failed {
             Text("\(signerName) didn’t open. Copy the source address and add it there.")
                 .foregroundStyle(.secondary)
         }
-        Link("Installation Guide", destination: URL(string: "https://bagumamartin.github.io/BitChord/")!)
+        Link("Installation Guide", destination: URL(string: channel.installPage)!)
     }
 }
 #endif

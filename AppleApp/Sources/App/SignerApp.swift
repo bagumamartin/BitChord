@@ -11,7 +11,6 @@ enum SignerApp: String, CaseIterable, Identifiable {
     case other = "Other"
 
     static let key = "bitchord.signer"
-    static let source = "https://bagumamartin.github.io/BitChord/source.json"
 
     var id: String { rawValue }
 
@@ -45,12 +44,13 @@ enum SignerApp: String, CaseIterable, Identifiable {
         return URL(string: scheme + "://install?url=" + encoded)
     }
 
-    var addSource: URL? {
+    /// Opens the signer with a source to subscribe to; see `UpdateChannel.source`.
+    func addSource(_ source: String) -> URL? {
         switch self {
-        case .esign: URL(string: "esign://addsource?url=" + Self.source)
-        case .altStore: URL(string: "altstore://source?url=" + Self.source)
-        case .sideStore: URL(string: "sidestore://source?url=" + Self.source)
-        case .feather: URL(string: "feather://source/" + Self.source)
+        case .esign: URL(string: "esign://addsource?url=" + source)
+        case .altStore: URL(string: "altstore://source?url=" + source)
+        case .sideStore: URL(string: "sidestore://source?url=" + source)
+        case .feather: URL(string: "feather://source/" + source)
         case .esignReborn, .other: nil
         }
     }

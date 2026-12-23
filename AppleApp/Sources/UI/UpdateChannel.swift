@@ -43,6 +43,15 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
         #endif
     }
 
+    /// The page that installs this channel on an iPhone or iPad.
+    var installPage: String {
+        "https://bagumamartin.github.io/BitChord/" + (self == .nightly ? "nightly/" : "")
+    }
+
+    /// What a signing app subscribes to. It never offers the other channel's
+    /// builds, except that Nightly's offers a stable release that is newer.
+    var source: String { installPage + "source.json" }
+
     var label: String {
         switch self {
         case .stable: return String(localized: "Stable")

@@ -49,7 +49,7 @@ struct UpdatesSettingsPage: View {
                 if let newer {
                     ReleaseInstallationView(release: newer)
                 } else {
-                    IOSSourceInstaller(ipa: nil)
+                    IOSSourceInstaller(ipa: nil, channel: channel)
                 }
             }
             #else
