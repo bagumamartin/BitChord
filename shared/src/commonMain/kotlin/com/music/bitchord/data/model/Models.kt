@@ -322,6 +322,8 @@ data class DetailPage(
     val playlistOwned: Boolean? = null,
     /** Whether the release itself carries an explicit-content badge. */
     val isExplicit: Boolean? = null,
+    /** For the diagnostics log: what it took to get this page, when it took more than asking. */
+    val note: String? = null,
 )
 
 /** Channel id and current follow state from an artist header's subscribe button. */

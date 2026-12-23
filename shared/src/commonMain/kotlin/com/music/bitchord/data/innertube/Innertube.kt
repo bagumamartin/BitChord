@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.PlaylistPrivacy
+import com.music.bitchord.data.model.RecapPage
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -542,6 +543,42 @@ object Innertube {
             put("browseId", browseId)
             params?.let { put("params", it) }
         }
+
+    /**
+     * A playlist or album page, asked for again when YouTube answers with
+     * nothing in it.
+     *
+     * Some public playlists — the year's "Hits of" set that Recap offers among
+     * them — come back to a signed-in listener as a bare 200 with no page at
+     * all: no header, no songs, no error. The same request is then made as the
+     * same listener without naming a region, then naming the one they are all
+     * published in, and only then as the public page, which is the same list.
+     */
+    suspend fun browseCollection(
+        browseId: String,
+        params: String? = null,
+        /** Told what came back when it was not the page. */
+        note: (String) -> Unit = {},
+    ): JsonObject {
+        val first = browse(browseId, params)
+        if (!browseId.startsWith("VL") || InnertubeParser.hasCollection(first)) return first
+        note("came back empty (${first.keys.joinToString(",")}; ${InnertubeParser.outline(first)})")
+        val again: List<Pair<String, suspend () -> JsonObject>> = listOf(
+            "no region" to { postMusic("browse", sendRegion = false) { put("browseId", browseId); params?.let { put("params", it) } } },
+            "US" to { browse(browseId, params, gl = "US") },
+            "public" to { postMusic("browse", anonymous = true) { put("browseId", browseId); params?.let { put("params", it) } } },
+        )
+        for ((how, ask) in again) {
+            val response = try { ask() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                note("$how: ${e::class.simpleName}")
+                continue
+            }
+            val found = InnertubeParser.hasCollection(response)
+            note("$how: ${if (found) "found" else "empty"}")
+            if (found) return response
+        }
+        return first
+    }
 
     /**
      * The next page of a paged browse response — playlists come back roughly

@@ -7,7 +7,6 @@ struct RecapLibrarySection: View {
     var inset: CGFloat = 24
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
-    @Environment(PlaybackController.self) private var controller
     @State private var store = RecapStore.shared
     @State private var shelfWidth: CGFloat = 430
     @State private var storyEntry: RecapEntry?
@@ -21,8 +20,8 @@ struct RecapLibrarySection: View {
                 if !page.badges.isEmpty {
                     badgesShelf(page.badges)
                 }
-                if !page.popular.isEmpty {
-                    popularShelf(page.popular)
+                if let playlists = store.playlists, !playlists.row.isEmpty {
+                    popularShelf(playlists)
                 }
             }
         }
@@ -50,11 +49,7 @@ struct RecapLibrarySection: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
                     ForEach(page.recaps) { entry in
-                        RecapCardView(entry: entry, width: cardWidth, onOpen: {
-                            storyEntry = entry
-                        }, onPlay: {
-                            Task { await playRecap(entry) }
-                        })
+                        RecapCardView(entry: entry, width: cardWidth) { storyEntry = entry }
                         .environment(store)
                     }
                 }
@@ -62,13 +57,6 @@ struct RecapLibrarySection: View {
             }
             .contentMargins(.horizontal, inset, for: .scrollContent)
         }
-    }
-
-    private func playRecap(_ entry: RecapEntry) async {
-        guard let songs = try? await store.songs(for: entry) else { return }
-        let entries = songs.map { $0.asEntry(fallbackArt: entry.coverUrl) }
-        guard !entries.isEmpty else { return }
-        controller.play(entries, context: entry.title, contextID: entry.browseId)
     }
 
     /// The same for every card: a part of the next one shows at the edge.
@@ -79,14 +67,23 @@ struct RecapLibrarySection: View {
 
     // MARK: - YouTube Music playlists
 
-    private func popularShelf(_ cards: [ShelfCard]) -> some View {
+    private func popularShelf(_ playlists: RecapStore.YearPlaylists) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("YouTube Music playlists")
-                .font(Theme.Fonts.sectionTitle)
-                .padding(.horizontal, inset)
+            HStack(alignment: .firstTextBaseline) {
+                Text("YouTube Music playlists")
+                    .font(Theme.Fonts.sectionTitle)
+                Spacer()
+                if playlists.all.count > playlists.row.count {
+                    PushLink {
+                        ShelfCollectionView(shelf: FeedShelf(title: "YouTube Music playlists", items: playlists.all))
+                    } label: { ShowAllLabel() }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, inset)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: tileGap) {
-                    ForEach(cards) { ShelfCardView(card: $0, artworkSide: cardWidth) }
+                    ForEach(playlists.row) { ShelfCardView(card: $0, artworkSide: cardWidth) }
                 }
                 .padding(.vertical, 2)
             }

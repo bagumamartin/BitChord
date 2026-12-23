@@ -1154,6 +1154,27 @@ object InnertubeParser {
         )
     }
 
+    /** Whether a playlist or album page is there at all: its header, or its rows. */
+    fun hasCollection(root: JsonElement): Boolean =
+        parsePlaylistShelf(root) != null || parseBrowseHeader(root) != null || collectSongsDeep(root).isNotEmpty()
+
+    /** What a page is made of, by the names of its parts and nothing it says. */
+    fun outline(root: JsonElement): String {
+        val names = LinkedHashSet<String>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonObject -> node.forEach { (name, value) ->
+                    if (name.endsWith("Renderer") || name.endsWith("ViewModel") || name.endsWith("Action")) names += name
+                    walk(value)
+                }
+                is JsonArray -> node.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return names.take(24).joinToString(",")
+    }
+
     /**
      * The editorial blurb YouTube Music writes for a release or an artist —
      * "About the album" / "About the artist". Arrives as its own shelf

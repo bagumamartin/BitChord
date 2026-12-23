@@ -225,6 +225,15 @@ final class InnertubeDetail: Sendable {
                         // Log JSON for diagnostics then decode leniently
                         // print("[Detail] json \(json.prefix(500))")
                         let page = try JSONDecoder().decode(DetailPageModel.self, from: Data(json.utf8))
+                        if let note = try? JSONDecoder().decode(PageNote.self, from: Data(json.utf8)).note {
+                            PlaybackDebugLog.shared.record("page \(browseId): \(note)")
+                            // No page is not an empty one: it can be asked for
+                            // again, and nothing keeps it.
+                            if page.title.isEmpty, page.songs.isEmpty {
+                                cont.resume(throwing: DetailError(String(localized: "Couldn’t reach YouTube Music. Check your connection and try again.")))
+                                return
+                            }
+                        }
                         cont.resume(returning: page)
                     } catch {
                         print("[Detail] response could not be decoded")
@@ -276,6 +285,9 @@ final class InnertubeDetail: Sendable {
             })
         }
     }
+
+    /// What it took to get a page, when YouTube first answered with none.
+    private struct PageNote: Decodable { let note: String? }
 
     struct DetailError: Error, LocalizedError {
         let message: String

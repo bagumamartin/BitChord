@@ -2,19 +2,18 @@ import SwiftUI
 
 /// One Recap in the Library's "Your Recaps" shelf, as YouTube Music lays them
 /// out: a square of YouTube's artwork, every one the same size, the title and
-/// song count under it. A tap opens the story; the play button on the artwork
-/// starts the playlist.
+/// song count under it. The card opens the playlist, as any other card does;
+/// the play button on the artwork plays the Recap itself, the story.
 struct RecapCardView: View {
     let entry: RecapEntry
     let width: CGFloat
-    var onOpen: () -> Void
-    var onPlay: () -> Void
+    var onPlayStory: () -> Void
 
     var body: some View {
         // The card and its play button are siblings in a ZStack: a play tap
-        // must not also open the story.
+        // must not also open the playlist.
         ZStack(alignment: .topTrailing) {
-            Button(action: onOpen) {
+            PushLink(destination: DetailView(browseId: entry.browseId, initialTitle: entry.title)) {
                 VStack(alignment: .leading, spacing: 8) {
                     ArtworkView(url: entry.coverUrl, data: nil, side: width, fill: true)
                         .frame(width: width, height: width)
@@ -40,8 +39,9 @@ struct RecapCardView: View {
             }
             .buttonStyle(RecapCardPressStyle())
             .contextMenu { RecapCardActions(entry: entry) }
+            .accessibilityLabel("\(entry.title), \(entry.songCount.map { Counted.songs($0) } ?? "")")
 
-            Button(action: onPlay) {
+            Button(action: onPlayStory) {
                 Image(systemName: "play.fill")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
@@ -54,10 +54,9 @@ struct RecapCardView: View {
             .padding(8)
             .frame(width: width, height: width, alignment: .bottomTrailing)
             .accessibilityLabel(String(localized: "Play \(entry.title)"))
+            .accessibilityHint(String(localized: "Opens your Recap"))
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(entry.title), \(entry.songCount.map { Counted.songs($0) } ?? "")")
-        .accessibilityHint(String(localized: "Opens your Recap"))
     }
 }
 

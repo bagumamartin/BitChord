@@ -392,6 +392,26 @@ object HomeBridge {
     }
 
     /**
+     * The year's playlists as this account has them: the shelf's, then all of
+     * them. No shelves when YouTube had none to give.
+     */
+    fun yearPlaylists(callback: FeedCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.ensureSessionScope()
+                Innertube.checkSession(generation)
+                val found = YearPlaylists.load()
+                Innertube.checkSession(generation)
+                val shelves = found?.let { listOf(HomeShelf("row", it.row), HomeShelf("all", it.all)) }
+                callback.onResult(json.encodeToString(HomeFeed.serializer(), HomeFeed(shelves = shelves.orEmpty())), null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: "Playlists unavailable")
+            }
+        }
+    }
+
+    /**
      * The dedicated Recents shelf alone, for swapping in place when a play has
      * been registered and Home becomes visible again (upstream's
      * `refreshHomeRecents`). Never touches the rest of the Home feed.

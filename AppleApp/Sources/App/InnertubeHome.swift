@@ -300,6 +300,15 @@ final class InnertubeFeed: Sendable {
         }
     }
 
+    /// The year's playlists as the account has them: the shelf's and all of
+    /// them. Nil when YouTube had none to give.
+    @MainActor
+    func yearPlaylists() async throws -> (row: [ShelfCard], all: [ShelfCard])? {
+        let shelves = try await fetch { HomeBridge.shared.yearPlaylists(callback: $0) }.shelves
+        guard shelves.count == 2 else { return nil }
+        return (shelves[0].items, shelves[1].items)
+    }
+
     func explore() async throws -> FeedResult {
         try await fetch { HomeBridge.shared.explore(callback: $0) }
     }

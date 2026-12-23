@@ -18,6 +18,8 @@ final class RecapStore {
     /// The current page, or nil when the account has no Recaps (or is signed
     /// out). Nil and empty are different: nil has not loaded yet.
     private(set) var page: RecapPage?
+    /// The year's playlists as the account has them. Nil until they are known.
+    private(set) var playlists: YearPlaylists?
     private(set) var loading = false
     private(set) var error: String?
 
@@ -34,31 +36,42 @@ final class RecapStore {
     private struct DiskCache: Codable {
         var page: RecapPage
         var fetchedAt: Date
+        var playlists: YearPlaylists?
+    }
+
+    struct YearPlaylists: Codable {
+        /// The shelf's, and everything there is for the year.
+        var row: [ShelfCard]
+        var all: [ShelfCard]
+        var fetchedAt: Date
     }
 
     private static let maxAge: TimeInterval = 6 * 60 * 60
+    /// Gathering these takes a couple of dozen searches, and the set hardly
+    /// ever changes.
+    private static let playlistsMaxAge: TimeInterval = 24 * 60 * 60
 
     private var cacheURL: URL? {
         let identity = PageSession.capture().identity
         guard identity != "guest", identity != "locked" else { return nil }
         let digest = PageRequestCoordinator.digest(identity)
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
-            .first?.appendingPathComponent("recap-\(digest).json")
+            .first?.appendingPathComponent("recap-7-\(digest).json")
     }
 
     /// The cached page on disk for the current identity, regardless of age —
     /// a stale page is still painted while a refresh runs.
-    private func readDiskCache() -> (page: RecapPage, fetchedAt: Date)? {
+    private func readDiskCache() -> DiskCache? {
         guard let url = cacheURL,
               let data = try? Data(contentsOf: url),
               let cache = try? JSONDecoder().decode(DiskCache.self, from: data)
         else { return nil }
-        return (cache.page, cache.fetchedAt)
+        return cache
     }
 
     private func writeDiskCache(_ page: RecapPage) {
         guard let url = cacheURL else { return }
-        let cache = DiskCache(page: page, fetchedAt: Date())
+        let cache = DiskCache(page: page, fetchedAt: loadedAt ?? Date(), playlists: playlists)
         guard let data = try? JSONEncoder().encode(cache) else { return }
         try? data.write(to: url, options: .atomic)
     }
@@ -93,9 +106,11 @@ final class RecapStore {
             // Paint any cached page for this account at once, even stale.
             if let disk = readDiskCache() {
                 page = disk.page.isEmpty ? nil : disk.page
+                playlists = disk.playlists
                 loadedAt = disk.fetchedAt
             } else {
                 page = nil
+                playlists = nil
             }
         }
         if let loadTask { await loadTask.value; return }
@@ -103,8 +118,12 @@ final class RecapStore {
         let action = recapCacheAction(
             fetchedAt: loadedAt, now: Date(), maxAge: Self.maxAge, force: force
         )
-        guard action.refresh else { return }
-        let task = Task { await self.fetch(identity: identity) }
+        let refreshPlaylists = force || playlists.map { Date().timeIntervalSince($0.fetchedAt) > Self.playlistsMaxAge } ?? true
+        guard action.refresh || refreshPlaylists else { return }
+        let task = Task {
+            if action.refresh { await self.fetch(identity: identity) }
+            if refreshPlaylists { await self.fetchPlaylists(identity: identity) }
+        }
         loadTask = task
         await task.value
         if loadedIdentity == identity { loadTask = nil }
@@ -128,6 +147,26 @@ final class RecapStore {
             // A failed refresh keeps the old page on screen.
             self.error = error.localizedDescription
         }
+    }
+
+    /// The Recap page names the set of wherever the connection is, so the
+    /// account's own is gathered from search. When the account's own cannot be
+    /// had, those found last time stay, and failing that the page's.
+    private func fetchPlaylists(identity: String) async {
+        guard let page, !page.popular.isEmpty else { return }
+        do {
+            let found = try await InnertubeFeed.shared.yearPlaylists()
+            guard PageSession.capture().identity == identity, !Task.isCancelled else { return }
+            if let found {
+                playlists = YearPlaylists(row: found.row, all: found.all, fetchedAt: Date())
+                writeDiskCache(page)
+            }
+            PlaybackDebugLog.shared.record("recap: playlists \(found?.row.count ?? 0) of \(found?.all.count ?? 0)")
+        } catch {
+            guard PageSession.capture().identity == identity, !Task.isCancelled else { return }
+            PlaybackDebugLog.shared.record("recap: playlists failed: \(error.localizedDescription)")
+        }
+        if playlists == nil { playlists = YearPlaylists(row: page.popular, all: page.popular, fetchedAt: .distantPast) }
     }
 
     // MARK: - What is new
@@ -207,6 +246,7 @@ final class RecapStore {
         loadTask?.cancel()
         loadTask = nil
         page = nil
+        playlists = nil
         loading = false
         error = nil
         loadedIdentity = nil

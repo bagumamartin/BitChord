@@ -41,6 +41,44 @@ class SessionRequestTest {
             assertFalse(request.body.contains("default-page"))
         }
     }
+    private val page = """{"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicResponsiveHeaderRenderer":{"title":{"runs":[{"text":"Pop Hits 2026"}]}}}]}}}}]}}}"""
+
+    @Test fun anEmptyPlaylistPageIsAskedForAgainAsTheSameListener() = runTest {
+        fixture {
+            signedIn()
+            val asked = mutableListOf<Innertube.MusicRequest>()
+            Innertube.musicTransport = {
+                asked += it
+                if (it.body.contains("\"gl\"")) """{"responseContext":{}}""" else page
+            }
+            val response = Innertube.browseCollection("VLRDCLAK5uy_fixture")
+            assertTrue(InnertubeParser.hasCollection(response))
+            assertEquals(2, asked.size)
+            assertTrue(asked.all { it.headers["Authorization"]?.startsWith("SAPISIDHASH ") == true })
+        }
+    }
+    @Test fun aPageThatIsThereIsAskedForOnce() = runTest {
+        fixture {
+            signedIn()
+            var asked = 0
+            Innertube.musicTransport = { asked++; page }
+            Innertube.browseCollection("VLRDCLAK5uy_fixture")
+            assertEquals(1, asked)
+        }
+    }
+    @Test fun thePublicPageIsTheLastResort() = runTest {
+        fixture {
+            signedIn()
+            val signed = mutableListOf<Boolean>()
+            Innertube.musicTransport = {
+                val auth = it.headers["Authorization"] != null
+                signed += auth
+                if (auth) """{"responseContext":{}}""" else page
+            }
+            assertTrue(InnertubeParser.hasCollection(Innertube.browseCollection("VLRDCLAK5uy_fixture")))
+            assertEquals(listOf(true, true, true, false), signed)
+        }
+    }
     @Test fun selectedAccountWithoutChannelIdsDoesNotFallBack() = runTest {
         fixture {
             signedIn()

@@ -28,13 +28,17 @@ object DetailBridge {
         bridgeScope.launch {
             try {
                 Innertube.checkSession(generation)
-                val response = Innertube.browse(browseId, params)
+                val notes = mutableListOf<String>()
+                val response = Innertube.browseCollection(browseId, params, notes::add)
                 val header = InnertubeParser.parseBrowseHeader(response)
                 val songs = InnertubeParser.collectSongsDeep(response)
                 val description = InnertubeParser.parseDescription(response)
                 val playlistShelf = InnertubeParser.parsePlaylistShelf(response)
                 val library = InnertubeParser.parseLibraryState(response)
                 val owned = InnertubeParser.parsePlaylistOwned(response)
+                if (notes.isEmpty() && playlistShelf?.songs.orEmpty().isEmpty() && songs.isEmpty()) {
+                    notes += "has no songs (${InnertubeParser.outline(response)})"
+                }
 
                 val page = DetailPage(
                     browseId = browseId,
@@ -52,6 +56,7 @@ object DetailBridge {
                     librarySaved = library?.saved,
                     playlistOwned = owned,
                     isExplicit = header?.isExplicit,
+                    note = notes.takeIf { it.isNotEmpty() }?.joinToString("; "),
                 )
                 Innertube.checkSession(generation)
                 callback.onResult(
