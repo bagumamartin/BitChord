@@ -50,8 +50,8 @@ jobs:
 
       # One cache for each part: they use different Kotlin compilers and Rust
       # targets. GitHub hands a cache only to later runs of the same branch or
-      # tag, or to any run if main saved it, so a run started by a new tag
-      # finds nothing here unless main has one.
+      # tag, or to any run if main saved it, which is why releases start from
+      # a branch and not by pushing a tag.
       - uses: actions/cache@v4
         with:
           path: |
