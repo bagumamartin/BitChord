@@ -60,8 +60,16 @@ pub fn set_paced(paced: bool) {
     PACED.store(paced, Ordering::Relaxed);
 }
 
+/// Whether work here is currently slowed down on purpose.
+pub(crate) fn is_paced() -> bool {
+    PACED.load(Ordering::Relaxed)
+}
+
 /// Runs one graph evaluation, then rests for as long as it took if paced.
-pub(super) fn paced<T>(run: impl FnOnce() -> T) -> T {
+///
+/// `pub(crate)` so the karaoke inference thread honours the same background
+/// pacing as Automix analysis.
+pub(crate) fn paced<T>(run: impl FnOnce() -> T) -> T {
     rest_after(PACED.load(Ordering::Relaxed), run)
 }
 
@@ -74,7 +82,7 @@ fn rest_after<T>(rest: bool, run: impl FnOnce() -> T) -> T {
     output
 }
 
-pub(super) fn run_options() -> rten::RunOptions {
+pub(crate) fn run_options() -> rten::RunOptions {
     static ONE: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static TWO: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static FOUR: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();

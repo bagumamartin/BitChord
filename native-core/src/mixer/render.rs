@@ -140,6 +140,10 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
         // to buffer occupancy.
         state.consider_arm();
         state.consider_start_fade();
+        // A newly armed incoming or promoted voice re-points the karaoke hub
+        // and the voices' cuts; a no-op while karaoke is off or nothing
+        // changed.
+        state.sync_karaoke(false);
         if state.buffered_frames.load(Ordering::Relaxed)
             >= state.device_rate as u64 * state.queue_target_ms / 1000
         {
@@ -518,6 +522,11 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                     Some(v.saturating_sub(missing))
                 });
         }
+
+        // Karaoke's status readout: whether a voice is actually cutting this
+        // output (false on a mono or bit-perfect route).
+        let cutting = produced > 0 && primary_voice(state).is_some_and(|v| v.karaoke.is_some());
+        crate::karaoke::hub().set_playback(state.playing, cutting);
 
         break;
     }

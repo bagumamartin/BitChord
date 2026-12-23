@@ -48,7 +48,11 @@ lofty = "0.26"
 # §3.1 StreamingReader — blocking HTTP client behind a background fetch thread.
 # native-tls uses the system TLS (Secure Transport on Apple) so the TLS
 # fingerprint matches what googlevideo expects — rustls gets 403'd.
-ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+# socks-proxy lets a socks5:// (local DNS) or socks5h:// (proxy-side DNS)
+# proxy URL be honored; without it ureq panics on a manually configured
+# SOCKS proxy rather than connecting direct, and with it an unusable proxy
+# URL still fails the fetch at agent build.
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "socks-proxy"] }
 
 # Mixer plumbing: control→render commands and the real-time output ring.
 crossbeam-channel = "0.5"

@@ -15,17 +15,29 @@ use symphonia::core::io::MediaSource;
 /// the platform URLSession the rest of the app uses. Without this hook the
 /// media path would connect direct even when the user configured a proxy —
 /// the exact bypass the proxy setting exists to prevent.
+///
+/// The URL may be `http://[user:pass@]host:port` (HTTP CONNECT), `socks5://`
+/// (SOCKS5, destination resolved locally) or `socks5h://` (SOCKS5 with the
+/// hostname handed to the proxy, which resolves it there — the scheme to use
+/// when the proxy should do the DNS). ureq is built with its `socks-proxy`
+/// feature, so a SOCKS URL is honored; a URL that cannot be parsed or used
+/// fails the fetch at agent build rather than connecting direct.
+///
+/// Per-source overrides are resolved app-side before the URL reaches the
+/// decoder; the decoder only needs the endpoint that applies to the URL it
+/// is fetching.
 static HTTP_PROXY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 fn proxy_cell() -> &'static Mutex<Option<String>> {
     HTTP_PROXY.get_or_init(|| Mutex::new(None))
 }
 
-/// Sets the app-wide HTTP proxy URL (e.g. `http://user:pass@host:port`), or
-/// `None` to connect directly. Called from the app layer whenever the global
-/// proxy setting changes. Per-source overrides are resolved app-side before
-/// the URL reaches the decoder; the decoder only needs the endpoint that
-/// applies to the URL it is fetching.
+/// Sets the app-wide proxy URL (e.g. `http://user:pass@host:port`,
+/// `socks5://host:port` or `socks5h://host:port`), or `None` to connect
+/// directly. Called from the app layer whenever the global proxy setting
+/// changes. Per-source overrides are resolved app-side before the URL
+/// reaches the decoder; the decoder only needs the endpoint that applies to
+/// the URL it is fetching.
 pub fn set_http_proxy(proxy_url: Option<String>) {
     if let Ok(mut guard) = proxy_cell().lock() {
         *guard = proxy_url;
@@ -179,7 +191,9 @@ pub(super) fn fetch_loop(
             .timeout_global(Some(std::time::Duration::from_secs(20)));
         // Honour the app-wide proxy setting: a configured proxy is routed
         // through, and a proxy URL that fails to parse fails the fetch rather
-        // than silently connecting direct.
+        // than silently connecting direct. SOCKS URLs are honored through
+        // ureq's socks-proxy feature; `socks5h://` additionally delegates
+        // destination DNS to the proxy.
         if let Some(proxy_url) = current_proxy() {
             match ureq::Proxy::new(&proxy_url) {
                 Ok(proxy) => {
@@ -439,6 +453,37 @@ mod proxy_tests {
         set_http_proxy(Some(url.to_string()));
         assert_eq!(current_proxy().as_deref(), Some(url));
         set_http_proxy(None);
+    }
+
+    #[test]
+    fn socks5_proxy_url_parses_with_local_dns() {
+        // ureq is built with the socks-proxy feature, so a socks5:// URL is
+        // honored rather than rejected. Plain socks5:// resolves the
+        // destination locally and sends the proxy an IP address.
+        let proxy = ureq::Proxy::new("socks5://proxy.example:1080").expect("socks5 URL parses");
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Socks5);
+        assert!(proxy.resolve_target());
+        assert_eq!(proxy.host(), "proxy.example");
+        assert_eq!(proxy.port(), 1080);
+    }
+
+    #[test]
+    fn socks5h_proxy_url_delegates_dns_to_the_proxy() {
+        // socks5h:// hands the hostname to the proxy, which resolves it
+        // there — the scheme the app layer should emit when the proxy is
+        // expected to do the DNS.
+        let proxy = ureq::Proxy::new("socks5h://proxy.example:1080").expect("socks5h URL parses");
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Socks5h);
+        assert!(!proxy.resolve_target());
+    }
+
+    #[test]
+    fn socks5_proxy_url_with_credentials_parses() {
+        let proxy =
+            ureq::Proxy::new("socks5://user:p%40ss@proxy.example:1080").expect("credentials parse");
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Socks5);
+        assert_eq!(proxy.username(), Some("user"));
+        assert_eq!(proxy.password(), Some("p@ss"));
     }
 
     #[test]

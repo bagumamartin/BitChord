@@ -13,7 +13,7 @@
 
 mod audio_analysis;
 mod beat;
-mod models;
+pub(crate) mod models;
 mod plan;
 mod sequencer;
 mod smoothness;

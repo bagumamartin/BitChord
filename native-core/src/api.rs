@@ -312,6 +312,14 @@ pub fn configure_analyzer(beat_model_path: String, vocal_model_path: String) -> 
     crate::analyzer::configure(&beat_model_path, &vocal_model_path)
 }
 
+/// Load the Karaoke stem-separation graph. The path is resolved by Swift;
+/// empty unloads. The graph itself is loaded (and reloaded on change) on the
+/// karaoke inference thread, so this never blocks the caller on file IO.
+#[uniffi::export]
+pub fn configure_karaoke_model(model_path: String) -> bool {
+    crate::karaoke::hub().configure_model_path(model_path)
+}
+
 /// Register or clear the host's accelerated beat backend. `identity` is the
 /// digest of the verified archive the compiled model came from; it joins the
 /// analysis cache key, so an accelerated analysis never aliases an rten one.

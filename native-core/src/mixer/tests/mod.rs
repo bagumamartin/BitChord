@@ -19,6 +19,7 @@ mod blends;
 mod cues;
 mod dynamic;
 mod handoff;
+mod karaoke;
 mod levels;
 mod pitch;
 mod regions;
@@ -476,6 +477,8 @@ fn armed_test_state(
     current.gain = 1.0;
     MixerState {
         sing: crate::sing::SingProcessor::new(44_100),
+        karaoke_enabled: false,
+        karaoke_levels: [1.0; 4],
         current: Some(current),
         incoming: Some(incoming_voice),
         pending_next: None,

@@ -199,6 +199,8 @@ pub fn run_mixer(
         loudness_match: LoudnessMatch::new(device_rate),
         protector: Protector::new(device_rate),
         sing: SingProcessor::new(device_rate),
+        karaoke_enabled: false,
+        karaoke_levels: [1.0; 4],
         pipeline_tail_frames: 0,
         output_generation: 0,
         queue_target_ms: 250,

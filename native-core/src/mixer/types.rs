@@ -430,6 +430,11 @@ pub enum Command {
     /// Sing vocal reduction level, 0.0 (off) … 1.0 (full). Smoothed inside
     /// the processor so a slider drag never steps. Bypassed in bit-perfect.
     SetSingLevel(f32),
+    /// Karaoke: real stem separation. `levels` is in the model's stem order
+    /// (drums, bass, other, vocals), 1 as recorded and 0 gone. While enabled
+    /// each stereo voice cuts its own decoded audio against the shares the
+    /// background inference thread prepares; off removes the stage entirely.
+    SetKaraoke { enabled: bool, levels: [f32; 4] },
     /// Vocal-probability curve computed offline (e.g. by the open-unmix
     /// model), one entry per `sing::CURVE_HOP_FRAMES` frames. Empty clears.
     SetSingVocalCurve(Vec<f32>),

@@ -19,6 +19,31 @@ pub enum TrackEndReason {
     Error,
 }
 
+/// What Karaoke is doing, for the host's readout. Port of upstream
+/// `KaraokeStatus`.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KaraokeStatus {
+    Off,
+    /// On, the model or this part of the song's shares still on their way;
+    /// the audio plays as it is.
+    Preparing,
+    /// On, and the stems are turned to their sliders.
+    Singing,
+    /// On, but this output carries the track untouched (bit-perfect, or a mono
+    /// stream), so there is nothing to cut.
+    NotOnThisOutput,
+    /// The stem model couldn't run, or this track couldn't be read for it.
+    Failed,
+}
+
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct KaraokeStatusRec {
+    pub status: KaraokeStatus,
+    /// Audio seconds prepared per compute second, the best of the first few
+    /// full windows; 0 until those have been timed.
+    pub speed: f64,
+}
+
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionStyleRec {
     EqualPower,

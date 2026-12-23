@@ -102,6 +102,11 @@ pub(super) struct MixerState {
     /// summed and before EQ / clarity / protector. Bypassed entirely in
     /// bit-perfect mode.
     pub(super) sing: SingProcessor,
+    /// Karaoke stem separation: on/off and the four levels in the model's
+    /// stem order (drums, bass, other, vocals). The cut itself lives on each
+    /// voice; this is the master switch the sync points the hub from.
+    pub(super) karaoke_enabled: bool,
+    pub(super) karaoke_levels: [f32; 4],
     pub(super) pipeline_tail_frames: usize,
     pub(super) output_generation: u64,
     pub(super) queue_target_ms: u64,
@@ -224,7 +229,63 @@ pub struct NerdSnapshot {
     pub sing_level: f32,
 }
 
+/// The karaoke inference thread's view of a playing voice: the same source,
+/// headers and duration the voice opened with.
+fn karaoke_track_of_voice(voice: &Voice) -> crate::karaoke::KaraokeTrack {
+    crate::karaoke::KaraokeTrack {
+        source: voice.info.source.clone(),
+        headers: voice.source_headers.clone(),
+        duration_seconds: voice.info.duration_seconds,
+    }
+}
+
 impl MixerState {
+    /// Points the karaoke hub at the playing track and the next one (current
+    /// first), and (re)points each voice's cut at its track's shares. With
+    /// `force` false it first asks the hub whether the followed pair changed
+    /// and returns without allocating when it did not, so the per-chunk call
+    /// from the render loop costs one uncontended lock and a few string
+    /// compares. The hub keeps the masks of unchanged sources, so a voice's
+    /// share handle stays valid across follows.
+    pub(super) fn sync_karaoke(&mut self, force: bool) {
+        if !self.karaoke_enabled {
+            return;
+        }
+        let hub = crate::karaoke::hub();
+        let current_source = self.current.as_ref().map(|v| v.info.source.as_str());
+        let next_source = self
+            .incoming
+            .as_ref()
+            .map(|v| v.info.source.as_str())
+            .or_else(|| self.pending_next.as_ref().map(|r| r.source.as_str()));
+        if !force && !hub.follow_changed(current_source, next_source) {
+            return;
+        }
+        let current = self.current.as_ref().map(karaoke_track_of_voice);
+        let next = self
+            .incoming
+            .as_ref()
+            .map(karaoke_track_of_voice)
+            .or_else(|| {
+                self.pending_next.as_ref().map(|r| crate::karaoke::KaraokeTrack {
+                    source: r.source.clone(),
+                    headers: r.headers.clone(),
+                    duration_seconds: r.duration_seconds,
+                })
+            });
+        hub.follow(current, next);
+        let levels = self.karaoke_levels;
+        for voice in self
+            .current
+            .iter_mut()
+            .chain(self.incoming.iter_mut())
+            .chain(self.retiring.iter_mut().map(|r| &mut r.voice))
+        {
+            let shares = hub.handle_for(&voice.info.source);
+            voice.set_karaoke(true, levels, shares);
+        }
+    }
+
     pub(super) fn diagnostic_settings(&self) -> serde_json::Value {
         serde_json::json!({"sound_mode":format!("{:?}",self.sound_mode),"clarity_preset":format!("{:?}",self.clarity_tuning.preset),"clarity_wet":self.clarity_tuning.wet,"clarity_trims_db":self.clarity_tuning.trims_db,"manual_eq":self.eq.diagnostic_settings(),"loudness_mode":format!("{:?}",self.loudness_mode),"playback_speed":self.playback_speed,"pitch_semitones":self.pitch_semitones,"sing_level":self.sing.level(),"application_volume":self.volume,"bit_perfect":self.bit_perfect,"spatial_enabled":self.spatial_enabled,"head_yaw":self.head_yaw,"skip_silence":self.skip_silence,"crossfade_seconds":self.crossfade_window_s,"underruns":self.underrun_counter.as_ref().map(|c|c.load(Ordering::Relaxed))})
     }

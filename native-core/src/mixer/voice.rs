@@ -11,10 +11,12 @@ use super::types::{TrackInfo, TrackSource};
 use super::DeckLoudness;
 use crate::decode::resampler::StreamResampler;
 use crate::decode::{SourceKind, SymphoniaDecoder};
+use crate::karaoke::{ShareSource, StemCut, LATENCY};
 use crate::sound::{DynamicCompressor, LoudnessMode};
 use crate::spatial::SpatialRenderer;
 use crate::time_stretch::TimeStretch;
 use crate::transition_filter::TransitionFilter;
+use std::sync::Arc;
 
 pub(super) const CHUNK_FRAMES: usize = 512;
 
@@ -120,6 +122,86 @@ pub(super) struct Voice {
     /// so each side of a crossfade is controlled independently. Bypassed
     /// (early return, zero cost) when `dynamic` is false.
     pub(super) compressor: DynamicCompressor,
+    /// Karaoke stem cut on the decoded source audio, before resampling,
+    /// stretch and pitch, so the shares — addressed by the track's own sample
+    /// position — stay aligned through seeks, speed and pitch changes. `None`
+    /// when karaoke is off, the stream is not stereo, or the output is
+    /// bit-perfect: the stage does not exist then and output is bit-identical.
+    pub(super) karaoke: Option<Box<VoiceKaraoke>>,
+    /// The request headers this voice's source was opened with; the karaoke
+    /// inference thread reads the same source with the same headers.
+    pub(super) source_headers: std::collections::HashMap<String, String>,
+}
+
+/// The karaoke cut on one voice: the stem mixer plus the share source for
+/// this track. All buffers are pre-allocated; steady-state processing
+/// allocates nothing and does no file IO on the mixer thread.
+pub(super) struct VoiceKaraoke {
+    cut: StemCut,
+    shares: Arc<dyn ShareSource>,
+    /// Scratch for one chunk of cut output, swapped with the decoded buffer
+    /// so the cut never allocates per chunk.
+    out: Vec<f32>,
+    /// Zero frames that push the held audio out ([`VoiceKaraoke::drain`]).
+    zeros: Vec<f32>,
+    /// Source frames inside the cut that have not come out yet. Zero means it
+    /// is empty and starts afresh, at whatever track sample is read next.
+    held: usize,
+    /// Output frames still to throw away: the cut's own start-up silence.
+    priming: usize,
+    /// Karaoke went off: hand over what is held, then go.
+    leaving: bool,
+    rate: u32,
+}
+
+impl VoiceKaraoke {
+    /// Cuts `src` in place. The cut answers [LATENCY] frames late, but a voice
+    /// is pulled ahead of the output, not in step with it, so the delay is made
+    /// up by reading further instead of by playing silence: the first
+    /// [LATENCY] frames out are dropped and nothing after them moves. That is
+    /// what keeps a gapless album gapless, and a seek immediate.
+    fn process(&mut self, src: &mut Vec<f32>, first_sample: i64) {
+        if self.held == 0 {
+            self.cut.reset(first_sample);
+            self.priming = LATENCY;
+        }
+        let frames = src.len() / 2;
+        self.run(src);
+        std::mem::swap(src, &mut self.out);
+        self.held = (self.held + frames).min(LATENCY);
+        // With every level at 1 the cut has nothing to ask, and the stems
+        // would stay prepared for wherever it last did.
+        if self.cut.levels.iter().all(|l| *l == 1.0) {
+            self.shares.playhead(first_sample as f64 / self.rate.max(1) as f64);
+        }
+    }
+
+    /// Everything still held, or None when there is nothing. The cut is empty
+    /// afterwards.
+    fn drain(&mut self) -> Option<Vec<f32>> {
+        if self.held == 0 {
+            return None;
+        }
+        let zeros = std::mem::take(&mut self.zeros);
+        self.run(&zeros);
+        self.zeros = zeros;
+        self.held = 0;
+        Some(std::mem::take(&mut self.out))
+    }
+
+    fn run(&mut self, src: &[f32]) {
+        self.out.clear();
+        self.out.resize(src.len(), 0.0);
+        let shares = &self.shares;
+        let rate = self.rate;
+        let mut ask = |centre: i64, channel: usize, into: &mut [f32]| -> bool {
+            centre >= 0 && shares.shares_at(centre, rate, channel, into)
+        };
+        self.cut.process(src, &mut self.out, &mut ask);
+        let drop = self.priming.min(src.len() / 2);
+        self.priming -= drop;
+        self.out.drain(..drop * 2);
+    }
 }
 
 impl Voice {
@@ -263,6 +345,8 @@ impl Voice {
             bridge: None,
             dynamic: false,
             compressor: DynamicCompressor::new(device_rate),
+            karaoke: None,
+            source_headers: request.headers.clone(),
         })
     }
 
@@ -647,6 +731,73 @@ impl Voice {
         self.pending_dev_cursor = 0;
         self.silent_dev_frames = 0;
         self.finished = false;
+        // A stale delay line would play the wrong audio. Where it starts again
+        // is settled by the next read: some callers seek after this, not before.
+        if let Some(k) = &mut self.karaoke {
+            k.held = 0;
+        }
+    }
+
+    /// Enables or disables the karaoke cut on this voice; `shares` is the hub's
+    /// masks for this source. A voice with no masks entry keeps no cut (a
+    /// retiring voice keeps the one it has), and mono or bit-perfect voices
+    /// never get one.
+    pub(super) fn set_karaoke(
+        &mut self,
+        enabled: bool,
+        levels: [f32; 4],
+        shares: Option<Arc<dyn ShareSource>>,
+    ) {
+        let want = enabled && self.info.channels == 2 && !self.bit_perfect;
+        if !want {
+            // The bit-perfect path never looks at the cut again; every other
+            // one still owes the listener the audio inside it.
+            match &mut self.karaoke {
+                Some(k) if k.held > 0 && !self.bit_perfect => k.leaving = true,
+                _ => self.karaoke = None,
+            }
+            return;
+        }
+        match &mut self.karaoke {
+            Some(k) => {
+                k.leaving = false;
+                k.cut.set_levels(levels);
+                if let Some(shares) = shares {
+                    k.shares = shares;
+                }
+            }
+            None => {
+                let Some(shares) = shares else { return };
+                let mut cut = StemCut::new();
+                cut.set_levels(levels);
+                self.karaoke = Some(Box::new(VoiceKaraoke {
+                    cut,
+                    shares,
+                    out: Vec::new(),
+                    zeros: vec![0.0; LATENCY * 2],
+                    held: 0,
+                    priming: LATENCY,
+                    leaving: false,
+                    rate: self.info.sample_rate,
+                }));
+            }
+        }
+    }
+
+    /// The track sample the decoder reads next.
+    fn karaoke_track_sample(&self) -> i64 {
+        ((self.base_position + self.decoder.position_seconds())
+            * self.info.sample_rate.max(1) as f64)
+            .round() as i64
+    }
+
+    /// Source-domain seconds the decoder is ahead of what the cut has let out,
+    /// subtracted from the reported position so the playhead stays on what is
+    /// heard.
+    pub(super) fn karaoke_latency_seconds(&self) -> f64 {
+        self.karaoke
+            .as_ref()
+            .map_or(0.0, |k| k.held as f64 / self.info.sample_rate.max(1) as f64)
     }
 
     pub(super) fn position_seconds(&self) -> f64 {
@@ -658,6 +809,7 @@ impl Voice {
         // the same bug as one that trails it.
         (decoder
             - self.stretch_latency_seconds()
+            - self.karaoke_latency_seconds()
             - self.resampler.delay_frames() / self.device_rate as f64
             - self
                 .pitch_shift
@@ -904,8 +1056,17 @@ impl Voice {
         }
 
         while out.len() < want && !self.finished {
+            // Audio the karaoke cut was still holding when it had to stop
+            // (switched off, or about to jump). Already cut, so it goes
+            // straight on to the resampler.
+            let mut held: Option<Vec<f32>> = None;
+            if self.karaoke.as_ref().is_some_and(|k| k.leaving) {
+                held = self.karaoke.take().and_then(|mut k| k.drain());
+            }
             let at = self.decoder.position_seconds();
-            if self.head_trim_allowed && at < self.regions.audible_start_seconds {
+            if held.is_none()
+                && self.head_trim_allowed
+                && at < self.regions.audible_start_seconds {
                 // Seek once, then let read_stereo consume compressed preroll.
                 // Repeating a seek before reading can never advance the codec
                 // and can also loop on a boundary between source samples.
@@ -923,13 +1084,15 @@ impl Voice {
                 .regions
                 .effective_end(self.known_duration.unwrap_or(0.0));
             let reached_end = end > 0.0 && at >= end;
-            if let Some((index, segment)) =
-                self.regions.excluded.iter().enumerate().find(|(i, s)| {
-                    !self.skipped_regions[*i]
-                        && at >= s.start_seconds - 0.0001
-                        && at < s.end_seconds
-                })
-            {
+            let excluded = self.regions.excluded.iter().enumerate().find(|(i, s)| {
+                !self.skipped_regions[*i]
+                    && at >= s.start_seconds - 0.0001
+                    && at < s.end_seconds
+            });
+            if excluded.is_some() && held.is_none() {
+                held = self.karaoke.as_mut().and_then(|k| k.drain());
+            }
+            if let (Some((index, segment)), None) = (excluded, &held) {
                 let target = segment.end_seconds;
                 self.skipped_regions[index] = true;
                 match self.decoder.seek_seconds(target) {
@@ -953,7 +1116,10 @@ impl Voice {
             let frames = (((until - at) * self.info.sample_rate as f64).ceil() as usize)
                 .max(1)
                 .min(crate::diagnostics::chunk());
-            let mut src = if reached_end {
+            let already_cut = held.is_some();
+            let mut src = if let Some(held) = held {
+                held
+            } else if reached_end {
                 Vec::new()
             } else {
                 self.decoder.read_stereo(frames).unwrap_or_else(|e| {
@@ -970,7 +1136,7 @@ impl Voice {
                 .iter()
                 .any(|s| s.start_seconds == until)
                 || self.regions.audible_end_seconds == Some(until);
-            if self.region_fade_in > 0 || soften_cut {
+            if !already_cut && (self.region_fade_in > 0 || soften_cut) {
                 for (i, frame) in src.chunks_exact_mut(2).enumerate() {
                     let incoming_gain = if self.region_fade_in > 0 {
                         let gain = 1.0 - self.region_fade_in as f32 / ramp_frames as f32;
@@ -987,6 +1153,24 @@ impl Voice {
                     };
                     frame[0] *= incoming_gain * outgoing_gain;
                     frame[1] *= incoming_gain * outgoing_gain;
+                }
+            }
+            // Karaoke cuts the track as decoded, after the region ramps and
+            // before resampling, stretch and pitch, so the shares — addressed
+            // by the track's own sample position — stay aligned through seeks
+            // and speed changes.
+            if !already_cut {
+                let first_sample = self.karaoke_track_sample() - (src.len() / 2) as i64;
+                if let Some(k) = &mut self.karaoke {
+                    if src.is_empty() {
+                        // End of the track: what the cut holds is its last part.
+                        src = k.drain().unwrap_or_default();
+                    } else {
+                        k.process(&mut src, first_sample);
+                        if src.is_empty() {
+                            continue;
+                        }
+                    }
                 }
             }
             if src.is_empty() {

@@ -871,6 +871,40 @@ impl PlayerEngine {
         }))
     }
 
+    /// Karaoke stem separation: on/off and the four stem levels, 1 as
+    /// recorded and 0 gone. While enabled each stereo voice cuts its decoded
+    /// audio against shares prepared on one background thread; mono and
+    /// bit-perfect outputs are left untouched. The Sing level above remains
+    /// the fallback for devices that cannot run the model.
+    pub fn set_karaoke(
+        &self,
+        enabled: bool,
+        vocals: f32,
+        drums: f32,
+        bass: f32,
+        other: f32,
+    ) -> Result<(), EngineError> {
+        let clamp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        // The model's stem order is drums, bass, other, vocals.
+        self.send(Command::SetKaraoke {
+            enabled,
+            levels: [clamp(drums), clamp(bass), clamp(other), clamp(vocals)],
+        })
+    }
+
+    /// What Karaoke is doing (off / preparing / singing / not on this output /
+    /// failed), plus the measured speed of the first full window in audio
+    /// seconds per compute second — 0 when no full window has been measured.
+    pub fn karaoke_status(&self) -> crate::records::KaraokeStatusRec {
+        crate::karaoke::hub().status()
+    }
+
     /// Push a vocal-probability curve computed offline (e.g. by the
     /// open-unmix model on a background thread), one entry per
     /// `sing::CURVE_HOP_FRAMES` (1024) frames at the device rate. Empty

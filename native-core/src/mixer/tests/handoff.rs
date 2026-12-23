@@ -796,6 +796,8 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
 
     let mut state = MixerState {
         sing: crate::sing::SingProcessor::new(44_100),
+        karaoke_enabled: false,
+        karaoke_levels: [1.0; 4],
         current: Some(current),
         incoming: Some(incoming),
         pending_next: None,
