@@ -172,7 +172,9 @@ jobs:
   # publishing in the others.
   intel-launch:
     needs: release
-    runs-on: macos-15-intel
+    # Not macos-15-intel: any SwiftUI Canvas aborts in Metal on its virtual GPU
+    # (actions/runner-images#15251), before the app itself is tested.
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
