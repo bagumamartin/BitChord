@@ -18,7 +18,22 @@ permissions:
   pages: write
   id-token: write
 jobs:
+  # A release run belongs to its tag, and only main may update the page. So a
+  # stable release published by hand starts a second run on main. The page shows
+  # the latest stable release only: nightlies and model files change nothing.
+  hand-over:
+    if: >-
+      github.event_name == 'release' && !github.event.release.prerelease
+      && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run install.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
   publish:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
