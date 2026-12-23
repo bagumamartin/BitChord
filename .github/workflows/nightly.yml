@@ -55,7 +55,7 @@ jobs:
     if: needs.check.outputs.skip != 'true'
     # Xcode 27 (public preview image); the app links the macOS/iOS 27 SDK.
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       MODE: ${{ github.event_name == 'push' && 'publish' || inputs.mode }}
@@ -93,6 +93,9 @@ jobs:
           [[ -n "$xcode" ]] || { echo "::error::This runner image has no Xcode 27"; ls -d /Applications/Xcode*.app; exit 1; }
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
+          # The Mix view is drawn with a Metal shader, and Xcode ships without the
+          # compiler for those.
+          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
 
       - uses: actions/setup-java@v4
         with:

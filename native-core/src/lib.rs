@@ -21,6 +21,7 @@ pub mod eq;
 pub mod karaoke;
 pub mod metadata;
 pub mod mixer;
+pub mod picture;
 pub mod playback_regions;
 pub mod pitch_shift;
 pub mod sing;

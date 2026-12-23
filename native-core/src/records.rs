@@ -665,6 +665,16 @@ pub struct AlignmentSegmentRec {
     pub offset: f64,
 }
 
+/// Which stretches of a song its music video carries (see `picture`).
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct PictureMapRec {
+    pub stretches: Vec<AlignmentSegmentRec>,
+    pub exact: f64,
+    pub covered: f64,
+    pub correlation: f64,
+    pub confident: bool,
+}
+
 /// Where a song's moments fall in another upload of the same recording (see
 /// `align`). `confident` is the gate for laying a picture by it.
 #[derive(uniffi::Record, Debug, Clone)]

@@ -61,7 +61,16 @@ final class VideoSideController {
     private(set) var side: ResolvedVideoSide?
     /// Song time to picture time, when the picture is another upload of the
     /// song with its own cut (an intro, an interlude). Nil: the same timeline.
-    @ObservationIgnored private var timeMap: VideoVersionAlignment.Map?
+    @ObservationIgnored private var timeMap: VideoVersionAlignment.Map? {
+        didSet { if timeMap != oldValue { followCut() } }
+    }
+    /// The song is at a passage its video does not carry: the video is showing
+    /// another scene there, so the artwork stands in until it comes back.
+    private(set) var awayFromSong = false
+    private func followCut() {
+        let away = timeMap.map { !$0.segments.isEmpty && !$0.carries(clock.position()) } ?? false
+        if away != awayFromSong { awayFromSong = away }
+    }
 
     /// The most the automatic choice may open at: nil is uncapped, a height
     /// caps the master playlist's variants (the smallest rendition plays when
@@ -643,6 +652,7 @@ final class VideoSideController {
     /// One policy pass. Called by the timer; exposed so a surface can force a
     /// pass after a transport change instead of waiting for the next 250 ms.
     func tick() {
+        followCut()
         updateDisplaySleep()
         updateTimer()
         if state != .idle, CACurrentMediaTime() - lastStatusLog >= 2,
@@ -780,7 +790,7 @@ final class VideoSideController {
     /// playing, as any video player does.
     private func updateDisplaySleep() {
         player.preventsDisplaySleepDuringVideoPlayback =
-            pictureVisible && state == .ready && clock.isPlaying() && player.rate != 0
+            pictureVisible && !awayFromSong && state == .ready && clock.isPlaying() && player.rate != 0
     }
 
     private func fail() {

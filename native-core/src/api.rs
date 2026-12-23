@@ -4,8 +4,8 @@
 use crate::mixer::{TrackInfo, TrackSource};
 use crate::records::{
     AlignmentSegmentRec, AutomixAnalysisOverlayRec, AutomixTier, DecodedRegion, EngineError,
-    LoadRequest, MixPairInfoRec, MixWaveformRec, TrackInfoRec, TrackMetadata, TransitionPlanRec,
-    VersionAlignmentRec,
+    LoadRequest, MixPairInfoRec, MixWaveformRec, PictureMapRec, TrackInfoRec, TrackMetadata,
+    TransitionPlanRec, VersionAlignmentRec,
 };
 use crate::PlaybackRegions;
 
@@ -241,6 +241,26 @@ pub fn align_versions(song_path: String, other_path: String) -> Option<VersionAl
         minimum_window_similarity: alignment.minimum_window_similarity,
         coverage: alignment.coverage,
     })
+}
+
+/// Where a song falls in a music video, from two complete local files. Blocking
+/// and CPU-bound: call it off the main thread. None when the song is nowhere in
+/// the video; an error when either cannot be decoded, which says nothing.
+#[uniffi::export]
+pub fn map_picture(song_path: String, video_path: String) -> Result<Option<PictureMapRec>, EngineError> {
+    let Some(map) = crate::picture::map_files(&song_path, &video_path)
+        .map_err(EngineError::LoadFailed)? else { return Ok(None) };
+    Ok(Some(PictureMapRec {
+        confident: map.is_confident(),
+        stretches: map.stretches.iter().map(|s| AlignmentSegmentRec {
+            song_start: s.song_start,
+            song_end: s.song_end,
+            offset: s.offset,
+        }).collect(),
+        exact: map.exact,
+        covered: map.covered,
+        correlation: map.correlation,
+    }))
 }
 
 /// Seed an external analysis overlay (e.g. Music Understanding) for `path`.

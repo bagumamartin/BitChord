@@ -1,5 +1,7 @@
 package com.music.bitchord.data.innertube
 
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.TrackMatcher
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -74,5 +76,57 @@ class VideoVersionBridgeTest {
         }
         assertFalse(VideoVersionBridge.isExcludedSearchTitle("Downward (Official Video)", "Down"))
         assertFalse(VideoVersionBridge.isExcludedSearchTitle("Down (Live)", "Down Live"))
+    }
+
+    private fun row(title: String, channel: String, length: String = "3:31") =
+        Song(videoId = "$title|$channel", title = title, artist = channel, durationText = length)
+
+    private fun claimed(songTitle: String, artist: String, vararg rows: Song): List<String> =
+        TrackMatcher.claimedOfficialVideos(
+            rows.filterNot { VideoVersionBridge.isExcludedSearchTitle(it.title, songTitle) },
+            TrackMatcher.targetOf(Song(videoId = "song", title = songTitle, artist = artist, durationText = "3:28")),
+        ).map { it.title }
+
+    @Test
+    fun aLabelsOfficialUploadIsFoundThoughYouTubeDoesNotCallItOne() {
+        assertEquals(
+            listOf("Irene Ntale - Nzenna Nzenna (Official Music Video)"),
+            claimed(
+                "Nzenna Nzenna", "Irene Ntale",
+                row("Irene Ntale - Nzenna Nzenna (Official Music Video)", "Swangz Avenue • 670K views"),
+                row("NZENNA NZENNA - IRENE NTALE", "Baravikoula Production"),
+                row("Irene Ntale - Kabugo (Official Music Video)", "Swangz Avenue"),
+                row("Nzenna Nzenna (Official Music Video)", "Somebody Else"),
+                row("Irene Ntale - Nzenna Nzenna Official Dance Video", "Dancers"),
+                row("Irene Ntale - Nzenna Nzenna (Official Lyric Video)", "Swangz Avenue"),
+                row("Irene Ntale - Nzenna Nzenna (Official Remix Video)", "DJ Someone"),
+            ),
+        )
+        assertEquals(
+            listOf("Jay Sean - Deep End Official Music Video"),
+            claimed("Deep End", "Jay Sean", row("Jay Sean - Deep End Official Music Video", "RayJay"),
+                row("Jay Sean - Deep End (Lyrics)", "Gowri"), row("Fousheé - Deep End (Official Video)", "Fousheé")),
+        )
+        // The artist's own channel needs no claim; "Clip Officiel" is one.
+        assertEquals(2, claimed("Papaoutai", "Stromae", row("Papaoutai", "Stromae"),
+            row("Stromae - Papaoutai (Clip Officiel)", "Fan 9000"), row("Papaoutai", "Fan 9000")).size)
+    }
+
+    @Test
+    fun officialVideosMayPrintTheTitleDifferentlyButNotNameAnotherTake() {
+        fun ranked(songTitle: String, artist: String, vararg rows: Song) = TrackMatcher.rankedOfficialVideos(
+            rows.toList(), TrackMatcher.targetOf(Song(videoId = "s", title = songTitle, artist = artist, durationText = "3:28")),
+        ).map { it.title }
+        assertEquals(
+            listOf("Down (Official Video)", "Down (Album Version)"),
+            ranked("Down", "Jay Sean", row("Down (Album Version)", "Jay Sean • 3M views"),
+                row("Down (Official Video)", "Jay Sean"), row("Down (Remix)", "Jay Sean"), row("Down", "Shayne Ward")),
+        )
+        assertEquals(
+            listOf("Turn Around (5, 4, 3, 2, 1) (Official Video)"),
+            ranked("Turn Around", "Flo Rida", row("Turn Around (5, 4, 3, 2, 1) (Official Video)", "Flo Rida"),
+                row("Whistle", "Flo Rida")),
+        )
+        assertEquals(emptyList(), ranked("Down (R3hab Remix)", "Jay Sean", row("Down", "Jay Sean")))
     }
 }
