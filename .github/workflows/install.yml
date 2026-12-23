@@ -5,7 +5,7 @@ on:
     types: [published]
   # Releases created by GITHUB_TOKEN do not trigger release events.
   workflow_run:
-    workflows: [Release]
+    workflows: [Release, Nightly]
     types: [completed]
   push:
     branches: [main]
@@ -19,12 +19,12 @@ permissions:
   id-token: write
 jobs:
   # A release run belongs to its tag, and only main may update the page. So a
-  # stable release published by hand starts a second run on main. The page shows
-  # the latest stable release only: nightlies and model files change nothing.
+  # release published by hand, stable or nightly, starts a second run on main.
+  # Model files are releases too and change nothing.
   hand-over:
     if: >-
-      github.event_name == 'release' && !github.event.release.prerelease
-      && startsWith(github.event.release.tag_name, 'v')
+      github.event_name == 'release' && (startsWith(github.event.release.tag_name, 'v')
+      || startsWith(github.event.release.tag_name, 'nightly-v'))
     runs-on: ubuntu-latest
     permissions:
       actions: write
