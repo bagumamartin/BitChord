@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>BitChord for Intel Macs</title>
+        <link>https://github.com/bagumamartin/BitChord</link>
+        <description>BitChord for Intel Macs updates</description>
+        <language>en</language>
+        <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
+    </channel>
+</rss>
