@@ -374,7 +374,7 @@ final class VideoPlayback: NSObject {
     }
     var state: VideoSideController.State { controller.state }
     /// Whether a surface should draw the picture instead of the artwork.
-    var showsVideo: Bool { activeLivePlayer != nil ? gate.canRequest && networkAllowed : side != nil && controller.state == .ready && !controller.awayFromSong }
+    var showsVideo: Bool { activeLivePlayer != nil ? gate.canRequest && networkAllowed : side != nil && controller.state == .ready }
     /// The picture owns the artwork's place: from the tap, while it loads, and
     /// while it shows. False once there is nothing to show.
     var presents: Bool { holdsDeck || showsVideo || (isLoading && !settledOnCover && gate.canRequest && networkAllowed) }
@@ -793,11 +793,6 @@ final class VideoPlayback: NSObject {
                 resolved = Pick(side: resolved.side, candidateId: candidateId, candidate: resolved.candidate,
                                 map: map, remaining: resolved.remaining)
             }
-            // An earlier play found this video to be another recording.
-            if let map = resolved.map, !map.confident {
-                await fallbacks(id: id, pick: resolved, ruledOut: true)
-                return
-            }
             await shaped.value
             guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
             publish(pick: resolved, id: id, mark: mark)
@@ -807,10 +802,15 @@ final class VideoPlayback: NSObject {
                 prepareAhead()
                 return
             }
-            if let map = resolved.map {
-                PlaybackDebugLog.shared.record("video: picture of \(candidateId) aligned: \(map.summary)", about: id)
+            if let map = resolved.map, map.confident {
+                PlaybackDebugLog.shared.record(
+                    "video: picture of \(candidateId) aligned: \(map.summary) min-window=\(String(format: "%.3f", map.minimumWindowSimilarity))",
+                    about: id
+                )
+                prepareAhead()
+            } else {
+                await fallbacks(id: id, pick: resolved, ruledOut: true)
             }
-            prepareAhead()
         case .none:
             // A completed search with no qualifying video: remember the verdict
             // so the whole song is not searched again, and answer with the notice.
@@ -867,74 +867,54 @@ final class VideoPlayback: NSObject {
         qualities = []
         preparing = true
         syncPictureVisible()
-        let next = await nextLinedUp(id: id, track: hooks?.track(), after: pick, urgent: true) { [weak self] in
-            self?.mountedId == id && self?.gate.canRequest == true
-        }
-        guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
-        if let found = next.pick, let map = found.map {
-            PlaybackDebugLog.shared.record("video: picture of \(found.candidateId ?? id) aligned: \(map.summary)", about: id)
-            shapeVideoId = nil
-            await takeShape(of: found, for: id)
+        // A video whose audio could not be fetched has not been ruled out.
+        var ruledOut = first
+        for candidate in pick.remaining {
             guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
-            preparing = false
-            resolvedId = id
-            side = found.side
-            qualities = found.side.qualityHeights
-            controller.attach(found.side, timeMap: map)
-            syncPictureVisible()
-            prepareAhead()
-            return
-        }
-        // Every video found is another recording: a remix, a live take, a
-        // re-edit. The song plays on under its cover; putting the video's own
-        // audio in its place would cut off what is being listened to.
-        if first && next.ruledOut { negativeAnswers.remember(id, at: Date()) }
-        PlaybackDebugLog.shared.record("video: no video lines up with this song; its cover stays", about: id)
-        finishEmpty(id: id, notice: String(localized: "No music video for this song"))
-    }
-
-    /// The first candidate after `pick` that carries the song's recording.
-    /// YouTube Music's own pairing is one video, and now and then another
-    /// edit; the search is asked for more before giving up. `ruledOut` is
-    /// false when a request failed on the way: that is no verdict.
-    private func nextLinedUp(id: String, track: TrackInfo?, after pick: Pick, urgent: Bool,
-                             wanted: () -> Bool) async -> (pick: Pick?, ruledOut: Bool) {
-        var ruledOut = true
-        var tried = Set([pick.candidateId].compactMap { $0 })
-        var waiting = pick.remaining
-        var mayAsk = pick.candidate?.source == "counterpart"
-        while !Task.isCancelled, wanted() {
-            if waiting.isEmpty {
-                guard mayAsk, let track else { break }
-                mayAsk = false
-                guard let more = await Self.findVideoVersions(videoId: id, track: track, beyondCounterpart: true) else {
-                    return (nil, false)
-                }
-                waiting = more.filter { !tried.contains($0.videoId) }
-                if waiting.isEmpty { break }
-            }
-            let candidate = waiting.removeFirst()
-            guard tried.insert(candidate.videoId).inserted else { continue }
             guard let videoSide = try? await InnertubeStreamResolver.shared.resolveVideo(videoId: candidate.videoId) else {
                 ruledOut = false
                 continue
             }
-            guard !Task.isCancelled, wanted() else { return (nil, false) }
-            guard candidate.qualifies(videoSide) else { continue }
+            guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
+            let isCounterpart = candidate.source == "counterpart"
+            let qualifies = isCounterpart
+                ? videoSide.qualifiesAsCounterpartVideo()
+                : videoSide.qualifiesAsSearchVideo(isOfficialMusicVideo: candidate.type == "MUSIC_VIDEO_TYPE_OMV")
+            guard qualifies else { continue }
             PlaybackDebugLog.shared.record(
                 "video: aligning with \(candidate.videoId) (\(candidate.type ?? "untyped"), \(candidate.durationText ?? "?"), source=\(candidate.source ?? "search"))",
                 about: id
             )
-            guard let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidate.videoId, urgent: urgent) else {
-                ruledOut = false
-                continue
+            // Hidden until the map is confident (`side` stays nil).
+            controller.attach(videoSide)
+            let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidate.videoId, urgent: true)
+            guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
+            if let map, map.confident {
+                PlaybackDebugLog.shared.record(
+                    "video: picture of \(candidate.videoId) aligned: \(map.summary)", about: id
+                )
+                shapeVideoId = nil
+                await takeShape(of: Pick(side: videoSide, candidateId: candidate.videoId, candidate: candidate,
+                                         map: map, remaining: []), for: id)
+                guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
+                preparing = false
+                resolvedId = id
+                side = videoSide
+                qualities = videoSide.qualityHeights
+                controller.attach(videoSide, timeMap: map)
+                syncPictureVisible()
+                prepareAhead()
+                return
             }
-            if map.confident {
-                return (Pick(side: videoSide, candidateId: candidate.videoId, candidate: candidate,
-                             map: map, remaining: waiting), true)
-            }
+            if map == nil { ruledOut = false }
+            controller.detach()
         }
-        return (nil, ruledOut && !Task.isCancelled && wanted())
+        // Every video found is another recording: a remix, a live take, a
+        // re-edit. The song plays on under its cover; putting the video's own
+        // audio in its place would cut off what is being listened to.
+        if ruledOut { negativeAnswers.remember(id, at: Date()) }
+        PlaybackDebugLog.shared.record("video: no video lines up with this song; its cover stays", about: id)
+        finishEmpty(id: id, notice: String(localized: "No music video for this song"))
     }
 
     /// The picture failed (usually an expired signed URL): ask once more,
@@ -992,39 +972,45 @@ final class VideoPlayback: NSObject {
         }
         guard !Task.isCancelled else { return .failed }
         guard let track else { return sawFailure ? .failed : .none }
-        var beyond = false
-        while true {
-            guard let candidates = await Self.findVideoVersions(videoId: id, track: track, beyondCounterpart: beyond) else {
-                return .failed
+        guard let candidates = await Self.findVideoVersions(videoId: id, track: track) else {
+            return .failed
+        }
+        guard !Task.isCancelled else { return .failed }
+        let prefix = candidates.prefix(3)
+        for (index, candidate) in prefix.enumerated() {
+            guard !Task.isCancelled else { return .failed }
+            let videoSide: ResolvedVideoSide
+            do {
+                videoSide = try await InnertubeStreamResolver.shared.resolveVideo(
+                    videoId: candidate.videoId, forceRefresh: forceRefresh
+                )
+            } catch {
+                guard !Task.isCancelled else { return .failed }
+                sawFailure = true
+                continue
             }
             guard !Task.isCancelled else { return .failed }
-            for (index, candidate) in candidates.enumerated() {
-                let videoSide: ResolvedVideoSide
-                do {
-                    videoSide = try await InnertubeStreamResolver.shared.resolveVideo(
-                        videoId: candidate.videoId, forceRefresh: forceRefresh
-                    )
-                } catch {
-                    guard !Task.isCancelled else { return .failed }
-                    sawFailure = true
-                    continue
-                }
-                guard !Task.isCancelled else { return .failed }
-                guard candidate.qualifies(videoSide) else {
+            let remaining = Array(prefix.dropFirst(index + 1))
+            let isCounterpart = candidate.source == "counterpart"
+            let qualifies = isCounterpart
+                ? videoSide.qualifiesAsCounterpartVideo()
+                : videoSide.qualifiesAsSearchVideo(isOfficialMusicVideo: candidate.type == "MUSIC_VIDEO_TYPE_OMV")
+            guard qualifies else {
+                if isCounterpart {
                     PlaybackDebugLog.shared.record(
-                        "video: \(candidate.videoId) (\(candidate.type ?? "untyped"), source=\(candidate.source ?? "search")) is not moving picture (AVC/MP4=\(videoSide.isAVCInMP4), \(videoSide.kbpsPerMegapixel.map { String(format: "%.0f", $0) } ?? "?") kbps/MP); next",
+                        "video: counterpart \(candidate.videoId) rejected (AVC/MP4=\(videoSide.isAVCInMP4), bitrate=\(videoSide.bitrate.map { String($0) } ?? "?") kbps, \(videoSide.kbpsPerMegapixel.map { String(format: "%.0f", $0) } ?? "?") kbps/MP)",
                         about: id
                     )
-                    continue
                 }
-                // A measurement an earlier play saved, if any.
-                let map = await VideoVersionAlignment.shared.cachedMap(songId: id, videoId: candidate.videoId)
-                return .pick(Pick(side: videoSide, candidateId: candidate.videoId, candidate: candidate,
-                                  map: map, remaining: Array(candidates.dropFirst(index + 1))))
+                PlaybackDebugLog.shared.record(
+                    "video: \(candidate.videoId) (\(candidate.type ?? "untyped")) is not moving picture; next", about: id
+                )
+                continue
             }
-            // The official pairing has no usable picture: the search may.
-            guard !beyond, candidates.first?.source == "counterpart" else { break }
-            beyond = true
+            // The provisional map: a measurement an earlier play saved, if any.
+            let map = await VideoVersionAlignment.shared.cachedMap(songId: id, videoId: candidate.videoId)
+            return .pick(Pick(side: videoSide, candidateId: candidate.videoId, candidate: candidate,
+                              map: map, remaining: remaining))
         }
         return sawFailure ? .failed : .none
     }
@@ -1132,30 +1118,15 @@ final class VideoPlayback: NSObject {
                let url = URL(string: rendition.url) {
                 _ = try? await VideoIndexCache.shared.index(source: url, headers: pick.side.headers)
             }
-            if !align, pick.map?.confident != false { self.park(pick, map: pick.map, for: id) }
-            guard let candidateId = pick.candidateId, pick.map?.confident != true else { return }
+            if !align { self.park(pick, map: pick.map, for: id) }
+            guard let candidateId = pick.candidateId, pick.map == nil else { return }
             // Lined up before the switch is touched, for those who use it.
             guard align || (Self.recentSwitchUser && !NetworkQuality.shared.metered) else { return }
             // Through AnalysisTurns: one heavy analysis at a time.
             let measured = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId, urgent: urgent)
-            guard !Task.isCancelled, self.warmingAllowed(for: id), let measured else { return }
-            if measured.confident {
-                self.rememberPrepared(songId: id, pick: pick, map: measured)
-                PlaybackDebugLog.shared.record("video: lined up ahead with \(candidateId): \(measured.summary)", about: id)
-                return
-            }
-            // Another recording: the rest are tried now, not once it plays.
-            let next = await self.nextLinedUp(id: id, track: track, after: pick, urgent: urgent) { [weak self] in
-                self?.warmingAllowed(for: id) == true
-            }
-            guard !Task.isCancelled, self.warmingAllowed(for: id) else { return }
-            if let found = next.pick, let map = found.map {
-                self.rememberPrepared(songId: id, pick: found, map: map)
-                PlaybackDebugLog.shared.record("video: lined up ahead with \(found.candidateId ?? id): \(map.summary)", about: id)
-            } else if next.ruledOut {
-                self.preparedAhead.removeValue(forKey: id)
-                self.negativeAnswers.remember(id, at: Date())
-            }
+            guard !Task.isCancelled, self.warmingAllowed(for: id), let measured, measured.confident else { return }
+            self.rememberPrepared(songId: id, pick: pick, map: measured)
+            PlaybackDebugLog.shared.record("video: lined up ahead with \(candidateId): \(measured.summary)", about: id)
         }
         warmTasks[id] = WarmTask(token: token, task: task)
     }
@@ -1267,23 +1238,15 @@ final class VideoPlayback: NSObject {
         let durationText: String?
         let type: String?
         let source: String?
-
-        func qualifies(_ side: ResolvedVideoSide) -> Bool {
-            source == "counterpart"
-                ? side.qualifiesAsCounterpartVideo()
-                : side.qualifiesAsSearchVideo(isOfficialMusicVideo: type == "MUSIC_VIDEO_TYPE_OMV")
-        }
     }
 
     private static func findVideoVersions(
-        videoId: String, track: (title: String, artist: String, seconds: Double, durationText: String?),
-        beyondCounterpart: Bool
+        videoId: String, track: (title: String, artist: String, seconds: Double, durationText: String?)
     ) async -> [VideoVersion]? {
         await withCheckedContinuation { continuation in
             VideoVersionBridge.shared.find(
                 videoId: videoId, title: track.title, artist: track.artist,
                 durationText: track.durationText ?? (track.seconds > 0 ? QueueEntry.formatDuration(track.seconds) : nil),
-                beyondCounterpart: beyondCounterpart,
                 callback: VideoVersionAdapter { json, message in
                     if let message {
                         // A failed search is not an empty one: nil, not [].

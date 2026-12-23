@@ -144,80 +144,18 @@ object TrackMatcher {
         .firstOrNull()
 
     /**
-     * Official music videos that may show [target], likeliest first.
-     *
-     * Only candidates: the player compares the recordings before it shows one.
-     * So the title need not be printed the same way — one may carry a subtitle
-     * the other leaves out, or say "Album Version" — but it must be the same
-     * artist, and never a take that says it is another one. Runtime orders and
-     * does not refuse, since a video may open with a scene.
+     * Official music-video candidates can include long visual intros/outros or
+     * alternate edits, so runtime is not a match veto. Keep the exact recording
+     * identity checks from [bestOfficialAudioForVideo], then sort closest runtime
+     * first so the caller can try the most plausible cut first.
      */
-    fun rankedOfficialVideos(candidates: List<Song>, target: Target): List<Song> {
-        val wanted = parseTitle(target.title, target.artist)
-        return candidates.mapNotNull { candidate ->
-            val credit = creditOf(candidate)
-            val got = parseTitle(candidate.title, credit)
-            val exact = sameTitle(wanted, got)
-            when {
-                !sharesArtist(target.artist, credit) || !sameTake(wanted, got) -> null
-                !exact && !oneTitleHoldsTheOther(wanted, got) -> null
-                else -> candidate to (exact && wanted.versions == got.versions)
-            }
-        }.sortedWith(
-            compareByDescending<Pair<Song, Boolean>> { it.second }
-                .thenBy { (candidate, _) -> runtimeGap(candidate, target) },
-        ).map { it.first }
-    }
-
-    /**
-     * Uploads that say they are [target]'s official music video though YouTube
-     * has not tied them to the artist, as with most labels outside its music
-     * partners. Anyone can upload, so the row has to name the artist and the
-     * whole title, and either say it is the official video or come from the
-     * artist's own channel. The recordings are compared afterwards as well.
-     */
-    fun claimedOfficialVideos(candidates: List<Song>, target: Target): List<Song> {
-        val wanted = parseTitle(target.title, target.artist)
-        val title = wanted.words.filter { it !in JOINING_WORDS }
-        val artists = artistNames(target.artist).filter { it.isNotEmpty() }
-        if (title.isEmpty() || artists.isEmpty()) return emptyList()
-        return candidates.mapNotNull { candidate ->
-            val channel = creditOf(candidate)
-            val own = sharesArtist(target.artist, channel)
-            // Every word of the row, brackets and credits included.
-            val words = candidate.title.lowercase().replace("&", " and ").split(ANY_BREAK)
-                .map(::alnum).filter { it.isNotEmpty() && it !in JOINING_WORDS }
-            val named = own || artists.any { runOf(words, it) }
-            val claims = OFFICIAL_CLAIM.containsMatchIn(candidate.title)
-            val got = parseTitle(candidate.title, target.artist)
-            // An artist called like the song must be named beside it.
-            val rest = if (own) words else words - artists.firstOrNull { runOf(words, it) }.orEmpty().toSet()
-            val titled = runOf(rest, title) || sameTitle(wanted, got)
-            if (named && titled && (claims || own) && sameTake(wanted, got)) candidate to own else null
-        }.sortedByDescending { it.second }.map { it.first }
-    }
-
-    /** The channel or artist of a row, without the view count search adds. */
-    private fun creditOf(candidate: Song): String = candidate.artist.substringBefore("•").trim()
-
-    private fun runtimeGap(candidate: Song, target: Target): Int {
-        val wanted = target.durationSec
-        val got = secondsOf(candidate.durationText)
-        return if (wanted == null || got == null) Int.MAX_VALUE else abs(wanted - got)
-    }
-
-    /** No marker on one side alone that names another take of the song. */
-    private fun sameTake(wanted: TitleParts, got: TitleParts): Boolean =
-        (wanted.versions - got.versions + (got.versions - wanted.versions)).all { it in SAME_TAKE_WORDS }
-
-    /** One title is the other with a subtitle or a credit around it. */
-    private fun oneTitleHoldsTheOther(wanted: TitleParts, got: TitleParts): Boolean {
-        val a = wanted.words.filter { it !in JOINING_WORDS }
-        val b = got.words.filter { it !in JOINING_WORDS }
-        val shorter = if (a.size <= b.size) a else b
-        if (shorter.joinToString("").length < 5) return false
-        return runOf(a, b) || runOf(b, a)
-    }
+    fun rankedOfficialVideos(candidates: List<Song>, target: Target): List<Song> = candidates
+        .filter { candidate -> sameOfficialTitleAndArtist(candidate, target) }
+        .sortedBy { candidate ->
+            val wanted = target.durationSec
+            val got = secondsOf(candidate.durationText)
+            if (wanted == null || got == null) Int.MAX_VALUE else abs(wanted - got)
+        }
 
     private fun sameOfficialTitleAndArtist(candidate: Song, target: Target): Boolean {
         val wanted = parseTitle(target.title, target.artist)
@@ -764,18 +702,6 @@ object TrackMatcher {
         "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical",
         "official", "full", "hd", "hq", "4k", "mp3", "ost", "soundtrack",
     )
-
-    /** Markers that describe how a recording was cut or labelled, not another take. */
-    private val SAME_TAKE_WORDS = setOf("version", "edit", "extended", "mix")
-
-    /** How uploads say "official video", in the languages they are titled in. */
-    private val OFFICIAL_CLAIM = Regex(
-        """\b(official|oficial|officiel|offizielles?|ufficiale|officieel|oficjalny|resmi)\b[^|]*\b(video|videos|clip|klip|teledysk|vid[eé]o|mv|m/v|hd|4k)\b""" +
-            """|\b(video|clip|v[ií]deo ?clip|vid[eé]o|klip|mv|m/v)\b[^|]*\b(official|oficial|officiel|ufficiale|officieel|resmi)\b""" +
-            """|(^|[\s\[(])m/?v($|[\s\])])|官方|公式|공식|뮤직비디오|официальн|премьера клипа""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val ANY_BREAK = Regex("""[\s　.·,;:|/\\()\[\]{}"“”‘’'\-–—_~!?]+""")
 
     /** Dropped from the core so that "Jack and Jill" and "Jack & Jill" are one title. */
     private val JOINING_WORDS = setOf("and")

@@ -36,7 +36,7 @@ const FRAME_SECONDS: f64 = CHROMA_HOP as f64 / RATE;
 /// Onset envelope for refinement: 512-sample frames every 110 (10 ms).
 const ONSET_FFT: usize = 512;
 const ONSET_HOP: usize = 110;
-pub(crate) const ONSET_SECONDS: f64 = ONSET_HOP as f64 / RATE;
+const ONSET_SECONDS: f64 = ONSET_HOP as f64 / RATE;
 
 /// The other upload advancing while the song waits (an intro, a skit, an outro
 /// the song lacks), per 100 ms frame. Between a matched frame (~0.05) and a
@@ -170,7 +170,7 @@ pub fn align(song: &[f32], other: &[f32]) -> Option<Alignment> {
     })
 }
 
-pub(crate) fn decode_mono(path: &str) -> Option<Vec<f32>> {
+fn decode_mono(path: &str) -> Option<Vec<f32>> {
     let mut decoder = SymphoniaDecoder::open_available(&SourceKind::parse(path), &HashMap::new()).ok()?;
     let rate = decoder.sample_rate() as f64;
     let mut mono = Vec::new();
@@ -228,7 +228,7 @@ fn chroma(signal: &[f32]) -> Vec<Option<[f32; 12]>> {
 }
 
 /// Positive spectral flux, one value per 10 ms.
-pub(crate) fn onsets(signal: &[f32]) -> Vec<f32> {
+fn onsets(signal: &[f32]) -> Vec<f32> {
     let mut transform = Spectrum::new(ONSET_FFT);
     let mut previous: Vec<f64> = vec![0.0; ONSET_FFT / 2];
     let mut envelope = Vec::new();

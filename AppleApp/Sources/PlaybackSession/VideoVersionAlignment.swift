@@ -6,7 +6,7 @@ import BitChordShared
 /// A music video is rarely the song's cut: "Money" opens 3.7 s earlier and
 /// stops for an 11.6 s interlude at 1:23. One clock offset would put the
 /// picture eleven seconds off for the second half. The engine's
-/// `map_picture` finds every stretch of the song in it; this fetches the
+/// `align_versions` maps the whole song, segment by segment; this fetches the
 /// video's audio, runs it once per pair and keeps the answer, so the picture
 /// can follow the song's own audio through an intro and past an interlude.
 actor VideoVersionAlignment {
@@ -18,36 +18,52 @@ actor VideoVersionAlignment {
             let songEnd: Double
             let offset: Double
         }
-        /// In song order. A hole between two is a passage the video lacks.
         let segments: [Segment]
         let confident: Bool
-        /// Of the song, how much is heard in the video.
-        let covered: Double
-        /// Which rule judged the match: one judged by an older rule is
-        /// measured again, whatever it said.
+        let minimumWindowSimilarity: Double
+        /// Which rule judged the match. A saved refusal under an older rule is
+        /// measured again; a match it accepted still stands.
         let rule: Int
-        static let currentRule = 3
-        var isCurrent: Bool { rule >= Self.currentRule }
+        static let currentRule = 2
+        var isCurrent: Bool { minimumWindowSimilarity >= 0 && (confident || rule >= Self.currentRule) }
 
-        init(segments: [Segment], confident: Bool, covered: Double = 1) {
+        init(segments: [Segment], confident: Bool, minimumWindowSimilarity: Double) {
             rule = Self.currentRule
             self.segments = segments
             self.confident = confident
-            self.covered = covered
+            self.minimumWindowSimilarity = minimumWindowSimilarity
         }
 
-        /// Whether the video carries this moment of the song. Where it does
-        /// not, it shows another scene, another song or its credits.
-        func carries(_ song: Double) -> Bool {
-            segments.contains { song >= $0.songStart && song < $0.songEnd }
-                || (segments.last.map { song >= $0.songEnd && song < $0.songEnd + 0.5 } ?? true)
+        private enum CodingKeys: String, CodingKey {
+            case segments, confident, minimumWindowSimilarity, rule
         }
 
-        /// Video time for a song time. In a hole the picture waits where the
-        /// next segment will need it; after the last, its offset holds.
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            segments = try values.decode([Segment].self, forKey: .segments)
+            confident = try values.decode(Bool.self, forKey: .confident)
+            // A pre-window map lacks this metric and must be remeasured before
+            // being trusted by the video surface.
+            minimumWindowSimilarity = try values.decodeIfPresent(Double.self, forKey: .minimumWindowSimilarity) ?? -1
+            rule = try values.decodeIfPresent(Int.self, forKey: .rule) ?? 1
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(segments, forKey: .segments)
+            try values.encode(confident, forKey: .confident)
+            try values.encode(minimumWindowSimilarity, forKey: .minimumWindowSimilarity)
+            try values.encode(rule, forKey: .rule)
+        }
+
+        /// Video time for a song time. Before the first segment and after the
+        /// last, the nearest segment's offset holds.
         func videoTime(at song: Double) -> Double {
-            let segment = segments.first { song < $0.songEnd } ?? segments.last
-            return song + (segment?.offset ?? 0)
+            if let segment = segments.first(where: { song >= $0.songStart && song < $0.songEnd }) {
+                return song + segment.offset
+            }
+            let nearest = song < (segments.first?.songStart ?? 0) ? segments.first : segments.last
+            return song + (nearest?.offset ?? 0)
         }
 
         var summary: String {
@@ -145,20 +161,19 @@ actor VideoVersionAlignment {
                 analysisWork.cancel()
             }
             guard !Task.isCancelled else { return nil }
-            guard case .measured(let found) = rec else {
+            guard let rec else {
                 PlaybackDebugLog.shared.record("video align: \(videoId) could not be decoded", about: songId)
                 return nil
             }
-            // Heard nowhere in it: as firm an answer as a map.
-            let rec = found ?? PictureMapRec(stretches: [], exact: 0, covered: 0, correlation: 0, confident: false)
             let map = Map(
-                segments: rec.stretches.map { .init(songStart: $0.songStart, songEnd: $0.songEnd, offset: $0.offset) },
-                confident: rec.confident, covered: rec.covered
+                segments: rec.segments.map { .init(songStart: $0.songStart, songEnd: $0.songEnd, offset: $0.offset) },
+                confident: rec.confident,
+                minimumWindowSimilarity: rec.minimumWindowSimilarity
             )
             PlaybackDebugLog.shared.record(String(
-                format: "video align: %@ %@ in %.1fs (same recording %.2f, song covered %.2f, correlation %.2f): %@",
-                videoId, rec.confident ? "aligned" : "NOT this recording", Date().timeIntervalSince(started),
-                rec.exact, rec.covered, rec.correlation, map.summary
+                format: "video align: %@ %@ in %.1fs (similarity %.2f, baseline %.2f, window minimum %.2f, coverage %.2f): %@",
+                videoId, rec.confident ? "aligned" : "NOT confident", Date().timeIntervalSince(started),
+                rec.similarity, rec.baseline, rec.minimumWindowSimilarity, rec.coverage, map.summary
             ), about: songId)
             if let data = try? JSONEncoder().encode(map) { try? data.write(to: file, options: .atomic) }
             return map
@@ -231,15 +246,10 @@ actor VideoVersionAlignment {
 /// one such call running at a time; cancelled queued jobs never start one.
 private actor VideoAlignmentWorker {
     static let shared = VideoAlignmentWorker()
-    enum Outcome: Sendable {
-        case unreadable
-        case measured(PictureMapRec?)
-    }
-    func align(song: String, video: String, turn: UUID) async -> Outcome {
-        guard !Task.isCancelled else { return .unreadable }
+    func align(song: String, video: String, turn: UUID) async -> VersionAlignmentRec? {
+        guard !Task.isCancelled else { return nil }
         return await AnalysisTurns.take(id: turn) {
-            guard !Task.isCancelled else { return .unreadable }
-            do { return .measured(try mapPicture(songPath: song, videoPath: video)) } catch { return .unreadable }
+            Task.isCancelled ? nil : alignVersions(songPath: song, otherPath: video)
         }
     }
 }
