@@ -160,6 +160,15 @@ struct VideoTheaterView: View {
     private var host: VideoTheaterHost { .shared }
     private var video: VideoPlayback { .shared }
 
+    private var controlsShown: Bool {
+        #if os(macOS)
+        // Not while the picture is on its way from or to the player.
+        controlsVisible && MacTheaterFlight.shared.settled
+        #else
+        controlsVisible
+        #endif
+    }
+
     private var duration: Double {
         let value = controller.duration
         return value.isFinite && value > 0 ? value : 1
@@ -181,9 +190,12 @@ struct VideoTheaterView: View {
             ZStack {
                 Color.black
                 pictureLayer(size: laid)
-                if controlsVisible {
-                    controlsLayer(insets: insets)
+                ZStack {
+                    if controlsShown {
+                        controlsLayer(insets: insets).transition(.opacity)
+                    }
                 }
+                .animation(.easeInOut(duration: 0.2), value: controlsShown)
             }
             .frame(width: laid.width, height: laid.height)
             #if os(iOS)
@@ -225,6 +237,9 @@ struct VideoTheaterView: View {
         }
         #if os(macOS)
         .onContinuousHover(coordinateSpace: .local) { _ in revealControls() }
+        .onChange(of: frameReady || !video.presents, initial: true) { _, ready in
+            MacTheaterFlight.shared.hasPicture = ready
+        }
         #endif
     }
 
@@ -270,7 +285,6 @@ struct VideoTheaterView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { handlePictureTap() }
-        #if os(iOS)
         // Simultaneous, so a pinch or a swipe-down never cancels the tap
         // recognizer, and a tap never waits for them.
         .simultaneousGesture(
@@ -281,6 +295,7 @@ struct VideoTheaterView: View {
                     else if value.magnification < 0.8 { fill = false }
                 }
         )
+        #if os(iOS)
         .simultaneousGesture(swipeDownToClose)
         #endif
     }
@@ -295,7 +310,8 @@ struct VideoTheaterView: View {
     }
 
     /// A tap toggles the controls; the second tap of a double tap toggles
-    /// between letterboxed and filled.
+    /// between letterboxed and filled. On the Mac it takes the picture back to
+    /// the player, as the same double click brought it here.
     private func handlePictureTap() {
         let now = Date()
         if now.timeIntervalSince(lastTapAt) < 0.35 {
@@ -307,7 +323,11 @@ struct VideoTheaterView: View {
                 controlsBeforeDoubleTap = nil
                 if controlsVisible { controlActivity += 1 }
             }
+            #if os(macOS)
+            host.close()
+            #else
             fill.toggle()
+            #endif
             return
         }
         lastTapAt = now
@@ -334,6 +354,8 @@ struct VideoTheaterView: View {
     private func controlsLayer(insets: EdgeInsets) -> some View {
         ZStack(alignment: .top) {
             // Scrims, so the white controls keep their contrast on any frame.
+            // The whole picture a little, for the buttons in the middle of it.
+            Color.black.opacity(0.32).allowsHitTesting(false)
             VStack(spacing: 0) {
                 LinearGradient(
                     colors: [.black.opacity(0.62), .clear],
@@ -398,40 +420,41 @@ struct VideoTheaterView: View {
                     Image(systemName: "pip.enter")
                         .scaledFont(size: 15, weight: .semibold)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(VideoGlassButtonStyle())
                 .disabled(!video.canStartPictureInPicture)
-                .modifier(VideoGlassDisc())
                 .accessibilityLabel(String(localized: "Picture in Picture"))
                 .help(String(localized: "Picture in Picture"))
             }
-            #if os(macOS)
-            Button { toggleWindowFullScreen() } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .scaledFont(size: 15, weight: .semibold)
-            }
-            .buttonStyle(.plain)
-            .modifier(VideoGlassDisc())
-            .help(String(localized: "Toggle full screen (F)"))
-            .accessibilityLabel(String(localized: "Toggle full screen"))
-            #endif
             #if os(iOS)
             Button { turn() } label: {
                 Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                     .scaledFont(size: 15, weight: .semibold)
             }
-            .buttonStyle(.plain)
-            .modifier(VideoGlassDisc())
+            .buttonStyle(VideoGlassButtonStyle())
             .accessibilityLabel(isLandscape ? String(localized: "Portrait") : String(localized: "Landscape"))
             #endif
+            #if os(macOS)
+            // The way back from the player's arrows pointing out.
+            Button { host.close() } label: {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .scaledFont(size: 15, weight: .semibold)
+            }
+            .buttonStyle(VideoGlassButtonStyle())
+            .accessibilityLabel(String(localized: "Back to player"))
+            .help(String(localized: "Back to player"))
+            #else
             Button { host.close() } label: {
                 Image(systemName: "xmark")
                     .scaledFont(size: 15, weight: .semibold)
             }
-            .buttonStyle(.plain)
-            .modifier(VideoGlassDisc())
+            .buttonStyle(VideoGlassButtonStyle())
             .accessibilityLabel(String(localized: "Close"))
             .help(String(localized: "Close"))
+            #endif
         }
+        #if os(macOS)
+        .modifier(MacTitleRow())
+        #endif
     }
 
     /// Previous / -10 / play-pause / +10 / next, large targets, at most 420 pt

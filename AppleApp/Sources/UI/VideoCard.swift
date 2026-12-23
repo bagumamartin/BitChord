@@ -185,9 +185,8 @@ struct VideoCard: View {
                         Image(systemName: "pip.enter")
                             .scaledFont(size: 14, weight: .semibold)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(VideoGlassButtonStyle())
                     .disabled(!video.canStartPictureInPicture)
-                    .modifier(VideoGlassDisc())
                     .accessibilityLabel(String(localized: "Picture in Picture"))
                     .help(String(localized: "Picture in Picture"))
                 }
@@ -197,8 +196,7 @@ struct VideoCard: View {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .scaledFont(size: 14, weight: .semibold)
                 }
-                .buttonStyle(.plain)
-                .modifier(VideoGlassDisc())
+                .buttonStyle(VideoGlassButtonStyle())
                 .accessibilityLabel(String(localized: "Full screen"))
                 .help(String(localized: "Full screen"))
             }
@@ -319,6 +317,19 @@ struct VideoGlassDisc: ViewModifier {
             .modifier(VideoGlassBackground(shape: AnyShape(Circle())))
             .frame(width: 44, height: 44)
             .contentShape(Circle())
+    }
+}
+
+/// A button on that disc. The disc is part of the label: around the button, only
+/// the glyph itself took a tap or a click.
+struct VideoGlassButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(isEnabled ? 1 : 0.4)
+            .modifier(VideoGlassDisc())
+            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

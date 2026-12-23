@@ -86,26 +86,47 @@ actor MusicAnalysisQueue {
 actor AnalysisTurns {
     static let shared = AnalysisTurns()
     private var busy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, turn: CheckedContinuation<Bool, Never>)] = []
+    /// Jobs somebody is watching a screen for, that have not asked yet.
+    private var hurried: Set<UUID> = []
 
-    private func acquire() async {
-        guard busy else { busy = true; return }
-        await withCheckedContinuation { waiting.append($0) }
+    /// True when the job holds the turn and has to give it back.
+    private func acquire(_ id: UUID) async -> Bool {
+        if hurried.remove(id) != nil { return false }
+        guard busy else { busy = true; return true }
+        return await withCheckedContinuation { waiting.append((id, $0)) }
     }
 
     private func release() {
-        if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().turn.resume(returning: true) }
+    }
+
+    private func finished(_ id: UUID, held: Bool) {
+        hurried.remove(id)
+        if held { release() }
+    }
+
+    /// Lets a job run now, beside whatever has the turn. For a short one that
+    /// the listener is waiting on; the queue ahead of it can be most of a minute.
+    func hurry(_ id: UUID) {
+        if let index = waiting.firstIndex(where: { $0.id == id }) {
+            waiting.remove(at: index).turn.resume(returning: false)
+        } else {
+            // A job given up before it asked leaves its name behind.
+            if hurried.count > 32 { hurried.removeAll() }
+            hurried.insert(id)
+        }
     }
 
     /// Runs `job` once no other heavy analysis is running.
-    static func take<T: Sendable>(_ job: @Sendable () async throws -> T) async rethrows -> T {
-        await shared.acquire()
+    static func take<T: Sendable>(id: UUID = UUID(), _ job: @Sendable () async throws -> T) async rethrows -> T {
+        let held = await shared.acquire(id)
         do {
             let value = try await job()
-            await shared.release()
+            await shared.finished(id, held: held)
             return value
         } catch {
-            await shared.release()
+            await shared.finished(id, held: held)
             throw error
         }
     }

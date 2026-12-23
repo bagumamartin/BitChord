@@ -469,7 +469,8 @@ struct RootView: View {
         .overlay(alignment: .topLeading) {
             MacWindowToolbar(
                 away: onboardingPresented || (MacPlayerMorph.shared.mounted && !MacPlayerMorph.shared.leaving),
-                covered: onboardingPresented || MacPlayerMorph.shared.open
+                covered: onboardingPresented || MacPlayerMorph.shared.open,
+                player: MacPlayerMorph.shared.mounted && !MacPlayerMorph.shared.leaving
             )
                 .frame(width: 0, height: 0)
         }
@@ -990,21 +991,48 @@ private struct MacWindowToolbar: NSViewRepresentable {
     let away: Bool
     /// It is at rest there.
     let covered: Bool
+    /// The player's own controls are in the titlebar's row.
+    let player: Bool
 
     func makeNSView(context: Context) -> MacWindowToolbarView { MacWindowToolbarView() }
     func updateNSView(_ nsView: MacWindowToolbarView, context: Context) {
-        nsView.set(away: away, covered: covered)
+        nsView.set(away: away, covered: covered, player: player)
+    }
+}
+
+/// The titlebar lies over the window's content and keeps every click in its row,
+/// even with nothing of its own there. Under the window's buttons, this gives
+/// them to the content instead while the player has its controls there.
+private final class MacTitlebarClicks: NSView {
+    var passes = false
+    private weak var main: NSWindow?
+
+    func lie(in bar: NSView, of window: NSWindow) {
+        main = window
+        guard superview !== bar else { return }
+        frame = bar.bounds
+        autoresizingMask = [.width, .height]
+        bar.addSubview(self, positioned: .below, relativeTo: nil)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // In full screen the titlebar is a window of its own.
+        guard passes, let superview, let window, window === main,
+              let content = window.contentView, let frame = content.superview else { return nil }
+        return content.hitTest(frame.convert(superview.convert(point, to: nil), from: nil))
     }
 }
 
 private final class MacWindowToolbarView: NSView {
     private var away = false
     private var covered = false
+    private let clicks = MacTitlebarClicks()
     private var observers: [NSObjectProtocol] = []
     private var updateScheduled = false
     private var isConfiguring = false
 
-    func set(away: Bool, covered: Bool) {
+    func set(away: Bool, covered: Bool, player: Bool) {
+        clicks.passes = player
         guard away != self.away || covered != self.covered else { return }
         let fades = away != self.away
         self.away = away
@@ -1023,8 +1051,9 @@ private final class MacWindowToolbarView: NSView {
             let visible = !(fullScreen && covered)
             if toolbar.isVisible != visible { toolbar.isVisible = visible }
         }
+        clicks.lie(in: bar, of: window)
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map { window.standardWindowButton($0) }
-        for view in bar.subviews where !buttons.contains(where: { $0 === view }) {
+        for view in bar.subviews where view !== clicks && !buttons.contains(where: { $0 === view }) {
             let alpha: CGFloat = away ? 0 : 1
             guard view.alphaValue != alpha || view.isHidden != (away && !animated) else { continue }
             if animated {

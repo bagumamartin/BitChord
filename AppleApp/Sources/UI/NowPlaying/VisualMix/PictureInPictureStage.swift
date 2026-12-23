@@ -57,10 +57,17 @@ final class PictureInPictureStage: NSObject {
 
     private(set) var active = false
     private let hooks: Hooks
-    private let layer = AVSampleBufferDisplayLayer()
     #if os(iOS)
+    /// The layer belongs to a view: the system looks for the scene through it,
+    /// and refuses to open the window for a bare layer.
+    private final class Holder: UIView {
+        override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+    }
+    private let holder = Holder()
+    private var layer: AVSampleBufferDisplayLayer { holder.layer as! AVSampleBufferDisplayLayer }
     private var pip: AVPictureInPictureController?
     #else
+    private let layer = AVSampleBufferDisplayLayer()
     private var window: MacPictureWindow?
     #endif
     private var timer: DispatchSourceTimer?
@@ -92,6 +99,9 @@ final class PictureInPictureStage: NSObject {
     init(hooks: Hooks) {
         self.hooks = hooks
         super.init()
+        #if os(iOS)
+        holder.isUserInteractionEnabled = false
+        #endif
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
     }
@@ -216,7 +226,11 @@ final class PictureInPictureStage: NSObject {
         window?.remove()
         window = nil
         #endif
+        #if os(iOS)
+        holder.removeFromSuperview()
+        #else
         layer.removeFromSuperlayer()
+        #endif
         layer.sampleBufferRenderer.flush(removingDisplayedImage: true)
         layer.controlTimebase = nil
     }
@@ -245,14 +259,12 @@ final class PictureInPictureStage: NSObject {
         let window = anchor?.window ?? UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         guard let window else { return false }
-        let host = window.layer
         let frame = anchor.flatMap { $0.window == nil ? nil : $0.convert($0.bounds, to: window) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if layer.superlayer !== host { host.insertSublayer(layer, at: 0) }
-        if let frame, frame.width > 1, frame.height > 1 { layer.frame = frame }
-        else if layer.frame.width < 2 { layer.frame = CGRect(x: 0, y: 0, width: 320, height: 180) }
-        CATransaction.commit()
+        UIView.performWithoutAnimation {
+            if holder.superview !== window { window.insertSubview(holder, at: 0) }
+            if let frame, frame.width > 1, frame.height > 1 { holder.frame = frame }
+            else if holder.frame.width < 2 { holder.frame = CGRect(x: 0, y: 0, width: 320, height: 180) }
+        }
         return true
     }
     #endif
@@ -731,7 +743,8 @@ extension PictureInPictureStage: @preconcurrency AVPictureInPictureControllerDel
     func pictureInPictureController(
         _ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: any Error
     ) {
-        hooks.failed(error.localizedDescription)
+        let reason = (error as NSError).localizedFailureReason.map { " (\($0))" } ?? ""
+        hooks.failed(error.localizedDescription + reason)
         finish()
     }
 
