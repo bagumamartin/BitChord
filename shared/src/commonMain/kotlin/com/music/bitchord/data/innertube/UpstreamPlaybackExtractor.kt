@@ -214,6 +214,7 @@ internal object UpstreamPlaybackExtractor {
             videoId, maxKbps, codecPreference,
             authenticated = Innertube.cookie != null,
             liveStation = consumeLiveTap(videoId),
+            accountRefused = accountRefused(videoId),
             cleanVision = ::cleanFirst,
             vendor = ::extractVendorStream,
         )
@@ -225,13 +226,14 @@ internal object UpstreamPlaybackExtractor {
         codecPreference: YtmCodecPreference,
         authenticated: Boolean,
         liveStation: Boolean = false,
+        accountRefused: Boolean = false,
         cleanVision: suspend (String, Int, YtmCodecPreference) -> StreamResolver.ResolvedStream?,
         vendor: suspend (String, Int, YtmCodecPreference) -> StreamResolver.ResolvedStream?,
     ): StreamResolver.ResolvedStream? {
-        if (!authenticated || liveStation) {
+        if (!authenticated || liveStation || accountRefused) {
             cleanVision(videoId, maxKbps, codecPreference)?.let {
                 // A station can turn into a replay. Preserve account quality for files.
-                if (!authenticated || it.mimeType == "application/vnd.apple.mpegurl") return it
+                if (!authenticated || accountRefused || it.mimeType == "application/vnd.apple.mpegurl") return it
             }
         }
         var failure: Throwable? = null
@@ -315,6 +317,15 @@ internal object UpstreamPlaybackExtractor {
         val stoodDown = demotedUntil.load().filterValues { it.elapsedNow() < DEMOTION_WINDOW }.keys
         return perTrack + stoodDown
     }
+
+    /**
+     * Two signed-in profiles refused is the account's links being refused, not
+     * one client's. Every client counts twice (with and without a token), so
+     * walking the rest used up all of a track's attempts on the same answer and
+     * never reached the anonymous client that would have played it.
+     */
+    internal fun accountRefused(videoId: String): Boolean =
+        (excludedProfiles(Innertube.sessionGeneration, videoId) - CleanVisionClient.PROFILE).size >= 2
 
     private fun noteCrossTrackRefusal(generation: Long, profile: String, videoId: String) {
         // One track that keeps being refused is the per-track exclusion's job;
