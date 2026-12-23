@@ -68,6 +68,9 @@ final class MacPlayerMorph {
         return nil
     }
 
+    /// The cover, or the video in its place, from the window's top left.
+    var artRect: CGRect? { rect(.art) }
+
     private func measure() {
         guard let window = (markers[.art] ?? []).compactMap(\.view?.window).last
             ?? (markers[.pill] ?? []).compactMap(\.view?.window).last,
@@ -81,7 +84,7 @@ final class MacPlayerMorph {
         trip = next
     }
 
-    private var plain: Bool {
+    var plain: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             || PlatformSettings.shared.getBoolean(key: "reduce_animation", default: false)
     }
@@ -221,6 +224,179 @@ final class MacPlayerMorph {
         let drop = progress * trip.pill.minY
         return (CGPoint(x: Self.mix(art.midX, thumbnail.midX, Self.ease((progress - 0.15) / 0.85)),
                         y: min(Self.mix(art.midY + drop, thumbnail.midY, near), max(art.midY, thumbnail.midY))), near)
+    }
+}
+
+// MARK: - The video, larger
+
+/// Carries the video out of the player's picture to the whole window, and back.
+///
+/// `progress` is 1 in the picture's place and 0 over the window. With Reduce
+/// Motion, or with no picture to leave from, it fades instead.
+@MainActor
+@Observable
+final class MacTheaterFlight {
+    static let shared = MacTheaterFlight()
+    private init() {}
+
+    private(set) var mounted = false
+    /// Over the whole window and at rest: its controls may show.
+    private(set) var settled = false
+    /// The picture is up here and not in the player beneath.
+    private(set) var carries = false
+    private(set) var progress: CGFloat = 1
+    private(set) var opacity: CGFloat = 0
+    fileprivate private(set) var card = CGRect.zero
+    fileprivate private(set) var window = CGSize.zero
+    /// The theater has a picture, or a cover, to move.
+    @ObservationIgnored var hasPicture = false
+
+    @ObservationIgnored private var run = 0
+
+    /// Where to leave from or land; nil when it should fade.
+    private func measure() -> Bool {
+        guard !MacPlayerMorph.shared.plain, !VideoPlayback.shared.pictureInPictureActive,
+              let rect = MacPlayerMorph.shared.artRect,
+              let size = MacFullScreenButton.playerWindow?.contentView?.bounds.size else { return false }
+        card = rect
+        window = size
+        return true
+    }
+
+    func present() {
+        run += 1
+        let turn = run
+        if mounted { rise(turn); return }
+        hasPicture = false
+        progress = 1
+        opacity = 0
+        mounted = true
+        Task {
+            // The larger picture first has a frame of its own.
+            let deadline = ContinuousClock.now + .milliseconds(300)
+            repeat { try? await Task.sleep(for: .milliseconds(16)) }
+            while !hasPicture && ContinuousClock.now < deadline && turn == run
+            guard turn == run else { return }
+            if measure() {
+                carries = true
+                opacity = 1
+            } else {
+                progress = 0
+            }
+            // One turn there, or the change would have nowhere to start.
+            try? await Task.sleep(for: .milliseconds(16))
+            guard turn == run else { return }
+            rise(turn)
+        }
+    }
+
+    private func rise(_ turn: Int) {
+        withAnimation(carries ? .spring(duration: 0.45, bounce: 0.02) : .easeInOut(duration: 0.22),
+                      completionCriteria: .logicallyComplete) {
+            progress = 0
+            opacity = 1
+        } completion: { [weak self] in
+            guard let self, self.run == turn else { return }
+            self.settled = true
+        }
+    }
+
+    func dismiss() {
+        guard mounted else { return }
+        run += 1
+        let turn = run
+        settled = false
+        let lands = opacity > 0 && measure()
+        carries = lands
+        withAnimation(lands ? .spring(duration: 0.4, bounce: 0.02) : .easeInOut(duration: 0.22),
+                      completionCriteria: .logicallyComplete) {
+            if lands { progress = 1 } else { opacity = 0 }
+        } completion: { [weak self] in
+            guard let self, self.run == turn else { return }
+            self.reset()
+        }
+    }
+
+    /// The player itself is gone.
+    func reset() {
+        run += 1
+        mounted = false
+        settled = false
+        carries = false
+        progress = 1
+        opacity = 0
+    }
+}
+
+struct MacTheaterShell: ViewModifier {
+    func body(content: Content) -> some View {
+        let flight = MacTheaterFlight.shared, video = VideoPlayback.shared
+        content
+            .modifier(Move(
+                progress: flight.progress, card: flight.card, window: flight.window,
+                aspect: video.presents ? CGFloat(video.aspectRatio) : 1,
+                share: video.presents ? CGFloat(video.shownShare) : 1
+            ))
+            .opacity(flight.opacity)
+    }
+
+    private struct Move: ViewModifier, Animatable {
+        var progress: CGFloat
+        let card: CGRect
+        let window: CGSize
+        let aspect: CGFloat
+        let share: CGFloat
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            let moves = abs(progress) > 0.0001 && card.width > 1 && window.width > 1
+            // How large the picture is over the window, the bars in its frame aside.
+            let wide = max(min(window.width, window.height * max(aspect, 0.1)), 1)
+            let tall = max(wide / max(aspect, 0.1) * share, 1)
+            let small = max(card.width / wide, card.height / tall)
+            let x = MacPlayerMorph.mix(window.width / 2, card.midX, progress)
+            let y = MacPlayerMorph.mix(window.height / 2, card.midY, progress)
+            let width = max(MacPlayerMorph.mix(window.width, card.width, progress), 1)
+            let height = max(MacPlayerMorph.mix(window.height, card.height, progress), 1)
+            content
+                .scaleEffect(moves ? max(MacPlayerMorph.mix(1, small, progress), 0.01) : 1)
+                .offset(x: moves ? x - window.width / 2 : 0, y: moves ? y - window.height / 2 : 0)
+                .clipShape(Outline(
+                    rect: moves ? CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height) : nil,
+                    radius: 12 * min(max(progress, 0), 1)
+                ))
+        }
+    }
+
+    private struct Outline: Shape {
+        let rect: CGRect?
+        let radius: CGFloat
+        func path(in whole: CGRect) -> Path {
+            guard let rect else { return Path(whole) }
+            return Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+        }
+    }
+}
+
+/// The empty part of the player's title row does what a titlebar does.
+struct MacTitleRow: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background {
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(WindowDragGesture())
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
+                    let window = MacFullScreenButton.playerWindow
+                    switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                    case "None": break
+                    case "Minimize": window?.performMiniaturize(nil)
+                    default: window?.performZoom(nil)
+                    }
+                })
+        }
     }
 }
 

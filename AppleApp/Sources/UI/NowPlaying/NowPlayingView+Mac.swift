@@ -38,22 +38,33 @@ extension NowPlayingView {
                     if wide { twoColumnPlayer(size: geo.size) } else { portraitPlayer }
                 }
                 .padding(.top, max(0, Self.bar - geo.safeAreaInsets.top))
+                .allowsHitTesting(!VideoTheaterHost.shared.presented)
+                .accessibilityHidden(VideoTheaterHost.shared.presented)
 
                 // The full-screen video player fills the window as an overlay,
-                // not a sheet: the window stays in place.
-                if VideoTheaterHost.shared.presented {
+                // not a sheet: the window stays in place, and the video grows
+                // out of its place in the player and goes back into it.
+                if MacTheaterFlight.shared.mounted {
                     VideoTheaterView(controller: controller)
+                        .modifier(MacTheaterShell())
                         .ignoresSafeArea()
-                        .transition(.opacity)
+                        .allowsHitTesting(VideoTheaterHost.shared.presented)
                         .zIndex(10)
                 }
             }
-            .animation(.easeInOut(duration: 0.25), value: VideoTheaterHost.shared.presented)
+            .onChange(of: VideoTheaterHost.shared.presented, initial: true) { _, presented in
+                if presented { MacTheaterFlight.shared.present() } else { MacTheaterFlight.shared.dismiss() }
+            }
+            .onDisappear {
+                VideoTheaterHost.shared.close()
+                MacTheaterFlight.shared.reset()
+            }
             .overlay(alignment: .top) {
                 if !VideoTheaterHost.shared.presented {
                     macBar
                         .playerChrome()
                         .ignoresSafeArea()
+                        .transition(.opacity.animation(.easeInOut(duration: 0.2)))
                 }
             }
             .gesture(macPull(wide: wide, width: geo.size.width))
@@ -134,20 +145,14 @@ extension NowPlayingView {
                     .font(.system(size: 14, weight: .semibold))
                     // Settles a chevron's weight, which sits low in its box.
                     .offset(y: 1)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .modifier(MacBarGlass(shape: Circle()))
+            .buttonStyle(MacBarButtonStyle())
             .keyboardShortcut(.cancelAction)
             .help("Close Player")
             .accessibilityLabel("Close Player")
 
             MacFullScreenButton()
-                .buttonStyle(.plain)
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
-                .modifier(MacBarGlass(shape: Circle()))
+                .buttonStyle(MacBarButtonStyle())
 
             Spacer(minLength: 12)
 
@@ -164,15 +169,13 @@ extension NowPlayingView {
             }
 
             OutputPickerButton()
-                .buttonStyle(.plain)
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
-                .modifier(MacBarGlass(shape: Circle()))
+                .buttonStyle(MacBarButtonStyle())
         }
         .foregroundStyle(.white)
         .padding(.leading, macFullScreen ? 16 : 92)
         .padding(.trailing, 16)
         .frame(height: Self.bar)
+        .modifier(MacTitleRow())
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in macFullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in macFullScreen = false }
         .onAppear { macFullScreen = MacFullScreenButton.playerWindow?.styleMask.contains(.fullScreen) ?? false }
@@ -181,6 +184,17 @@ extension NowPlayingView {
 }
 
 #if os(macOS)
+/// A round button in the title row, the whole of which takes the click.
+private struct MacBarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: 32, height: 32)
+            .contentShape(Circle())
+            .modifier(MacBarGlass(shape: Circle()))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 private struct MacBarGlass<S: Shape>: ViewModifier {
     let shape: S
 

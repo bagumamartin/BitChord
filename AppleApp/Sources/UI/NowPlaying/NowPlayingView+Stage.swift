@@ -254,6 +254,7 @@ extension NowPlayingView {
                         .frame(height: side)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
+                .opacity(theaterCarries ? 0 : 1)
                 .artFlight(size: size, drawn: up || controller.isPlaying ? 1 : 0.86)
                 .animation(
                     motionReduced ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.88),
@@ -305,6 +306,15 @@ extension NowPlayingView {
         let shape = min(max(aspect, 0.5), 2.8)
         let wide = max(min(width, side * shape), 1)
         return CGSize(width: wide, height: wide / shape)
+    }
+
+    /// The Mac's larger video is on its way from here or back, or up.
+    private var theaterCarries: Bool {
+        #if os(macOS)
+        MacTheaterFlight.shared.carries
+        #else
+        false
+        #endif
     }
 
     @ViewBuilder
