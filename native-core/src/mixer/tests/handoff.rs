@@ -171,6 +171,7 @@ fn gapless_queue_advances_and_fires_handoff() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -285,6 +286,7 @@ fn check_self_handoff(gapless: bool) {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -400,6 +402,7 @@ fn load_pushes_current_voice_into_the_ring() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -473,6 +476,7 @@ fn cold_resume_seek_at_180_seconds_outputs_pcm_from_that_position() {
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -572,6 +576,7 @@ fn a_beatmatched_blend_holds_the_grid_then_glides_home() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -854,6 +859,7 @@ fn outgoing_eof_does_not_finish_an_incoming_fade_early() {
         loudness_enabled: false,
         loudness_mode: LoudnessMode::Off,
         swap_probe: SwapProbe::default(),
+        mix_cell: std::sync::Arc::new(crate::mixer::MixStateCell::new()),
     };
 
     assert!(
@@ -909,6 +915,7 @@ fn crossfade_handoff_playhead_is_incoming_not_outgoing_tail() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });

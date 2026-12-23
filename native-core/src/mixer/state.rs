@@ -8,7 +8,7 @@ use crate::eq::EqualizerProcessor;
 use crate::sing::SingProcessor;
 use crate::sound::{Clarity, ClarityTuning, LoudnessMatch, LoudnessMode, Protector, SoundMode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Instant;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -17,6 +17,72 @@ pub(super) enum Phase {
     Idle,
     Arming,
     Fading,
+}
+
+/// The running blend as the mixer publishes it, read by the engine's
+/// `mix_state` from the main thread up to ten times a second.
+///
+/// The mixer writes under `try_lock`: a read in flight costs one skipped
+/// pass, never a wait on the audio thread. The numeric fields are plain
+/// copies; the two source strings are re-cloned only when the pair changes.
+pub struct MixStateCell {
+    pub(super) inner: Mutex<MixStateSnapshot>,
+}
+
+/// A cheap copy of the mixer's blend reading. `active` is false whenever no
+/// queue-advance blend is in its fading phase — a same-track source swap
+/// included.
+#[derive(Clone, Debug)]
+pub struct MixStateSnapshot {
+    pub active: bool,
+    /// 0..1 through the blend, as the renderer computes it.
+    pub progress: f64,
+    /// The blend's length in wall-clock seconds.
+    pub fade_seconds: f64,
+    pub playing: bool,
+    pub outgoing_source: String,
+    pub incoming_source: String,
+    /// Each deck's audible position in its own seconds, corrected for the
+    /// ring backlog the same way the published playhead is.
+    pub outgoing_audible_seconds: f64,
+    pub incoming_audible_seconds: f64,
+    /// File seconds per wall second on each deck: the listener's speed times
+    /// any Automix stretch.
+    pub outgoing_rate: f64,
+    pub incoming_rate: f64,
+}
+
+impl Default for MixStateSnapshot {
+    fn default() -> Self {
+        Self {
+            active: false,
+            progress: 0.0,
+            fade_seconds: 0.0,
+            playing: false,
+            outgoing_source: String::new(),
+            incoming_source: String::new(),
+            outgoing_audible_seconds: 0.0,
+            incoming_audible_seconds: 0.0,
+            outgoing_rate: 1.0,
+            incoming_rate: 1.0,
+        }
+    }
+}
+
+impl MixStateCell {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(MixStateSnapshot::default()),
+        }
+    }
+
+    /// A copy of the last published reading.
+    pub fn snapshot(&self) -> MixStateSnapshot {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 pub(super) struct TransitionState {
@@ -122,6 +188,8 @@ pub(super) struct MixerState {
     pub(super) loudness_mode: LoudnessMode,
     /// Correlation probe for a source swap, see [`SwapProbe`].
     pub(super) swap_probe: SwapProbe,
+    /// The running blend, published for the engine's `mix_state` read.
+    pub(super) mix_cell: Arc<MixStateCell>,
 }
 
 /// Measures how correlated the two sides of a source swap really are.
@@ -725,5 +793,61 @@ impl MixerState {
             ((audible - processing_delay).max(0.0) * 1000.0) as u64,
             Ordering::Relaxed,
         );
+    }
+
+    /// Publishes the running blend into the shared cell. Called once per
+    /// mixer loop pass, playing or paused; never blocks on the lock (a read
+    /// in flight costs one skipped pass) and allocates only when the pair of
+    /// sources changed.
+    pub(super) fn publish_mix_state(&self) {
+        let mut cell = match self.mix_cell.inner.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let Some(transition) = self.transition.as_ref() else {
+            cell.active = false;
+            return;
+        };
+        // A same-track source swap is not a queue advance: the mix view and
+        // the scrubber's blend clock have nothing to show for it. Arming is
+        // not running either — the blend has not started sounding yet.
+        if transition.swap || transition.phase != Phase::Fading {
+            cell.active = false;
+            return;
+        }
+        let Some((progress, span_seconds)) = self.blend_progress() else {
+            cell.active = false;
+            return;
+        };
+        let (Some(outgoing), Some(incoming)) = (self.current.as_ref(), self.incoming.as_ref())
+        else {
+            cell.active = false;
+            return;
+        };
+        let buffered_s =
+            self.buffered_frames.load(Ordering::Relaxed) as f64 / self.device_rate.max(1) as f64;
+        let outgoing_rate = outgoing.effective_speed as f64 * outgoing.plan_rate;
+        let incoming_rate = incoming.effective_speed as f64 * incoming.plan_rate;
+        cell.active = true;
+        cell.progress = progress;
+        cell.fade_seconds = span_seconds;
+        cell.playing = self.playing;
+        cell.outgoing_rate = outgoing_rate;
+        cell.incoming_rate = incoming_rate;
+        // The outgoing's audible position subtracts the ring backlog: in the
+        // first half of the blend that backlog is its own audio. The incoming
+        // is read the way the playhead reads a handed-off voice — the ring it
+        // is filling still holds the outgoing's audio too, so subtracting the
+        // whole backlog would clamp a just-cued track behind its cue.
+        cell.outgoing_audible_seconds =
+            (outgoing.emitted_position_seconds() - buffered_s * outgoing_rate).max(0.0);
+        cell.incoming_audible_seconds = incoming.emitted_position_seconds().max(0.0);
+        if cell.outgoing_source != outgoing.info.source {
+            cell.outgoing_source = outgoing.info.source.clone();
+        }
+        if cell.incoming_source != incoming.info.source {
+            cell.incoming_source = incoming.info.source.clone();
+        }
     }
 }

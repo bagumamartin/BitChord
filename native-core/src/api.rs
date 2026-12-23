@@ -4,7 +4,8 @@
 use crate::mixer::{TrackInfo, TrackSource};
 use crate::records::{
     AlignmentSegmentRec, AutomixAnalysisOverlayRec, AutomixTier, DecodedRegion, EngineError,
-    LoadRequest, TrackInfoRec, TrackMetadata, TransitionPlanRec, VersionAlignmentRec,
+    LoadRequest, MixPairInfoRec, MixWaveformRec, TrackInfoRec, TrackMetadata, TransitionPlanRec,
+    VersionAlignmentRec,
 };
 use crate::PlaybackRegions;
 
@@ -273,6 +274,54 @@ pub fn seed_automix_analysis(path: String, overlay: AutomixAnalysisOverlayRec) -
 pub fn last_automix_analysis_sources() -> Vec<String> {
     let (out, inc) = crate::analyzer::last_analysis_sources();
     vec![out, inc]
+}
+
+/// The mix view's layout for a pair and the plan that would be played: where
+/// the blend sits on each track's own timeline, its beat lines, the fader
+/// curves the mixer will ride, and each deck's analysed bpm and Camelot key
+/// from the analysis cache (`analysed` false when the track has none).
+///
+/// Blocking but cheap — cache reads and arithmetic only, no decoding and no
+/// analysis. Call it off the main thread all the same.
+#[uniffi::export]
+pub fn mix_pair_info(
+    outgoing_source: String,
+    incoming_source: String,
+    plan: TransitionPlanRec,
+    outgoing_duration: f64,
+    incoming_duration: f64,
+    crossfade_seconds: f64,
+) -> MixPairInfoRec {
+    crate::mixer::mixview::pair_info(
+        &outgoing_source,
+        &incoming_source,
+        &plan.into(),
+        outgoing_duration,
+        incoming_duration,
+        crossfade_seconds,
+    )
+}
+
+/// The three-band waveform of one region of one track, decoded fresh — only
+/// the region, never the whole file. http sources take the same headers
+/// playback uses; growing files decode what has arrived, exactly as the
+/// analysis path does.
+///
+/// Blocking and CPU-bound: call it off the main thread. `None` when the
+/// region cannot be decoded.
+#[uniffi::export]
+pub fn mix_waveform(
+    source: String,
+    from_seconds: f64,
+    to_seconds: f64,
+    headers: Option<std::collections::HashMap<String, String>>,
+) -> Option<MixWaveformRec> {
+    crate::mixer::mixview::build_waveform(
+        &source,
+        from_seconds,
+        to_seconds,
+        &headers.unwrap_or_default(),
+    )
 }
 
 /// Rank Autoplay/shuffle candidates for mixing after `current_path`.
@@ -616,6 +665,9 @@ pub fn detect_playback_regions(
     source: String,
     complete: bool,
 ) -> Result<PlaybackRegions, EngineError> {
+    // A finished file is read to its end to find the outro; its first seconds
+    // were already looked at while it arrived.
+    let _paced = crate::pace::Paced::arm(complete.then_some(crate::pace::BACKGROUND_DUTY));
     crate::playback_regions::detect(&source, complete)
         .map_err(|message| EngineError::LoadFailed(message))
 }

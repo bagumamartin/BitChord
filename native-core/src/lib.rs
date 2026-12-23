@@ -7,6 +7,12 @@
 
 uniffi::setup_scaffolding!();
 
+#[cfg(target_vendor = "apple")]
+mod big_blocks;
+#[cfg(target_vendor = "apple")]
+#[global_allocator]
+static ALLOCATOR: big_blocks::BigBlocks = big_blocks::BigBlocks;
+
 pub mod align;
 pub mod analyzer;
 pub mod decode;
@@ -38,7 +44,8 @@ mod tests;
 pub use api::{
     align_versions, configure_analyzer, configure_karaoke_model, constrain_automix_plan,
     constrain_automix_plan_for_sources, core_version, detect_playback_regions,
-    last_automix_analysis_sources, next_energy_dip, rank_automix_candidates, read_track_metadata,
+    last_automix_analysis_sources, mix_pair_info, mix_waveform, next_energy_dip,
+    rank_automix_candidates, read_track_metadata,
     read_track_metadata_summary, seed_automix_analysis, set_beat_accelerator, set_http_proxy,
     write_track_tags, write_track_tags_with_lyrics,
 };
@@ -49,7 +56,8 @@ pub use playback_regions::{PlaybackInterval, PlaybackRegions};
 pub use records::{
     AlignmentSegmentRec, AudioSourceFormatRec, AutomixAnalysisOverlayRec, AutomixTier,
     DecodedRegion, EngineError, KaraokeStatus, KaraokeStatusRec, LoadRequest, MelSpectrogramResult,
-    NerdStatsRec, OutputDeviceRec, OutputHealthRec, OutputPcmMode, PlaybackState, QueuedTrackRec,
+    MixDeckInfoRec, MixPairInfoRec, MixStateRec, MixWaveformRec, NerdStatsRec, OutputDeviceRec,
+    OutputHealthRec, OutputPcmMode, PlaybackState, QueuedTrackRec,
     SourceErrorRec, TrackEndReason, TrackInfoRec, TrackMetadata, TransitionPlanRec,
     TransitionStyleRec, VerifiedAudioSourceRec, VersionAlignmentRec,
 };

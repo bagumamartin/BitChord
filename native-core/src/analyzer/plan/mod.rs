@@ -18,6 +18,16 @@ mod tests;
 pub(crate) use cache::clear_analysis_cache;
 pub use cache::{last_analysis_sources, next_energy_dip, seed_analysis_overlay, AnalysisOverlay};
 pub use cue::{last_transition_edges, TransitionEdges};
+pub(crate) use cache::{cached_analysis_info, cached_beat_at, CachedAnalysisInfo};
+
+/// A key as the analyzer spells it ("F minor") as a Camelot code ("4A") —
+/// upstream `MixViewPopup.camelotOf`'s wheel number and ring, against the
+/// pitch-class tables the planner already uses. `None` for a key it cannot
+/// read.
+pub(crate) fn camelot_code(key: &str) -> Option<String> {
+    let (number, minor) = key::camelot(key)?;
+    Some(format!("{}{}", number, if minor { "A" } else { "B" }))
+}
 
 use super::audio_analysis;
 use super::beat;

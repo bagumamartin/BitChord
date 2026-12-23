@@ -7,14 +7,14 @@ use crate::api::{
     to_track_source,
 };
 use crate::callback::{CallbackHolder, EngineCallback, SharedEvents};
-use crate::mixer::{Command, TrackInfo};
+use crate::mixer::{Command, MixStateCell, TrackInfo};
 use crate::output::{
     acquire_output_exclusive, choose_format, is_lossless_pcm_codec, open_output_stream,
     pick_output_device, release_output_exclusive, OutputControl, OutputHold,
 };
 use crate::records::{
     AudioSourceFormatRec, AutomixTier, DecodedRegion, EngineError, LoadRequest,
-    MelSpectrogramResult, NerdStatsRec, OutputDeviceRec, OutputHealthRec, OutputPcmMode,
+    MelSpectrogramResult, MixStateRec, NerdStatsRec, OutputDeviceRec, OutputHealthRec, OutputPcmMode,
     QueuedTrackRec, TrackInfoRec, TransitionPlanRec, VerifiedAudioSourceRec,
 };
 use crate::{ClarityTuning, LoudnessMeasurement, LoudnessMode, PlaybackRegions, SoundMode};
@@ -66,6 +66,8 @@ pub struct PlayerEngine {
     /// pretend otherwise; the panel reads it, nothing writes it in a loop.
     pub(super) device_name: Arc<Mutex<String>>,
     pub(super) nerd: Arc<Mutex<crate::mixer::NerdSnapshot>>,
+    /// The running blend, published by the mixer thread for `mix_state`.
+    pub(super) mix_cell: Arc<MixStateCell>,
     /// Requested PCM word length (0 = PCM_16, 1 = FLOAT_32). Read when a
     /// stream is (re)built; changing it rebuilds the unit.
     pub(super) pcm_mode: Arc<AtomicU32>,
@@ -143,6 +145,7 @@ impl PlayerEngine {
             requested_channels: Arc::new(AtomicU32::new(0)),
             device_name: Arc::new(Mutex::new(String::new())),
             nerd: Arc::new(Mutex::new(crate::mixer::NerdSnapshot::default())),
+            mix_cell: Arc::new(MixStateCell::new()),
             pcm_mode: Arc::new(AtomicU32::new(if cfg!(target_os = "ios") { 1 } else { 0 })),
             active_pcm_mode: Arc::new(AtomicU32::new(if cfg!(target_os = "ios") { 1 } else { 0 })),
             bit_perfect_depth: Arc::new(AtomicU32::new(0)),
@@ -248,6 +251,7 @@ impl PlayerEngine {
         let mixer_flush = self.flush_ring.clone();
         let mixer_bail = self.bail_flush.clone();
         let nerd = self.nerd.clone();
+        let mix_cell = self.mix_cell.clone();
         let _ = self
             .commands
             .send(Command::ObserveUnderruns(self.callback_underruns.clone()));
@@ -268,6 +272,7 @@ impl PlayerEngine {
                     mixer_flush,
                     mixer_bail,
                     nerd,
+                    mix_cell,
                 )
             })
             .map_err(|e| EngineError::StreamInit(e.to_string()))?;
@@ -599,6 +604,22 @@ impl PlayerEngine {
             command: Box::new(Command::QueueNext {
                 request: to_track_source(request),
             }),
+        })
+    }
+
+    /// A reading of the running queue-advance blend, for the scrubber's beat
+    /// pulse and the mix view. `None` when no blend is running — a
+    /// same-track source swap is not a queue advance, and neither is a
+    /// transition still arming.
+    ///
+    /// Cheap enough for the main thread ten times a second: a copy of the
+    /// snapshot the mixer publishes each loop pass, plus a read-only lookup
+    /// in the analysis cache. No command round-trip, no decoding, no lock the
+    /// audio thread ever waits on.
+    pub fn mix_state(&self) -> Option<MixStateRec> {
+        let snap = self.mix_cell.snapshot();
+        crate::mixer::mixview::assemble_mix_state(&snap, |source, position| {
+            crate::analyzer::cached_beat_at(source, position)
         })
     }
 
@@ -1210,6 +1231,9 @@ impl PlayerEngine {
         allow_effects: bool,
     ) -> TransitionPlanRec {
         let tier = *self.automix_tier.lock().unwrap();
+        // Planned at leisure while the song has minutes to go.
+        let (position, length) = (self.position_ms.load(Ordering::Relaxed), self.duration_ms.load(Ordering::Relaxed));
+        crate::pace::hurry(length > 0 && length.saturating_sub(position) < 60_000);
         let phrase_bars = *self.automix_phrase_bars.lock().unwrap();
         let loopmix_enabled = *self.automix_loopmix_enabled.lock().unwrap();
         let thread_cap = *self.automix_thread_cap.lock().unwrap();
@@ -1265,7 +1289,8 @@ mod tests {
             engine.events.clone(), engine.shutdown.clone(), engine.flush_ring.clone(), engine.bail_flush.clone(), engine.nerd.clone());
         let (sent, received) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            crate::mixer::run_mixer(rx, producer, args.0, args.1, args.2, 48000, args.3, args.4, args.5, args.6, args.7);
+            crate::mixer::run_mixer(rx, producer, args.0, args.1, args.2, 48000, args.3, args.4, args.5, args.6, args.7,
+                Arc::new(crate::mixer::MixStateCell::new()));
             sent.send(()).unwrap();
         });
         drop(engine);

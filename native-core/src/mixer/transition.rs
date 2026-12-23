@@ -659,6 +659,86 @@ impl MixerState {
         self.events.handoff(info);
     }
 
+    /// The fading transition's progress and length, exactly as the renderer
+    /// rides them: (progress 0..1, wall seconds). Swaps included — the plain
+    /// branch's span math does not depend on what the two sides carry.
+    /// `None` when no transition is in its fading phase.
+    fn fade_progress(&self) -> Option<(f64, f64)> {
+        let transition = self.transition.as_ref()?;
+        if transition.phase != Phase::Fading {
+            return None;
+        }
+        let device_rate = self.device_rate.max(1) as f64;
+        let played = self
+            .incoming
+            .as_ref()
+            .map(|voice| voice.emitted_dev_frames)
+            .unwrap_or(0);
+        if transition.plan.is_loopmix() {
+            // LoopMix positions are not linear in the playhead (the outgoing
+            // loops and the tempo ramps), so the progress comes from the same
+            // clock `drive_loopmix` runs on rather than from a deck position.
+            let clock = transition.plan.loopmix_clock()?;
+            let mix_t = played as f64 / device_rate;
+            let release_at = clock.release_at();
+            return Some((
+                (mix_t / release_at.max(1e-9)).clamp(0.0, 1.0),
+                release_at,
+            ));
+        }
+        if transition.fx.is_some() {
+            // The effect rides the whole crossfade: progress is the incoming's
+            // emitted frames over the fade, as `drive_fade`'s effect branch
+            // reads it.
+            let fade = transition.fade_frames.max(1);
+            return Some((
+                (played as f64 / fade as f64).clamp(0.0, 1.0),
+                transition.fade_frames as f64 / device_rate,
+            ));
+        }
+        let incoming = self.incoming.as_ref()?;
+        let incoming_cap_frames = incoming
+            .audible_remaining_seconds()
+            .map(|remaining| {
+                let played = incoming.emitted_dev_frames as f64;
+                let total_from_cue = played + remaining * self.device_rate as f64;
+                ((total_from_cue / 3.0) as u64).max(1)
+            })
+            .unwrap_or(u64::MAX);
+        let fade_frames = transition.fade_frames;
+        let span = if fade_frames == 0 {
+            0
+        } else {
+            let capped = fade_frames.min(incoming_cap_frames).max(1);
+            // The third-of-the-record cap is for a genuinely short song. A cap
+            // under a second, against a plan that asked for more, is a partial
+            // container duration — and using it is how a blend collapses into
+            // a half-second cut.
+            if fade_frames > self.device_rate as u64 && capped < self.device_rate as u64 {
+                fade_frames
+            } else {
+                capped
+            }
+        };
+        let p = if span == 0 {
+            1.0
+        } else {
+            (played as f64 / span as f64).clamp(0.0, 1.0)
+        };
+        Some((p, span as f64 / device_rate))
+    }
+
+    /// The running queue-advance blend's progress and length for the mix
+    /// view: (progress 0..1, wall seconds). `None` when no blend is running —
+    /// a same-track source swap is not a queue advance, and neither is a
+    /// transition still arming.
+    pub(super) fn blend_progress(&self) -> Option<(f64, f64)> {
+        if self.transition.as_ref().is_some_and(|t| t.swap) {
+            return None;
+        }
+        self.fade_progress()
+    }
+
     /// Drives gains + filter ride for the fade in flight. Returns true when
     /// the transition finished this chunk.
     pub(super) fn drive_fade(&mut self) -> bool {
@@ -703,41 +783,13 @@ impl MixerState {
             }
             return played >= fade;
         }
-        let Some(incoming) = &self.incoming else {
+        // Progress and span exactly as the renderer rides them — the same
+        // reading the mix view gets from `blend_progress`.
+        let Some((p, span_seconds)) = self.fade_progress() else {
             return false;
-        };
-        let incoming_cap_frames = incoming
-            .audible_remaining_seconds()
-            .map(|remaining| {
-                let played = incoming.emitted_dev_frames as f64;
-                let total_from_cue = played + remaining * self.device_rate as f64;
-                ((total_from_cue / 3.0) as u64).max(1)
-            })
-            .unwrap_or(u64::MAX);
-        let emitted = incoming.emitted_dev_frames;
-        let fade_frames = self.transition.as_ref().map(|t| t.fade_frames).unwrap_or(0);
-        let span = if fade_frames == 0 {
-            0
-        } else {
-            let capped = fade_frames.min(incoming_cap_frames).max(1);
-            // The third-of-the-record cap is for a genuinely short song. A cap
-            // under a second, against a plan that asked for more, is a partial
-            // container duration — and using it is how a blend collapses into
-            // a half-second cut.
-            if fade_frames > self.device_rate as u64 && capped < self.device_rate as u64 {
-                fade_frames
-            } else {
-                capped
-            }
-        };
-        let p = if span == 0 {
-            1.0
-        } else {
-            (emitted as f64 / span as f64).clamp(0.0, 1.0)
         };
         let plan = self.transition.as_ref().map(|t| (t.plan.clone(), t.swap));
         let swap = plan.as_ref().is_some_and(|(_, swap)| *swap);
-        let span_seconds = span as f64 / self.device_rate as f64;
         let hold = plan
             .as_ref()
             .map(|(plan, _)| hold_fraction(plan, span_seconds))

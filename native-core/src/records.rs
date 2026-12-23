@@ -318,6 +318,87 @@ pub struct QueuedTrackRec {
     pub source: String,
 }
 
+/// A reading of the running queue-advance blend, for the scrubber's beat
+/// pulse and the mix view. `None` from `mix_state` when no blend is running
+/// (or the running transition is a same-track source swap).
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct MixStateRec {
+    /// 0..1 through the blend, as the renderer computes it.
+    pub progress: f64,
+    /// The blend's length in wall-clock seconds.
+    pub fade_seconds: f64,
+    /// Whether the blend is playing rather than paused; a paused blend holds
+    /// still but is still running.
+    pub playing: bool,
+    /// One beat in wall-clock seconds at the rate the dominant deck is really
+    /// playing (listener speed and any Automix stretch included). `None` when
+    /// neither deck has a usable beat grid in the analysis cache.
+    pub beat_seconds: Option<f64>,
+    /// Wall-clock seconds since the last beat that is audible now.
+    pub since_beat: f64,
+    /// The two decks' sources, so the host can lay the running blend out
+    /// without having kept the outgoing track's path across the handoff.
+    pub outgoing_source: String,
+    pub incoming_source: String,
+}
+
+/// One deck of a planned pair, from the analysis cache.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct MixDeckInfoRec {
+    /// Whether this track has a cached analysis at all.
+    pub analysed: bool,
+    /// The analysed tempo; `None` when not analysed.
+    pub bpm: Option<f64>,
+    /// The key as a Camelot code ("8A"); `None` when unknown or unreadable.
+    pub camelot_key: Option<String>,
+    /// The track's length as the caller knows it.
+    pub duration_seconds: f64,
+}
+
+/// A planned (or running) blend laid out for the mix view: where the overlap
+/// sits on each track's own timeline, its beat lines, and the fader curves the
+/// mixer will ride.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct MixPairInfoRec {
+    pub outgoing: MixDeckInfoRec,
+    pub incoming: MixDeckInfoRec,
+    /// The blend in the outgoing track's own seconds.
+    pub out_start: f64,
+    pub out_end: f64,
+    /// The blend in the incoming track's own seconds.
+    pub in_start: f64,
+    pub in_end: f64,
+    /// The stretch of each track the waveform covers: the blend plus the 0.24
+    /// context and the 3 s prefetch pad upstream decodes ahead.
+    pub out_wave_start: f64,
+    pub out_wave_end: f64,
+    pub in_wave_start: f64,
+    pub in_wave_end: f64,
+    /// The overlap's length in beats of the outgoing grid; 0 when untrusted.
+    pub beats: i32,
+    /// Beat lines as fractions of the blend, covering the 0.24 context each
+    /// side (so values outside 0..1 appear).
+    pub beat_marks: Vec<f64>,
+    /// The faders the blend rides, 64 points each over its progress, 0..1.
+    pub fade_out: Vec<f32>,
+    pub fade_in: Vec<f32>,
+    /// Where in the blend (0..1) the low end changes hands; `None` when it
+    /// does not.
+    pub bass_swap_at: Option<f64>,
+}
+
+/// The three-band waveform of one region of one track.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct MixWaveformRec {
+    /// Peak per bin, normalised so the loud passages reach 1.0 / 0.82 / 0.5.
+    pub low: Vec<f32>,
+    pub mid: Vec<f32>,
+    pub high: Vec<f32>,
+    pub bins: u32,
+    /// Where the decode really began (a seek can land before the request).
+    pub decoded_from: f64,
+}
+
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct NerdStatsRec {
     pub codec: String,
@@ -500,7 +581,7 @@ impl AutomixTier {
     /// planner leaves room for the interface and the mixer and the plan lands
     /// a few seconds later, long before the transition it is for.
     pub(crate) fn analysis_duty(self) -> Option<f64> {
-        match self { Self::Efficient => Some(0.5), Self::Balanced => Some(0.6), Self::Performance => None }
+        match self { Self::Efficient => Some(0.2), Self::Balanced => Some(0.25), Self::Performance => Some(0.6) }
     }
     pub(super) fn parse(mode: &str) -> Self {
         match mode {

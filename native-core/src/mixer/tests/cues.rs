@@ -109,6 +109,7 @@ fn a_planned_transition_overlaps_rather_than_waits_for_the_end() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });
@@ -276,6 +277,7 @@ fn the_recording_duration_takes_precedence_over_its_mix_out_anchor() {
         loudness_enabled: false,
         loudness_mode: LoudnessMode::Off,
         swap_probe: SwapProbe::default(),
+        mix_cell: std::sync::Arc::new(crate::mixer::MixStateCell::new()),
     };
     let current = state.current.as_ref().unwrap();
     assert_eq!(state.outgoing_end_s(&request.plan, current), 8.0);
@@ -336,6 +338,7 @@ fn the_blend_ends_at_the_plans_anchor_not_the_file_end() {
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(AtomicBool::new(false)),
                 std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+                std::sync::Arc::new(crate::mixer::MixStateCell::new()),
             )
         }
     });

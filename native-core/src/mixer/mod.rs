@@ -18,6 +18,7 @@ mod commands;
 mod curves;
 mod deck;
 mod fx;
+pub(crate) mod mixview;
 mod render;
 mod state;
 mod swap_alignment;
@@ -33,7 +34,7 @@ pub use deck::{
     loudness_gain, DeckLoudness, MAX_LOUDNESS_GAIN_DB, MAX_LOUDNESS_GAIN_DB_DYNAMIC,
     MAX_TRANSITION_BOOST_DB, MAX_TRANSITION_MATCH_DB, MIN_LOUDNESS_GAIN_DB,
 };
-pub use state::NerdSnapshot;
+pub use state::{MixStateCell, MixStateSnapshot, NerdSnapshot};
 pub(crate) use types::{LOOPMIX_LOOP_BARS, LOOPMIX_LOOP_LENGTHS, LOOPMIX_ENTER_BARS, LOOPMIX_EXIT_BARS, LOOPMIX_SETTLE_BARS, LOOPMIX_MAX_BPM_PER_BAR, LOOPMIX_MIN_RAMP_BARS, LOOPMIX_MAX_RAMP_BARS, LOOPMIX_MAX_SUNG_SHARE, LOOPMIX_MAX_SUNG_RUN_SEC, LOOPMIX_MIN_MASK_COVERAGE, LOOPMIX_MIN_LOUDNESS, LOOPMIX_SILENT_RMS, LOOPMIX_OUT_SEARCH_SEC, LOOPMIX_IN_SEARCH_SEC, LOOPMIX_HANDOVER_SEC, LOOPMIX_BASS_CUT_DB, LOOPMIX_HIGH_PASS_FROM_HZ, LOOPMIX_HIGH_PASS_TO_HZ, LoopMixCheck, LoopMixPick, LoopMixPlan, LoopMixClock, LoopMixSide};
 pub use types::{
     Command, EngineEvents, QueuedTrack, TrackInfo, TrackSource, TransitionPlan, TransitionStyle,
@@ -113,6 +114,16 @@ pub fn technique_window_seconds_for_phrase(
 const BAIL_MS: u64 = 120;
 const ARM_LEAD_MS: u64 = 4_000;
 const ARM_TIMEOUT_MS: u64 = 12_000;
+/// The mix view's context either side of a blend, as a fraction of it
+/// (upstream `MIX_VIEW_CONTEXT`).
+pub(crate) const MIX_VIEW_CONTEXT: f64 = 0.24;
+/// Extra seconds either side of the context the waveform decode covers, so a
+/// plan that shifts slightly before it arms still has its picture
+/// (upstream `MIX_PREFETCH_PAD_SECONDS`).
+pub(crate) const MIX_PREFETCH_PAD_SECONDS: f64 = 3.0;
+/// Points in each fader curve the mix view draws (upstream
+/// `MIX_VIEW_FADER_POINTS`).
+pub(crate) const MIX_VIEW_FADER_POINTS: usize = 64;
 /// Leave this much of the incoming track after a cue so a mix-in cannot
 /// land in the outro (upstream `MIN_INCOMING_CLEARANCE_SECONDS`).
 const MIN_INCOMING_CLEARANCE_S: f64 = 5.0;
@@ -159,6 +170,7 @@ pub fn run_mixer(
     flush_ring: Arc<AtomicBool>,
     bail_flush: Arc<AtomicBool>,
     nerd: Arc<Mutex<NerdSnapshot>>,
+    mix_cell: Arc<MixStateCell>,
 ) {
     let mut state = MixerState {
         current: None,
@@ -213,6 +225,7 @@ pub fn run_mixer(
         loudness_enabled: false,
         loudness_mode: LoudnessMode::Off,
         swap_probe: SwapProbe::default(),
+        mix_cell,
     };
 
     loop {
@@ -241,6 +254,7 @@ pub fn run_mixer(
         }
         if state.playing {
             render_available(&mut state, &mut ring);
+            state.publish_mix_state();
             if state.flush_ring.load(Ordering::Acquire)
                 || state.bail_flush.load(Ordering::Acquire)
                 || state.buffered_frames.load(Ordering::Relaxed)
@@ -249,7 +263,10 @@ pub fn run_mixer(
                 std::thread::sleep(Duration::from_millis(4));
             }
         } else {
-            // Idle: still service commands promptly, low CPU.
+            // Idle: still service commands promptly, low CPU. The blend
+            // reading is published here too — a paused blend is still
+            // running, and the mix view reads it while paused.
+            state.publish_mix_state();
             std::thread::sleep(Duration::from_millis(20));
         }
     }

@@ -301,7 +301,7 @@ pub(super) fn analyze(
     // devices and the iPad report it, so a slow track is visible rather than
     // just felt.
     log::info!(
-        "automix analysis time {path}: {} ms",
+        "automix analysis time {} ms {path}",
         analysis_started.elapsed().as_millis()
     );
     analysis

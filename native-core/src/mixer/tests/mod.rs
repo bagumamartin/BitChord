@@ -21,6 +21,7 @@ mod dynamic;
 mod handoff;
 mod karaoke;
 mod levels;
+mod mixview;
 mod pitch;
 mod regions;
 mod swaps;
@@ -539,6 +540,7 @@ fn armed_test_state(
         loudness_enabled: false,
         loudness_mode: LoudnessMode::Off,
         swap_probe: SwapProbe::default(),
+        mix_cell: std::sync::Arc::new(crate::mixer::MixStateCell::new()),
     }
 }
 
@@ -772,6 +774,7 @@ impl SwapHarness {
                     flush_ring,
                     bail_flush,
                     nerd,
+                    std::sync::Arc::new(crate::mixer::MixStateCell::new()),
                 )
             }
         });

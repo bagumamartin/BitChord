@@ -363,11 +363,118 @@ pub(super) mod analysis_cache {
             }
         })
     }
+
+    /// The most recent cached analysis for a path, without computing
+    /// anything. The mix view reads the grid a plan already measured; a miss
+    /// means the file has not been analysed (or was evicted), never that it
+    /// should be analysed now.
+    pub(crate) fn get_cached_analysis(path: &str) -> Option<Arc<Analysis>> {
+        let norm_path = path.strip_prefix("file://").unwrap_or(path);
+        let guard = cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.order.iter().rev().find_map(|key| {
+            let key_path = key.0.strip_prefix("file://").unwrap_or(&key.0);
+            if key_path == norm_path {
+                guard.entries.get(key).cloned()
+            } else {
+                None
+            }
+        })
+    }
 }
 
 pub(crate) fn clear_analysis_cache() {
     analysis_cache::clear();
     overlays::clear();
+}
+
+/// One track's cached grid and identity, for the mix view. Cloned out of the
+/// cache so the caller never holds the cache lock while it works.
+pub struct CachedAnalysisInfo {
+    pub bpm: f64,
+    pub beat_interval: f64,
+    pub first_beat: f64,
+    pub downbeats: Vec<f64>,
+    pub key: String,
+    pub duration: f64,
+}
+
+/// The cached analysis of `path`, if this file has been analysed. Reads the
+/// cache only — a miss is never a reason to analyse now.
+pub(crate) fn cached_analysis_info(path: &str) -> Option<CachedAnalysisInfo> {
+    let analysis = analysis_cache::get_cached_analysis(path)?;
+    Some(CachedAnalysisInfo {
+        bpm: analysis.bpm,
+        beat_interval: analysis.beat_interval,
+        first_beat: analysis.first_beat,
+        downbeats: analysis.downbeats.clone(),
+        key: analysis.key.clone(),
+        duration: analysis.duration,
+    })
+}
+
+/// The beat grid at `position_sec` on the cached analysis of `path`: seconds
+/// since the last beat and that beat's length, both in the track's own
+/// seconds. `None` when the file has no cached analysis or no usable grid.
+pub(crate) fn cached_beat_at(path: &str, position_sec: f64) -> Option<(f64, f64)> {
+    let analysis = analysis_cache::get_cached_analysis(path)?;
+    beat_at(&analysis, position_sec)
+}
+
+/// Where `position_sec` falls in the analysis's beat: seconds past the last
+/// beat, and that beat's length. `None` when the track has no usable grid.
+///
+/// Port of upstream `CrossfadeController.beatAt`: beats are counted within
+/// the bar the analyzer's downbeats bound, not off one constant interval
+/// from the first beat — a constant grid drifts (a 0.1% tempo error is a
+/// third of a beat three minutes in). A bar of one to eight beats is counted
+/// from the downbeats; anything longer is a stretch with no downbeat in it
+/// and falls back to the nominal interval.
+fn beat_at(analysis: &Analysis, position_sec: f64) -> Option<(f64, f64)> {
+    // The tempo is the authority: a stored interval that disagrees with it by
+    // more than a quarter is not a beat.
+    let from_tempo = if analysis.bpm > 0.0 {
+        60.0 / analysis.bpm
+    } else {
+        0.0
+    };
+    let interval = analysis.beat_interval;
+    let nominal = if interval > 0.0
+        && (from_tempo <= 0.0 || (interval / from_tempo - 1.0).abs() < 0.25)
+    {
+        interval
+    } else if from_tempo > 0.0 {
+        from_tempo
+    } else {
+        return None;
+    };
+    let downbeats = &analysis.downbeats;
+    let next = match downbeats.binary_search_by(|probe| probe.total_cmp(&position_sec)) {
+        Ok(index) => index + 1,
+        Err(index) => index,
+    };
+    let origin;
+    let mut beat = nominal;
+    if next >= 1 && next < downbeats.len() {
+        origin = downbeats[next - 1];
+        let bar = downbeats[next] - origin;
+        let beats_in_bar = (bar / nominal).round() as i64;
+        if (1..=8).contains(&beats_in_bar) {
+            beat = bar / beats_in_bar as f64;
+        }
+    } else {
+        origin = if next >= 1 {
+            downbeats[next - 1]
+        } else {
+            analysis.first_beat
+        };
+    }
+    if beat <= 0.0 || !beat.is_finite() {
+        return None;
+    }
+    let since = ((position_sec - origin) % beat + beat) % beat;
+    Some((since, beat))
 }
 
 /// External analysis overlay (Music Understanding, disk cache, …) merged onto
@@ -771,5 +878,65 @@ mod duration_slack_tests {
             Default::default()
         });
         assert_eq!(runs, 2);
+    }
+}
+
+#[cfg(test)]
+mod beat_grid_tests {
+    use super::*;
+
+    fn analysis(bpm: f64, interval: f64, first_beat: f64, downbeats: Vec<f64>) -> Analysis {
+        Analysis {
+            bpm,
+            beat_interval: interval,
+            first_beat,
+            downbeats,
+            ..Analysis::default()
+        }
+    }
+
+    #[test]
+    fn a_bar_of_four_beats_is_counted_from_the_downbeats() {
+        // 120 BPM nominal (0.5s), but the analyser's bars are 2.2s: four
+        // beats of 0.55s each. The grid follows the bar, not the nominal.
+        let a = analysis(120.0, 0.5, 0.0, vec![10.0, 12.2, 14.4]);
+        let (since, beat) = beat_at(&a, 11.3).unwrap();
+        assert!((beat - 0.55).abs() < 1e-9, "beat {beat}");
+        assert!((since - 0.2).abs() < 1e-9, "since {since}");
+        // Exactly on the downbeat reads zero since.
+        let (since, _) = beat_at(&a, 12.2).unwrap();
+        assert!(since.abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_bar_too_long_to_count_falls_back_to_the_nominal_interval() {
+        // A 20s gap between downbeats is no bar: 40 nominal beats would be
+        // invented, so the nominal interval stands.
+        let a = analysis(120.0, 0.5, 0.0, vec![10.0, 30.0]);
+        let (_, beat) = beat_at(&a, 15.0).unwrap();
+        assert!((beat - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn before_the_first_downbeat_the_grid_runs_from_the_first_beat() {
+        let a = analysis(120.0, 0.5, 0.25, vec![10.0, 12.0]);
+        let (since, beat) = beat_at(&a, 0.6).unwrap();
+        assert!((beat - 0.5).abs() < 1e-9);
+        assert!((since - 0.35).abs() < 1e-9, "since {since}");
+    }
+
+    #[test]
+    fn a_stored_interval_disagreeing_with_the_tempo_is_not_a_beat() {
+        // The tempo is the authority: a 24.7s "interval" on a 127 BPM track
+        // is ignored and the tempo's own beat is used.
+        let a = analysis(127.0, 24.7, 0.0, vec![]);
+        let (_, beat) = beat_at(&a, 3.0).unwrap();
+        assert!((beat - 60.0 / 127.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn no_tempo_and_no_interval_means_no_grid() {
+        let a = analysis(0.0, 0.0, 0.0, vec![]);
+        assert!(beat_at(&a, 1.0).is_none());
     }
 }
