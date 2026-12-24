@@ -1,12 +1,47 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>BitChord Nightly for Intel Macs</title>
         <link>https://github.com/bagumamartin/BitChord</link>
         <description>Early access prereleases of BitChord for Intel Macs from the Nightly branch.</description>
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
+        <item>
+            <title>1.2.6</title>
+            <pubDate>Thu, 24 Dec 2026 00:53:42 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.6</sparkle:fullReleaseNotesLink>
+            <sparkle:version>26</sparkle:version>
+            <sparkle:shortVersionString>1.2.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
+
+## What's new
+
+- **Lyrics that follow every word, in any language.** The new Word Timing option listens to the song on your device and lights each word as it is sung, even when the lyrics came without times. It is off by default. Turn it on in Settings or in the model download sheet; it needs a one-time 245 MB download and works on Apple silicon Macs, iPhone and iPad.
+- **Fewer wrong lyrics.** Lyrics from Genius now have to match the artist as well as the title, so a song no longer gets the words of another with a similar name. With Word Timing on, lyrics the song clearly does not sing are set aside and the next source is tried.
+- **Whole lyrics over captions.** When a video's captions cut verses into scraps, a complete version of the same lyrics is used instead.
+- **More official music videos** are found, with stricter checks against wrong ones. If YouTube turns a request down, BitChord asks again.
+- **Redesigned Lyrics Source and model download sheets.** Lyrics Source shows only the sources that have the song, and how closely each one follows it.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord Nightly installation guide](https://bagumamartin.github.io/BitChord/nightly/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (macOS 15 or later)**
+
+Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **mac-intel** for Intel. **About This Mac** in the Apple menu shows which you have. Then open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.6/BitChord-1.2.6-build26-mac-intel.dmg" length="25753548" type="application/octet-stream" sparkle:edSignature="fnbBOuUzMtxLyYasBllShs4XIVdQluBRLx9KoomFhtr3TyPA5JbuME8CqLNJhpkEyVvkGW5xef+jTDQDwF4sCg=="/>
+        </item>
         <item>
             <title>1.2.5</title>
             <pubDate>Wed, 23 Dec 2026 22:45:34 +0100</pubDate>
@@ -46,10 +81,11 @@ Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **ma
 
 **Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
 ]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.5/BitChord-1.2.5-build25-mac-intel.dmg" length="25555779" type="application/octet-stream" sparkle:edSignature="t6DNI4CVmOGlEDWTE761tL5CxvT10qvB24xWri5cWnRf9Op0VwDyje5ynX4h7BYjSfAYGfxPTT86ap2EbSxbAA=="></enclosure>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.5/BitChord-1.2.5-build25-mac-intel.dmg" length="25555779" type="application/octet-stream" sparkle:edSignature="t6DNI4CVmOGlEDWTE761tL5CxvT10qvB24xWri5cWnRf9Op0VwDyje5ynX4h7BYjSfAYGfxPTT86ap2EbSxbAA=="/>
         </item>
     </channel>
-</rss><!-- sparkle-signatures:
-edSignature: wXhwNkUIPseiUK0fExrowTA6J3+46HBs8h93Q8i8ZroGwmlbrDOtR+PMEV2SVGTwp+AkFgLv4c3UuA9L82KOBA==
-length: 4709
+</rss>
+<!-- sparkle-signatures:
+edSignature: s6elI5HaVSDtI1GPs78e8MFar2hvQjXXauxUBL8Gdgi0l8QvCkzTJwDlfaXU1YaGeFcappd/bDNtd7UfclOHDg==
+length: 8227
 -->

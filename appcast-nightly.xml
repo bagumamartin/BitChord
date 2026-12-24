@@ -14,36 +14,28 @@ Version & Updates. Stable installs read appcast.xml and never see these.
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
-            <title>1.2.5</title>
-            <pubDate>Wed, 23 Dec 2026 22:45:23 +0100</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.5</sparkle:fullReleaseNotesLink>
-            <sparkle:version>25</sparkle:version>
-            <sparkle:shortVersionString>1.2.5</sparkle:shortVersionString>
+            <title>1.2.6</title>
+            <pubDate>Thu, 24 Dec 2026 00:53:41 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.6</sparkle:fullReleaseNotesLink>
+            <sparkle:version>26</sparkle:version>
+            <sparkle:shortVersionString>1.2.6</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
 
 ## What's new
 
-- **BitChord for Intel Macs.** Intel Macs now have their own app and their own updates. It needs macOS 15 or later. This is its first release, so please report anything that misbehaves. Two things need Apple silicon and are not in it: Neural Engine beat detection and Apple's own music analysis. Automix uses BitChord's beat and vocal models instead.
-- **Cleaner mixes.** Songs with different sample rates could disturb each other's sound, or crash the app, while mixing or being analysed. That is fixed on every device.
-- **Recap** is YouTube Music's own: the year's playlists and a story with music.
-- **Music videos** start sooner, fill their card and blend into the next one during a mix. Picture in Picture stays open from song to song.
-- **A reworked Mac player** that grows out of the playback pill and back into it.
-- **Karaoke** turns the vocals down in a playing song, using an optional download.
-- **Chromecast and AirPlay** share one output picker. Spotify links open and play.
-- **Network shares (SMB)**, automatic backups, playlists that stay downloaded, SOCKS5 proxies and DAC hardware volume.
-- **20 languages** across the whole app, with Korean, Swedish and Persian new.
-- **Redesigned** welcome, Account, Settings, Downloads and lyrics pages.
-- **Lower processor and memory use** while playing and analysing songs.
-- Signed-in tracks that were refused by the account's links now play.
-- On iPhone and iPad, a reminder before a free signing certificate runs out.
+- **Lyrics that follow every word, in any language.** The new Word Timing option listens to the song on your device and lights each word as it is sung, even when the lyrics came without times. It is off by default. Turn it on in Settings or in the model download sheet; it needs a one-time 245 MB download and works on Apple silicon Macs, iPhone and iPad.
+- **Fewer wrong lyrics.** Lyrics from Genius now have to match the artist as well as the title, so a song no longer gets the words of another with a similar name. With Word Timing on, lyrics the song clearly does not sing are set aside and the next source is tried.
+- **Whole lyrics over captions.** When a video's captions cut verses into scraps, a complete version of the same lyrics is used instead.
+- **More official music videos** are found, with stricter checks against wrong ones. If YouTube turns a request down, BitChord asks again.
+- **Redesigned Lyrics Source and model download sheets.** Lyrics Source shows only the sources that have the song, and how closely each one follows it.
 
 ## First time here? Start here
 
 **iPhone or iPad (iOS 18 or later)**
 
-1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+1. Open the [BitChord Nightly installation guide](https://bagumamartin.github.io/BitChord/nightly/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
 2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
 3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
 
@@ -53,22 +45,26 @@ Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **ma
 
 **Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
 ]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.5/BitChord-1.2.5-build25-mac-arm64.dmg" length="23877085" type="application/octet-stream" sparkle:edSignature="+2kNNFnhqAJXpcgwjUsFqW9Kas6uQnkndKZgdu5ZFx1QBnMFQVgEGTC8s8uBnEpfNWMDCz9CwnpQ7O086agZBg=="/>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.6/BitChord-1.2.6-build26-mac-arm64.dmg" length="24055468" type="application/octet-stream" sparkle:edSignature="a/thWJEvDv0XQm+o//Z2rDz8x6J8UmBBOBtnVo+wL0F6R8iw0gXDviO1fUbthwVY+pEM3XgvwRmMsBphfnQ6CA=="/>
         </item>
         <item>
-            <title>1.2.4</title>
-            <pubDate>Tue, 22 Dec 2026 14:11:26 +0100</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.4</sparkle:fullReleaseNotesLink>
-            <sparkle:version>24</sparkle:version>
-            <sparkle:shortVersionString>1.2.4</sparkle:shortVersionString>
+            <title>1.2.2</title>
+            <pubDate>Tue, 22 Dec 2026 11:24:04 +0100</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.2</sparkle:fullReleaseNotesLink>
+            <sparkle:version>22</sparkle:version>
+            <sparkle:shortVersionString>1.2.2</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
+            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.2 (Nightly)
+
+This is an early access prerelease from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data. To keep receiving early builds like this one, select the Nightly channel under Version & Updates; stable listeners keep receiving reviewed releases only.
 
 ## What's new
 
-- The mood tiles play again. Feeling Blue and Heartbreak, along with Love and the Party and Workout moods, had stopped with "Couldn't play this mood" because YouTube retired the category ids they were addressed by. BitChord now resolves each mood's category by its live name when you tap, so a future id rotation cannot break playback the same way.
-- Everything from 1.2.3 is included: the single-instance Mac main window and its launch speed-up, the Settings polish with distinct row icons and dependent settings shown inset under the setting that controls them, the diagnostic report save panel with a saved-location confirmation, and confirmation before clearing a cache.
+- Playback no longer gives up on a track whose source stops serving new data part way through. When a server refuses to serve the rest of a stream, BitChord now moves that source aside, picks a different one and resumes at the same position instead of stuttering and skipping to the next song.
+- A replacement stream may now use a different format or length than the one it replaces. Recovery resumes at the current position either way, and a format change reloads a fresh file rather than failing the track.
+- Local credentials are stored together in a single Keychain item, read once per launch. After an update, macOS asks once instead of once per stored credential.
+- The playback token solver can no longer get stuck when its challenge page is slow to load.
 
 ## First time here? Start here
 
@@ -84,47 +80,11 @@ Download the **DMG** from Assets, open it and drag BitChord into Applications. I
 
 **Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
 ]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.4/BitChord-1.2.4-build24-mac-arm64.dmg" length="21326770" type="application/octet-stream" sparkle:edSignature="nU2BAnOis7b5MF0loypJ1a2KH2XRisBLRIWV9gFwvaxksPW1nSjMY8S5/xTdaVaU7Mj9kegYnbn8GKKBPcG6CA=="/>
-        </item>
-        <item>
-            <title>1.2.3</title>
-            <pubDate>Tue, 22 Dec 2026 11:50:38 +0000</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.2.3</sparkle:fullReleaseNotesLink>
-            <sparkle:version>23</sparkle:version>
-            <sparkle:shortVersionString>1.2.3</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# BitChord 1.2.3 (Nightly)
-
-This is an early access build from the Nightly branch, published ahead of the next stable release. Install it over your existing copy with the same signing team and bundle ID to keep your data.
-
-## What's new
-
-- The Mac main window is now single-instance. Every launch while BitChord was already running opened another full window, and each copy loaded the Home screen again on the main thread, which slowed both launch and track start. Any open, from the Dock, Finder or a link, now reaches the one window.
-- Settings rows have a new look: every row carries its own distinct icon, rows are one even height, and dependent settings are drawn inset under the setting that controls them.
-- Saving a diagnostic report now opens a proper save panel with a dated file name, confirms the saved location, and offers Share and Show in Finder.
-- Clearing the song cache or the image cache asks for confirmation first.
-- This nightly also carries the 1.2.2 fixes: playback recovery when a server stops serving a stream mid-track, credentials stored together in one Keychain item, and the playback token solver that could get stuck.
-
-## First time here? Start here
-
-**iPhone or iPad (iOS 18 or later)**
-
-1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
-2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
-3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
-
-**Mac (Apple silicon, macOS 15 or later)**
-
-Download the **DMG** from Assets, open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
-
-**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
-]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.3/BitChord-1.2.3-build23-mac-arm64.dmg" length="21329829" type="application/octet-stream" sparkle:edSignature="jWy6NIVzCxAWAsHSsP+VaWtw5lcZLCugb8RMhd4XCmkE/bNBLrvgvEhL0Hzo4GdHtNyVMTmVCPWryKj5laIbDA=="/>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.2.2/BitChord-1.2.2-build22-mac-arm64.dmg" length="21322940" type="application/octet-stream" sparkle:edSignature="jgS5DuN4RZHBjRLD74806uz5GDdcR3ojkkuJ8pChuz2Vc/v5O27Vbb3+hcPkWgHbh3BSPJfb921NWZPy6NUOCw=="/>
         </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: eiYdcTsp+/I9NAyh7ZAWbZZFWxPttkM9oj5/EkDZEQNWKB7cxE59gpKGSLlHsT5Vz4EId7xxEJq82gGsFi41DQ==
-length: 11439
+edSignature: gXGIKOM5Gq8k9t0qfwsHHpZgrFpA406JBH+fwA6w8P6p/ff/nhTxvj+NGTZoVt2kc9P51yVyNCSzf8c+asSKAg==
+length: 7938
 -->
