@@ -212,7 +212,7 @@ struct PlaybackPill: View {
                     pillButton(
                         controller.isPlaying ? String(localized: "Pause") : String(localized: "Play"),
                         system: controller.isPlaying ? "pause.fill" : "play.fill",
-                        glyph: 17
+                        glyph: 18
                     ) {
                         controller.togglePlayPause()
                     }
@@ -230,7 +230,7 @@ struct PlaybackPill: View {
                     }
                 } label: {
                     Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 18, weight: .bold))
                         .frame(width: 32, height: 32)
                         .contentShape(.rect)
                         .contentTransition(.symbolEffect(.replace))
@@ -392,7 +392,7 @@ struct PlaybackPill: View {
             Image(icon)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 15, height: 15)
+                .frame(width: 18, height: 18)
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
         }
@@ -403,13 +403,12 @@ struct PlaybackPill: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    /// Shared 32pt hit target; glyphs sit at 15pt so shuffle, skip and
-    /// repeat weigh the same. Play is the one exception, one step larger.
+    /// Shared 32pt hit target; Mac player controls use a consistent 18pt glyph.
     private func pillButton(
         _ label: String,
         icon: ImageResource? = nil,
         system: String? = nil,
-        glyph: CGFloat = 15,
+        glyph: CGFloat = 18,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -563,7 +562,7 @@ struct PlaybackPill: View {
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "person.2.fill")
-                    .scaledFont(size: 15, weight: .semibold)
+                    .scaledFont(size: 18, weight: .bold)
                     .frame(width: 32, height: 32)
                     .contentShape(.rect)
                 if party.inParty, party.state.members.count > 1 {
@@ -644,7 +643,7 @@ struct PlaybackPill: View {
         let connected = ConnectManager.shared.connectedDevice != nil
         return Button { connectPresented = true } label: {
             Image(systemName: connected ? "iphone.radiowaves.left.and.right" : "iphone")
-                .scaledFont(size: 15, weight: .semibold)
+                .scaledFont(size: 18, weight: .bold)
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
         }
