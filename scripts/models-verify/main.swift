@@ -163,7 +163,7 @@ for id in AutomixModelStore.ModelID.allCases {
     check("\(id.rawValue) path is reported", store.installedPath(id) != nil)
     check("\(id.rawValue) leaves no part file", !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + ".part").path))
     check("\(id.rawValue) writes the sidecar", FileManager.default.fileExists(atPath: directory.appendingPathComponent("installed.json").path))
-    check("\(id.rawValue) bytes are counted", store.totalBytesOnDisk == bytes.size, "\(store.totalBytesOnDisk)")
+    check("\(id.rawValue) bytes are counted", store.bytesOnDisk([id]) == bytes.size, "\(store.bytesOnDisk([id]))")
     if id == .beatCoreML {
         check(
             "the Core ML archive is compiled next to it",

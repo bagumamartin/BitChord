@@ -131,24 +131,6 @@ extension SettingsView {
         rows.row("Prefer Word-by-Word", "word-synced", "syllable", "timing", when: syncedLyrics) {
             Toggle("Prefer Word-by-Word", isOn: $syllableSync)
         }
-        #if !arch(x86_64)
-        rows.row("Word Timing", "word-by-word", "karaoke", "align", when: syncedLyrics) {
-            SettingsToggle(
-                "Word Timing", detail: "Lights each word as it is sung. Works the device harder.",
-                isOn: $lyricWordTiming.animation()
-            )
-            .onChange(of: lyricWordTiming) { _, on in
-                if on { AutomixModelStore.shared.start(.lyrics, allowMetered: AutomixModelsPolicy.allowMetered) }
-                controller.lyricsTimingChanged()
-            }
-        }
-        // Still shown when switched off, for as long as there is something to remove.
-        rows.row("Word Timing Model", "download", "storage",
-                 when: syncedLyrics && (lyricWordTiming || AutomixModelStore.shared.status(of: .lyrics) != .notInstalled)) {
-            AutomixModelRow(id: .lyrics, store: .shared)
-                .task { await AutomixModelStore.shared.refresh() }
-        }
-        #endif
         rows.row("Blur Other Lines", "unfocused", "focus", when: syncedLyrics) {
             Toggle("Blur Other Lines", isOn: $lyricsBlur)
         }
@@ -170,6 +152,13 @@ extension SettingsView {
                 : Locale.current.localizedString(forIdentifier: translationLanguage) ?? translationLanguage
             ) { TranslationPreferenceView(selection: $translationLanguage, translator: controller.lyricsTranslator) }
         }
+        #if !arch(x86_64)
+        rows.row("Word Timing", "word-by-word", "karaoke", "align", "download", "storage", when: syncedLyrics) {
+            SettingsLink("Word Timing", value: WordTimingView.summary(isOn: lyricWordTiming)) {
+                WordTimingView(isOn: $lyricWordTiming, changed: controller.lyricsTimingChanged)
+            }
+        }
+        #endif
         rows.row("Lyrics Sources", "provider", "paxsenix", "api key", "lrc", "genius", "musixmatch") {
             SettingsLink("Lyrics Sources", value: LyricsSourceOption.summary(lyricsSources)) {
                 LyricsSourcesView(selection: $lyricsSources, order: $lyricsSourceOrder, syllableSync: $syllableSync)
