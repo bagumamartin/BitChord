@@ -27,7 +27,7 @@ import kotlin.time.Clock
 
 /** The catalogue music-video counterpart for a song's video toggle. */
 object VideoVersionBridge {
-    private const val CACHE_KEY = "video_version_bridge_cache_v2"
+    private const val CACHE_KEY = "video_version_bridge_cache_v3"
     private const val CACHE_CAPACITY = 128
     private const val POSITIVE_TTL_MS = 14L * 24 * 60 * 60 * 1000
     private const val NEGATIVE_TTL_MS = 24L * 60 * 60 * 1000
@@ -59,7 +59,10 @@ object VideoVersionBridge {
 
     /** Whole-word markers for uploads that are not a music video. */
     private val notAVideo = Regex(
-        """\b(lyrics?|letras?|paroles|visuali[sz]ers?|official\s+audio|audio|karaoke|instrumental|cover|nightcore|slowed|sped\s+up|reverb|8d|fan[ -]+made|amv)\b""",
+        """\b(lyrics?|letras?|paroles|visuali[sz]ers?|official\s+audio|audio|karaoke|instrumental|cover|nightcore|slowed|sped\s+up|reverb|8d|fan[ -]+made|amv|"""
+            + """unofficial|teaser|trailer|snippet|preview|behind\s+the\s+scenes|making\s+of|bts\s+video|reaction|reacts?|"""
+            + """choreo(graphy)?|dance\s+(video|practice|cover|challenge)|tutorial|parody|tribute|mash-?up|bass\s+boosted|"""
+            + """status|gameplay|piano|guitar|drum\s+cover|ai\s+(cover|video)|type\s+beat|concept\s+video)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val liveMarker = Regex("\\blive\\b", RegexOption.IGNORE_CASE)
@@ -69,18 +72,21 @@ object VideoVersionBridge {
         title: String,
         artist: String,
         durationText: String?,
+        /** Leaves YouTube Music's own pairing out: it turned out to be no match. */
+        beyondCounterpart: Boolean,
         callback: VideoVersionCallback,
     ) {
+        val key = if (beyondCounterpart) "$videoId+search" else videoId
         val generation = Innertube.sessionGeneration
         bridgeScope.launch {
-            val known = cacheLock.withLock { cached(videoId, Clock.System.now().toEpochMilliseconds()) }
+            val known = cacheLock.withLock { cached(key, Clock.System.now().toEpochMilliseconds()) }
             if (known != null) {
                 callback.onResult(encode(known), null)
                 return@launch
             }
             try {
                 Innertube.checkSession(generation)
-                val counterpart = try {
+                val counterpart = if (beyondCounterpart) null else try {
                     parseCounterpart(Innertube.next(videoId), videoId)
                 } catch (error: CancellationException) {
                     throw error
@@ -93,7 +99,7 @@ object VideoVersionBridge {
                     searchOfficialVideos(videoId, title, artist, durationText, generation)
                 }
                 Innertube.checkSession(generation)
-                cacheLock.withLock { store(videoId, found, Clock.System.now().toEpochMilliseconds()) }
+                cacheLock.withLock { store(key, found, Clock.System.now().toEpochMilliseconds()) }
                 callback.onResult(encode(found), null)
             } catch (e: Throwable) {
                 callback.onResult(null, e.message ?: e.toString())
@@ -121,9 +127,11 @@ object VideoVersionBridge {
                 .filterIsInstance<SearchResult.Track>()
                 .map { it.song }
                 .filter { it.videoId != videoId }
-                .filter { types[it.videoId] == "MUSIC_VIDEO_TYPE_OMV" }
                 .filterNot { isExcludedSearchTitle(it.title, title) }
-            for (song in TrackMatcher.rankedOfficialVideos(songs, target)) {
+            val (official, uploads) = songs.partition { types[it.videoId] == "MUSIC_VIDEO_TYPE_OMV" }
+            val ranked = TrackMatcher.rankedOfficialVideos(official, target).take(3) +
+                TrackMatcher.claimedOfficialVideos(uploads, target).take(2)
+            for (song in ranked) {
                 if (found.none { it.videoId == song.videoId }) {
                     found += Candidate(
                         videoId = song.videoId,
@@ -184,8 +192,9 @@ object VideoVersionBridge {
     private fun encode(candidates: List<Candidate>): String =
         json.encodeToString(ListSerializer(Candidate.serializer()), candidates)
 
+    /** A marker the song's own title carries is part of the title, not a label. */
     internal fun isExcludedSearchTitle(candidateTitle: String, songTitle: String): Boolean =
-        notAVideo.containsMatchIn(candidateTitle)
+        notAVideo.findAll(candidateTitle).any { !songTitle.contains(it.value, ignoreCase = true) }
             || (!liveMarker.containsMatchIn(songTitle) && liveMarker.containsMatchIn(candidateTitle))
 
     /**

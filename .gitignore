@@ -13,6 +13,8 @@ native-core/build-xcframework/
 # Info.plists + entitlements by xcodegen from project.yml
 AppleApp/*.xcodeproj
 AppleApp/Frameworks/
+AppleApp/Frameworks-intel/
+AppleApp/Frameworks-parked/
 AppleApp/Generated/
 AppleApp/BitChord-Info.plist
 AppleApp/BitChordWidget-Info.plist

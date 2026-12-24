@@ -4,8 +4,8 @@
 use crate::mixer::{TrackInfo, TrackSource};
 use crate::records::{
     AlignmentSegmentRec, AutomixAnalysisOverlayRec, AutomixTier, DecodedRegion, EngineError,
-    LoadRequest, MixPairInfoRec, MixWaveformRec, TrackInfoRec, TrackMetadata, TransitionPlanRec,
-    VersionAlignmentRec,
+    LoadRequest, LyricFitRec, LyricWordFitRec, MixPairInfoRec, MixWaveformRec, PictureMapRec, TrackInfoRec, TrackMetadata,
+    TransitionPlanRec, VersionAlignmentRec,
 };
 use crate::PlaybackRegions;
 
@@ -240,6 +240,59 @@ pub fn align_versions(song_path: String, other_path: String) -> Option<VersionAl
         baseline: alignment.baseline,
         minimum_window_similarity: alignment.minimum_window_similarity,
         coverage: alignment.coverage,
+    })
+}
+
+/// Where a song falls in a music video, from two complete local files. Blocking
+/// and CPU-bound: call it off the main thread. None when the song is nowhere in
+/// the video; an error when either cannot be decoded, which says nothing.
+#[uniffi::export]
+pub fn map_picture(song_path: String, video_path: String) -> Result<Option<PictureMapRec>, EngineError> {
+    let Some(map) = crate::picture::map_files(&song_path, &video_path)
+        .map_err(EngineError::LoadFailed)? else { return Ok(None) };
+    Ok(Some(PictureMapRec {
+        confident: map.is_confident(),
+        confident_if_paired: map.is_confident_if_paired(),
+        stretches: map.stretches.iter().map(|s| AlignmentSegmentRec {
+            song_start: s.song_start,
+            song_end: s.song_end,
+            offset: s.offset,
+        }).collect(),
+        exact: map.exact,
+        covered: map.covered,
+        correlation: map.correlation,
+    }))
+}
+
+/// Finds when each word of a lyric is sung. `emissions` is the acoustic model's
+/// output as little-endian `f32`, a row every `frame_ms`: silence, the gap
+/// between words, then a column per letter the lyric uses. CPU-bound for up to
+/// a second: call it off the main thread.
+#[uniffi::export]
+pub fn fit_lyrics(
+    emissions: Vec<u8>,
+    columns: u32,
+    frame_ms: f64,
+    letters: Vec<u32>,
+    letter_words: Vec<u32>,
+    word_lines: Vec<u32>,
+    line_starts_ms: Vec<i64>,
+) -> Option<LyricFitRec> {
+    let values = emissions.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    drop(emissions);
+    let fit = crate::lyric_fit::fit(
+        &crate::lyric_fit::Emissions { values, columns: columns as usize, frame_ms },
+        &crate::lyric_fit::Lyric { letters, letter_words, word_lines, line_starts_ms },
+    )?;
+    Some(LyricFitRec {
+        words: fit.words.iter().map(|w| LyricWordFitRec {
+            start_ms: w.start_ms, end_ms: w.end_ms, confidence: w.confidence,
+        }).collect(),
+        offset_ms: fit.offset_ms,
+        support: fit.support,
+        guided: fit.guided,
+        score: fit.score,
+        gain: fit.gain,
     })
 }
 
@@ -534,9 +587,11 @@ pub(super) fn decode_region_pcm_impl(
     duration_seconds: f64,
     headers: &std::collections::HashMap<String, String>,
     target_rate: Option<u32>,
+    soon: bool,
 ) -> Result<crate::records::DecodedPcm, String> {
-    // Only the lyrics feed asks for regions; it is background work.
-    let _paced = crate::pace::Paced::arm(Some(crate::pace::BACKGROUND_DUTY));
+    // Only the lyrics feed asks for regions. It is background work, except for
+    // the song being listened to, whose words are being waited for.
+    let _paced = crate::pace::Paced::arm((!soon).then_some(crate::pace::BACKGROUND_DUTY));
     let mut pcm: Vec<u8> = Vec::new();
     let (sample_rate, start) = stream_mono(
         source, start_seconds, duration_seconds, headers, target_rate,
@@ -626,7 +681,7 @@ mod memory_tests {
         assert_eq!(data + 44, bytes.len());
         let region = decode_region_impl(&fixture(), 0.0, 3600.0, true).unwrap();
         assert_eq!(data / 2, region.samples.len());
-        let pcm = decode_region_pcm_impl(&fixture(), 0.0, 1.0, &Default::default(), Some(16000)).unwrap();
+        let pcm = decode_region_pcm_impl(&fixture(), 0.0, 1.0, &Default::default(), Some(16000), true).unwrap();
         assert_eq!(pcm.sample_rate, 16000);
         assert!((pcm.pcm.len() / 4) as i64 - 16000 < 64);
         let _ = std::fs::remove_dir_all(&dir);

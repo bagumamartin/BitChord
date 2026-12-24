@@ -379,6 +379,7 @@ extension PlaybackController {
         guard let next = nextEntry else {
             return
         }
+        findLyricsAhead(for: next)
         let nextId = next.id
         let outgoingId = current?.id
         let selfMix = repeatMode == .one || nextId == outgoingId
@@ -454,6 +455,13 @@ extension PlaybackController {
                           PageSession.generation() == accountGeneration else { return }
                     self.noteResolved(next, outcome: outcome, prefs: prefs)
                     self.sourceHeadersByPath = [outcome.source.source: outcome.source.headers]
+                    if !selfMix {
+                        self.timeLyricsAhead(
+                            for: next, source: outcome.source.source, headers: outcome.source.headers,
+                            duration: next.durationSeconds > 0
+                                ? next.durationSeconds : Double(outcome.source.durationSec ?? 0)
+                        )
+                    }
                     DownloadStore.shared.retainPlayback(paths: Set([outcome.source.source, self.loadedSourcePath ?? ""]))
                     // The better copy has to be in hand before the blend arms.
                     // Waiting until this track becomes current means the upgrade

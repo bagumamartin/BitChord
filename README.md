@@ -36,11 +36,11 @@ YouTube Music, your own library, DJ-style Automix and Hi-Res playback.
 <a href="https://github.com/bagumamartin/BitChord/releases/latest"><img src="artwork/readme/download-mac.svg" alt="Download for macOS" height="68"></a>&nbsp;&nbsp;
 <a href="https://github.com/bagumamartin/BitChord/releases/latest"><img src="artwork/readme/download-ios.svg" alt="Download for iPhone and iPad" height="68"></a>
 
-<sub><b>Mac:</b> DMG for macOS 15 or later on Apple Silicon, with in-app updates &nbsp;·&nbsp; <b>iPhone & iPad:</b> unsigned IPA for iOS and iPadOS 18 or later</sub>
+<sub><b>Mac:</b> DMG for macOS 15 or later, one for Apple Silicon and one for Intel, with in-app updates &nbsp;·&nbsp; <b>iPhone & iPad:</b> unsigned IPA for iOS and iPadOS 18 or later</sub>
 
 </div>
 
-Both installers are on the [latest release](https://github.com/bagumamartin/BitChord/releases/latest), alongside `SHA256.txt` and `release.json` with their checksums. Release builds are not signed by a developer or notarized; [Install](#install) shows how to open them. Intel Macs are not supported.
+The installers are on the [latest release](https://github.com/bagumamartin/BitChord/releases/latest), alongside `SHA256.txt` and `release.json` with their checksums. Release builds are not signed by a developer or notarized; [Install](#install) shows how to open them. On a Mac, download the DMG ending in `mac-arm64` for Apple Silicon or `mac-intel` for Intel; **About This Mac** in the Apple menu shows which you have.
 
 ## Features
 
@@ -76,7 +76,7 @@ Features that depend on external services, sources, audio routes or optional mod
 
 ### Mac
 
-1. Download the DMG from the [latest release](https://github.com/bagumamartin/BitChord/releases/latest), open it, and drag BitChord to Applications.
+1. Download the DMG for your Mac (`mac-arm64` for Apple Silicon, `mac-intel` for Intel) from the [latest release](https://github.com/bagumamartin/BitChord/releases/latest), open it, and drag BitChord to Applications.
 2. The DMG is ad-hoc signed and not notarized, so Gatekeeper may block the first launch. Open it either way:
    - **System Settings:** go to Privacy & Security, scroll to Security, choose **Open Anyway** for BitChord, then confirm **Open**.
    - **Terminal:**
@@ -139,6 +139,13 @@ In Xcode, select the `BitChord` scheme, choose a Mac, iPhone, iPad, or Apple Sil
 
 ```sh
 CONFIG=release ./scripts/build-shared-framework.sh
+```
+
+The Intel Mac app is a separate build, because Kotlin 2.5 no longer compiles for Intel. `settings.gradle.kts` pins it to Kotlin 2.4 while everything else uses the current version. With the Xcode project generated, build it with:
+
+```sh
+rustup target add x86_64-apple-darwin
+./scripts/build-mac-intel.sh build/BitChord-intel.xcarchive build/DerivedData-intel
 ```
 
 The native-core script builds Release frameworks for the configured Apple targets. Run both framework scripts again after changing code in `shared/` or `native-core/`.

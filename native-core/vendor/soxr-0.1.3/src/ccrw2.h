@@ -62,13 +62,20 @@ typedef struct {
 
 #else
 
-typedef int ccrw2_t;
-#define ccrw2_become_reader(x) (void)(x)
-#define ccrw2_cease_reading(x) (void)(x)
-#define ccrw2_become_writer(x) (void)(x)
-#define ccrw2_cease_writing(x) (void)(x)
-#define ccrw2_init(x) (void)(x)
-#define ccrw2_clear(x) (void)(x)
+/* BitChord modification, 2026-12-23: upstream makes these no-ops without OpenMP,
+ * leaving the FFT tables unprotected although every stream in the process shares
+ * them. BitChord resamples on several threads and does not use OpenMP, so the
+ * lock is a POSIX one, usable from its static initialiser. */
+#include <pthread.h>
+
+typedef pthread_rwlock_t ccrw2_t;
+#define CCRW2_INITIALIZER PTHREAD_RWLOCK_INITIALIZER
+#define ccrw2_become_reader(p) (void)pthread_rwlock_rdlock(&p)
+#define ccrw2_cease_reading(p) (void)pthread_rwlock_unlock(&p)
+#define ccrw2_become_writer(p) (void)pthread_rwlock_wrlock(&p)
+#define ccrw2_cease_writing(p) (void)pthread_rwlock_unlock(&p)
+#define ccrw2_init(p) (void)(p)
+#define ccrw2_clear(p) (void)(p)
 
 #endif /* _OPENMP */
 

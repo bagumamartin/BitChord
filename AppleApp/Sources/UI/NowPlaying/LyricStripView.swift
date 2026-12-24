@@ -167,7 +167,9 @@ struct LyricStripView: View {
                 .replacingOccurrences(of: ")", with: "")
             let piece = Text(verbatim: cleaned)
                 .customAttribute(LyricWordTiming(startMs: word.startMs, endMs: word.endMs))
-            text = index == 0 ? piece : Text("\(text) \(piece)")
+            text = index == 0 ? piece
+                : LyricLetters.joined(words[index - 1].text, word.text) ? Text("\(text)\(piece)")
+                : Text("\(text) \(piece)")
         }
         return text
     }

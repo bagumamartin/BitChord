@@ -17,6 +17,10 @@ already embedded in released apps. A nightly install is never offered a
 stable build it would read as a downgrade: Sparkle orders by build number, and
 stable releases keep a higher one than the nightlies they succeed.
 
+Intel Macs run a separate app and read feeds of their own, `appcast-intel.xml`
+and `appcast-nightly-intel.xml`, chosen by the same delegate. The appcast script
+refuses a DMG for one kind of Mac in the other's feed.
+
 ## Preferences
 
 The About section on macOS has a manual **Check for Updates** action, an automatic

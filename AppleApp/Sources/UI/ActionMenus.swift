@@ -42,7 +42,7 @@ struct SongActionButtons: View {
             // only on the History screen — same gate as upstream's
             // `onRemoveFromHistory`.
             if let feedbackToken = entry.feedbackToken {
-                Button("Remove from History", systemImage: "clock.badge.minus", role: .destructive) {
+                Button("Remove from History", systemImage: "clock.badge.xmark", role: .destructive) {
                     let title = entry.title
                     toast.requestConfirmation(ConfirmationRequest(
                         title: String(localized: "Remove from history?"),

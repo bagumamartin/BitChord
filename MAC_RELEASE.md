@@ -8,6 +8,20 @@ app's local lyrics choices, local sign-in, and access to local-library folders
 continue to work. Shared iCloud Keychain sessions and the widget's app-group
 container are unavailable in this ad-hoc package.
 
+## Two Mac apps
+
+Apple silicon and Intel Macs get separate apps, `…-mac-arm64.dmg` and
+`…-mac-intel.dmg`, with the same version, build number and source revision. They
+are not one universal app because the shared Kotlin framework needs different
+compilers: 2.5 or later for Apple silicon, 2.4.21 for Intel (2.5 refuses the
+target). `settings.gradle.kts` holds both versions. Shared code must therefore
+compile with Kotlin 2.4.21 too, and a library upgrade must still publish a
+`macosx64` artifact that 2.4 can read, or the Intel build is what fails.
+
+`scripts/build-mac-intel.sh` builds the Intel frameworks into
+`AppleApp/Frameworks-intel` and archives the app. The packaging script names the
+DMG after the app it is given.
+
 ## Build and package
 
 Create an Apple Silicon Release archive without code signing, then copy its app
@@ -38,7 +52,7 @@ and old signatures, then ad-hoc signs nested code inside-out without `--deep`.
 It retains exactly the source app entitlements except for the restricted iCloud
 KVS and App Groups keys. The widget gets its own source entitlements with only
 App Groups removed; it remains sandboxed. The app remains unsandboxed. The
-script checks the app signature, arm64 slice, Team ID and entitlement payload,
+script checks the app signature, the architecture of every binary, Team ID and entitlement payload,
 then builds a 1x/2x Finder background,
 sets the volume icon and layout, closes and reopens the Finder window to read
 back its saved `.DS_Store` state, compresses the DMG, and runs `hdiutil verify`.

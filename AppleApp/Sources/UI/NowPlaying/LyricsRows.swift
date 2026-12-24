@@ -257,8 +257,8 @@ final class PreparedLyrics {
             line.background?.words.contains(where: { $0.startMs > 0 || $0.endMs > 0 }) == true ||
             // A timed document's first line may really start at zero.
             (index == 0 && synced)
-        let shown = leadWords.isEmpty ? leadText : leadWords.map(\.text).joined(separator: " ")
-        let backingShown = backingWords.isEmpty ? backingText : backingWords.map(\.text).joined(separator: " ")
+        let shown = leadWords.isEmpty ? leadText : LyricLetters.text(leadWords.map(\.text))
+        let backingShown = backingWords.isEmpty ? backingText : LyricLetters.text(backingWords.map(\.text))
         return LyricRow(
             id: index,
             isGap: line.isGap,
@@ -289,7 +289,9 @@ final class PreparedLyrics {
         for (index, word) in words.enumerated() {
             let piece = Text(verbatim: word.text)
                 .customAttribute(LyricWordTiming(startMs: word.startMs, endMs: word.endMs))
-            text = index == 0 ? piece : Text("\(text) \(piece)")
+            text = index == 0 ? piece
+                : LyricLetters.joined(words[index - 1].text, word.text) ? Text("\(text)\(piece)")
+                : Text("\(text) \(piece)")
         }
         return text
     }

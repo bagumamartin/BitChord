@@ -115,7 +115,6 @@ extension PlaybackController {
         if let entry = current {
             if !sameSong {
                 refreshArtwork(entry, source: info.source)
-                fetchLyrics(for: entry)
                 fetchCanvas(for: entry)
                 bestPartItemDidChange()
             }
@@ -139,6 +138,9 @@ extension PlaybackController {
             engineLoadedId = entry.id
             loadedSourcePath = info.source
             loadedSourceHeaders = sourceHeadersByPath.removeValue(forKey: info.source) ?? [:]
+            // After the source is known: a lyric found ahead is timed against it
+            // at once.
+            if !sameSong { fetchLyrics(for: entry) }
             beginSmartMixIfNeeded()
             if dolbyRenderer == nil { lookForBetterCopy(entry, codec: info.codec, kbps: info.kbps) }
         }
@@ -295,6 +297,9 @@ extension PlaybackController {
     /// is the part that makes those settings mean something.
     func refetchLyrics() {
         guard let entry = current else { return }
+        LyricsAlignmentCache.forget(entry.id, settings: Self.lyricsSettings(for: entry.id))
+        LyricsSetAside.forget(entry.id)
+        if lyricsAhead?.id == entry.id { lyricsAhead = nil }
         fetchLyrics(for: entry)
     }
 

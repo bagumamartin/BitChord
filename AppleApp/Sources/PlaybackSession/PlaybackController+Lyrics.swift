@@ -51,6 +51,9 @@ extension PlaybackController {
             attemptedLyrics = true
             return
         }
+        if showPreparedLyrics(for: entry, generation: requestGeneration) { return }
+        openLyrics(for: entry)
+        let asked = Date()
         lyricsLoading = true
         // Compare provider timelines with the decoded audio that is playing.
         // Queue metadata can describe a longer video upload or another edition.
@@ -64,12 +67,16 @@ extension PlaybackController {
             album: entry.albumName,
             videoId: entry.videoId,
             localPath: localPath,
+            excluded: LyricsSetAside.sources(for: entry.id),
             callback: AttributedLyricsAdapter { [weak self] _, label, lines in
                 Task { @MainActor in
                     guard let self,
                           self.current?.id == entry.id,
                           self.lyricsRequestGeneration == requestGeneration
                     else { return }
+                    self.debugLog.record(
+                        String(format: "lyrics: found in %.1f s", Date().timeIntervalSince(asked)), about: entry.id
+                    )
                     // The listener's choice outranks the race: when both the
                     // winner and the chosen source have lines, the chosen one
                     // is what this track sings.
@@ -97,9 +104,25 @@ extension PlaybackController {
         )
     }
 
+    /// Listens to where the song is while its lyric is looked for, so its words
+    /// can light as soon as they are on screen.
+    private func openLyrics(for entry: QueueEntry) {
+        guard LyricModelFile.compiled != nil else { return }
+        let seconds = duration > 0 ? duration : entry.durationSeconds
+        guard seconds > 0, let source = loadedSourcePath, !source.isEmpty else {
+            Task(priority: .userInitiated) { await LyricListener.shared.warm() }
+            return
+        }
+        let decode = Self.lyricsDecode(engine: engine, source: source, headers: loadedSourceHeaders, soon: true)
+        let start = position
+        Task(priority: .userInitiated) {
+            await LyricListener.shared.open(entry.id, durationSeconds: seconds, from: start, decode: decode)
+        }
+    }
+
     /// One place for what a finished lookup does, so the race's winner and the
     /// listener's choice land the same way.
-    private func applyLyrics(
+    func applyLyrics(
         _ lines: [LyricLineDto],
         label: String,
         entry: QueueEntry,
@@ -127,8 +150,9 @@ extension PlaybackController {
     /// the race already brought back — upstream's `showLyricsResult` — and
     /// remembers the choice for this track across devices.
     func selectLyricsProvider(named source: String) {
-        guard let lines = lyricsProviderResults[source], !lines.isEmpty,
-              let entry = current else { return }
+        guard let entry = current,
+              let lines = lyricsProviderResults[source] ?? LyricsSetAside.lines(for: entry.id, source: source),
+              !lines.isEmpty else { return }
         lyricsProviderChoice = source
         Self.storeProviderChoice(source, for: entry.id)
         lyricsRequestGeneration &+= 1
@@ -141,7 +165,7 @@ extension PlaybackController {
     /// when cloud data is not available on this device.
     private static let lyricsChoiceStore: any LyricsChoiceStore = UbiquitousLyricsChoiceStore()
 
-    private static func storedProviderChoice(for videoId: String) -> String? {
+    static func storedProviderChoice(for videoId: String) -> String? {
         lyricsChoiceStore.choice(for: videoId)
     }
 
@@ -149,9 +173,9 @@ extension PlaybackController {
         lyricsChoiceStore.remember(source, for: videoId)
     }
 
-    /// Fill in missing word timestamps in the background. The fetched text stays
-    /// the authority; local speech recognition only contributes candidate word
-    /// times, and the shared aligner rejects transcript words that do not match.
+    /// Times the words in the background against the song itself. The fetched
+    /// text stays the authority. With the word timing model, a lyric that came
+    /// with word times is checked too: providers often time another edition.
     func alignFetchedLyricsIfNeeded(
         _ lines: [LyricLineDto],
         for entry: QueueEntry,
@@ -159,26 +183,22 @@ extension PlaybackController {
         allowPermissionRequest: Bool = false,
         useCache: Bool = true
     ) {
-        guard lines.contains(where: LyricsAudioAligner.needsWords),
+        guard lines.contains(where: {
+            LyricsAudioAligner.needsWords($0) || (LyricModelFile.compiled != nil && !$0.isGap)
+        }),
               let source = loadedSourcePath,
               !source.isEmpty
         else { lyricsAlignmentState = .idle; return }
 
         let trackDuration = duration > 0 ? duration : entry.durationSeconds
         guard trackDuration > 0 else { lyricsAlignmentState = .audioUnavailable; return }
-        let sourceURL = URL(fileURLWithPath: source)
-        let sourceAttributes = try? FileManager.default.attributesOfItem(atPath: sourceURL.path)
-        let sourceIdentity = [
-            sourceURL.standardizedFileURL.path,
-            String(describing: sourceAttributes?[.size] ?? "unknown-size"),
-            String(describing: sourceAttributes?[.modificationDate] ?? "unknown-date")
-        ].joined(separator: "|")
         let cacheKey = LyricsAlignmentCache.key(
-            trackId: entry.id, provider: lyricsSourceLabel, source: sourceIdentity, lines: lines
+            trackId: entry.id, provider: lyricsSourceLabel, durationSeconds: trackDuration, lines: lines
         )
         if useCache, let cached = LyricsAlignmentCache.value(for: cacheKey) {
             lyrics = cached
             let total = lines.filter(LyricsAudioAligner.needsWords).count
+            guard total > 0 else { lyricsAlignmentState = .complete; return }
             let timed = zip(lines, cached).filter { pair in
                 LyricsAudioAligner.needsWords(pair.0) && !pair.1.words.isEmpty
             }.count
@@ -186,39 +206,14 @@ extension PlaybackController {
             lyricsAlignmentState = timed == total ? .complete : .partial
             return
         }
-        let engine = self.engine
-        let headers = loadedSourceHeaders
-        let decode: LyricsAudioAligner.Decode = { start, length in
-            // 16 kHz is what speech recognition takes; bytes cross the bridge
-            // in one copy where a float array is read back one at a time.
-            guard let region = engine.decodeRegionPcm(
-                source: source,
-                startSeconds: start,
-                durationSeconds: length,
-                headers: headers,
-                targetRate: 16_000
-            ) else { return nil }
-            let count = region.pcm.count / MemoryLayout<Float>.size
-            let samples = [Float](unsafeUninitializedCapacity: count) { buffer, initialized in
-                region.pcm.withUnsafeBytes { raw in
-                    UnsafeMutableRawBufferPointer(buffer).copyMemory(
-                        from: UnsafeRawBufferPointer(rebasing: raw.prefix(count * MemoryLayout<Float>.size))
-                    )
-                }
-                initialized = count
-            }
-            return LyricsAudioAligner.Region(
-                samples: samples,
-                sampleRate: Double(region.sampleRate),
-                startSeconds: region.startSeconds
-            )
-        }
+        let decode = Self.lyricsDecode(engine: engine, source: source, headers: loadedSourceHeaders, soon: true)
 
         lyricsAligning = true
         lyricsAlignmentState = .analyzing
         lyricsAlignmentTask = Task { @MainActor [weak self] in
             let coverage = await LyricsAudioAligner.align(
                 lines: lines,
+                song: entry.id,
                 durationSeconds: trackDuration,
                 decode: decode,
                 playhead: { [weak self] in self?.position ?? 0 },
@@ -246,21 +241,64 @@ extension PlaybackController {
                   self.current?.id == entry.id,
                   self.lyricsRequestGeneration == requestGeneration
             else { return }
+            if coverage.anotherSong, LyricsSetAside.add(lines, label: self.lyricsSourceLabel, for: entry.id) {
+                PlaybackDebugLog.shared.record(
+                    "lyrics: set aside \(self.lyricsSourceLabel ?? ""), another song's words", about: entry.id
+                )
+                self.fetchLyrics(for: entry)
+                return
+            }
             self.lyricsAligning = false
             // The mark is the honest one: it says the word timings came from
             // this app's ears, not the provider's, so a listener who finds a
             // badly-synced line knows whom to tell.
-            self.lyricsAlignedLocally = coverage
-            if coverage.timed > 0 {
+            self.lyricsAlignedLocally = coverage.total > 0 ? coverage : nil
+            if coverage.timed > 0 || coverage.anotherSong || (coverage.total == 0 && self.lyricsAlignmentState == .complete) {
                 LyricsAlignmentCache.insert(self.lyrics, for: cacheKey)
+                LyricsAlignmentCache.finish(
+                    .init(label: self.lyricsSourceLabel, seconds: trackDuration, coverage: coverage, lines: self.lyrics),
+                    for: entry.id, settings: Self.lyricsSettings(for: entry.id)
+                )
             }
-            if coverage.timed == 0 && self.lyricsAlignmentState == .analyzing {
+            if coverage.timed == 0, coverage.total > 0, self.lyricsAlignmentState == .analyzing {
                 self.lyricsAlignmentState = .noMatch
             }
             self.lyricsAlignmentTask = nil
             PlaybackDebugLog.shared.record(
                 "lyrics: local alignment timed \(coverage.timed) of \(coverage.total) lines",
                 about: entry.id
+            )
+        }
+    }
+
+    /// How the aligner reads a song. `soon` for the one being listened to.
+    static func lyricsDecode(
+        engine: PlayerEngine, source: String, headers: [String: String], soon: Bool
+    ) -> LyricsAudioAligner.Decode {
+        { start, length in
+            // 16 kHz is what speech recognition takes; bytes cross the bridge
+            // in one copy where a float array is read back one at a time.
+            guard let region = engine.decodeRegionPcm(
+                source: source,
+                startSeconds: start,
+                durationSeconds: length,
+                headers: headers,
+                targetRate: 16_000,
+                soon: soon
+            ) else { return nil }
+            let count = region.pcm.count / MemoryLayout<Float>.size
+            let samples = [Float](unsafeUninitializedCapacity: count) { buffer, initialized in
+                region.pcm.withUnsafeBytes { raw in
+                    UnsafeMutableRawBufferPointer(buffer).copyMemory(
+                        from: UnsafeRawBufferPointer(rebasing: raw.prefix(count * MemoryLayout<Float>.size))
+                    )
+                }
+                initialized = count
+            }
+            return LyricsAudioAligner.Region(
+                samples: samples,
+                sampleRate: Double(region.sampleRate),
+                startSeconds: region.startSeconds
             )
         }
     }

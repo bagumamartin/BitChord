@@ -102,6 +102,7 @@ func analyzerPath(_ store: AutomixModelStore, _ id: AutomixModelStore.ModelID) -
     case .beatCoreML: return store.beatCoreML?.modelURL.path ?? ""
     case .vocals: return store.analyzerPaths.vocal
     case .stems: return store.installedPath(.stems) ?? ""
+    case .lyrics: return ""
     }
 }
 

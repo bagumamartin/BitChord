@@ -15,8 +15,8 @@ if [[ ! "$tag" =~ ^(nightly-)?v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 2
 fi
 case "$appcast_file" in
-  appcast.xml|appcast-nightly.xml) ;;
-  *) echo "The appcast file must be appcast.xml or appcast-nightly.xml." >&2; exit 2 ;;
+  appcast.xml|appcast-nightly.xml|appcast-intel.xml|appcast-nightly-intel.xml) ;;
+  *) echo "The appcast file must be appcast.xml, appcast-nightly.xml or their -intel counterparts." >&2; exit 2 ;;
 esac
 if [[ ! -f "$dmg_path" || ! -f "$notes_path" ]]; then
   echo "Both the uploaded DMG and its release-notes Markdown file must exist." >&2
@@ -67,6 +67,15 @@ fi
 github_repo_url="https://$remote_host/$repository_path"
 
 archive_name="$(basename "$dmg_path")"
+# Each kind of Mac has its own feed. A DMG in the wrong one would offer an app
+# that cannot open, so the two must agree.
+dmg_kind=silicon; feed_kind=silicon
+[[ "$archive_name" != *-mac-intel.dmg ]] || dmg_kind=intel
+[[ "$appcast_file" != *-intel.xml ]] || feed_kind=intel
+if [[ "$dmg_kind" != "$feed_kind" ]]; then
+  echo "$archive_name does not belong in $appcast_file." >&2
+  exit 2
+fi
 notes_name="${archive_name%.*}.md"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT

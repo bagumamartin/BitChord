@@ -174,17 +174,22 @@ object Genius {
         val scored = candidates.mapNotNull { item ->
             val title = item["title"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: ""
             val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: ""
-            val titleMatches = normTitle.isNotBlank() &&
-                (title == normTitle || title.contains(normTitle) || normTitle.contains(title))
-            val artistMatches = normArtist.isNotBlank() &&
-                (artist == normArtist || artist.contains(normArtist) || normArtist.contains(artist))
-            if (!titleMatches && !artistMatches) return@mapNotNull null
+            // Both have to be this song. A title inside another ("On Fire" in
+            // "Girl on Fire") is a different one, and so is anything else by
+            // the same artist. Without an artist only the very title will do.
+            val names = listOf(title, title.replace(BRACKETED_CONTENT, " ").trim()).filter { it.isNotEmpty() }.distinct()
+            val found = names.mapNotNull {
+                LyricsMatching.candidateScore(
+                    wantedTitle = targetTitle, wantedArtist = targetArtist, wantedDurationMs = 0L,
+                    candidateTitle = it, candidateArtist = artist.replace(BRACKETED_CONTENT, " ").trim(),
+                    requireArtist = true,
+                )
+            }.maxOrNull() ?: return@mapNotNull null
+            if (normTitle.isEmpty() || (normArtist.isEmpty() && title != normTitle)) return@mapNotNull null
 
-            var score = 0
-            if (title == normTitle) score += 50 else if (titleMatches) score += 25
-            if (artistMatches) {
-                if (artist == normArtist) score += 40 else score += 20
-            }
+            var score = if (title == normTitle) 50 else 25
+            if (normArtist.isNotEmpty()) score += if (artist == normArtist) 40 else 20
+            if (found < 100) score -= 5
 
             // The penalties, and the reason each is here: Genius files a
             // translation, a transcription and a tracklist under the same title as
@@ -261,7 +266,8 @@ object Genius {
         val lines = mutableListOf<LyricLineDto>()
         var lastWasGap = false
         for (raw in text.lines()) {
-            val line = raw.trim().replace(TRAILING_EMBED, "").trim()
+            // "[Chorus]" is Genius's label for what follows, not something sung.
+            val line = raw.trim().replace(TRAILING_EMBED, "").trim().replace(SECTION_LABEL, "")
             if (line.isEmpty()) {
                 if (!lastWasGap && lines.isNotEmpty()) {
                     lines += LyricLineDto(timeMs = 0L, text = "")
@@ -307,6 +313,7 @@ object Genius {
         Regex("""^\s*class\s*=\s*["'][^"']*\b(SongBioPreview|InreadAd|LyricsHeader)\b"""),
     )
 
+    private val SECTION_LABEL = Regex("""^\[[^\]]*\]$""")
     private val WHITESPACE = Regex("""\s+""")
     private val TITLE_SEPARATOR = Regex("""\s*[-–—:]\s*""")
     private val DECORATIVE_CHARS = Regex("""[♪♫★☆【】《》「」~_]""")

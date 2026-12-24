@@ -31,8 +31,26 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
 
     /// Sparkle checks one feed at a time. The updater delegate hands it this
     /// URL on the nightly track and nothing on stable, where the feed baked
-    /// into the app applies. Both feeds are signed with the same EdDSA key.
-    static let nightlyFeedURL = "https://raw.githubusercontent.com/bagumamartin/BitChord/main/appcast-nightly.xml"
+    /// into the app applies. Intel Macs run a separate app with feeds of its
+    /// own, so neither kind of Mac is offered the other's. All feeds are signed
+    /// with the same EdDSA key.
+    var macFeedURL: String? {
+        let folder = "https://raw.githubusercontent.com/bagumamartin/BitChord/main/"
+        #if arch(x86_64)
+        return folder + (self == .nightly ? "appcast-nightly-intel.xml" : "appcast-intel.xml")
+        #else
+        return self == .nightly ? folder + "appcast-nightly.xml" : nil
+        #endif
+    }
+
+    /// The page that installs this channel on an iPhone or iPad.
+    var installPage: String {
+        "https://bagumamartin.github.io/BitChord/" + (self == .nightly ? "nightly/" : "")
+    }
+
+    /// What a signing app subscribes to. It never offers the other channel's
+    /// builds, except that Nightly's offers a stable release that is newer.
+    var source: String { installPage + "source.json" }
 
     var label: String {
         switch self {

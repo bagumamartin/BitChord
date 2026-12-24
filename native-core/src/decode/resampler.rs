@@ -266,6 +266,34 @@ mod tests {
             .fold(0.0f32, f32::max);
         assert!(max_diff < 1e-4, "max diff {max_diff}");
     }
+    /// Decks, analysis and output each resample on a thread of their own, and
+    /// libsoxr keeps one set of FFT tables for all of them, which grows whenever
+    /// a new ratio needs a longer transform. Growing it must not disturb a
+    /// stream that is reading it.
+    #[test]
+    fn streams_on_other_threads_do_not_disturb_each_other() {
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| ((i as f32) * 0.023).sin() * 0.4)
+            .collect();
+        let rates = [44_100, 96_000, 24_000, 88_200, 16_000, 192_000, 22_050, 8_000];
+        let input = &input;
+        let run = move |rate: u32| {
+            let mut converter = StreamResampler::new(48_000, rate);
+            let mut out = Vec::new();
+            for chunk in input.chunks(1024) {
+                out.extend(converter.process(chunk));
+            }
+            out.extend(converter.flush());
+            out
+        };
+        let together: Vec<Vec<f32>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = rates.iter().map(|&r| scope.spawn(move || run(r))).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        for (rate, out) in rates.iter().zip(together) {
+            assert!(out == run(*rate), "{rate} Hz was disturbed by another stream");
+        }
+    }
     #[test]
     fn stereo_chunk_boundaries_and_drain_are_exact() {
         let input: Vec<f32> = (0..44101)

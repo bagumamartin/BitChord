@@ -17,6 +17,17 @@ with tempfile.TemporaryDirectory() as temporary:
     manifest = module.prepare(ipa, dmg, plist, plist, output)
     assert manifest['build'] == 13 and len(manifest['artifacts']) == 2
     assert manifest['artifacts'][0]['sha256'] == module.digest(ipa)
+    intel_dmg = root / 'BitChord-build13-mac-intel.dmg'
+    intel_dmg.write_bytes(b'intel fixture')
+    three = module.prepare(ipa, dmg, plist, plist, output, intel_dmg, plist)
+    assert [a['platform'] for a in three['artifacts']] == ['ios', 'macos', 'macos-intel']
+    assert three['artifacts'][2]['sha256'] == module.digest(intel_dmg) and intel_dmg.name in (output / 'INSTALL.md').read_text()
+    for wrong in [dict(CFBundleVersion='12'), dict(BitChordRevision='def5678')]:
+        try:
+            module.prepare(ipa, dmg, plist, plist, output, intel_dmg, dict(plist, **wrong))
+        except ValueError:
+            continue
+        raise AssertionError('Mismatched Intel package accepted')
     old = (output / 'release.json').read_bytes()
     for change in [dict(CFBundleVersion='12'), dict(CFBundleShortVersionString='1.0.3'), dict(CFBundleIdentifier='other.app'), dict(BitChordRevision='def5678'), dict(BitChordRevision='unknown'), dict(BitChordRevision='abc1234-dirty')]:
         try:
