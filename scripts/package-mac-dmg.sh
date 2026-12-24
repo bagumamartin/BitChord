@@ -138,7 +138,7 @@ candidate="$stage/BitChord-$version.dmg"
 safe_entitlements="$stage/ad-hoc-entitlements.plist"
 widget_entitlements="$stage/widget-ad-hoc-entitlements.plist"
 source_entitlements="$repo_root/AppleApp/BitChord.entitlements"
-source_widget_entitlements="$repo_root/AppleApp/BitChordWidget.entitlements"
+source_widget_entitlements="$repo_root/AppleApp/BitChordWidget-Mac.entitlements"
 
 printf 'Preparing BitChord %s (build %s) as an unsigned, ad-hoc package…\n' "$version" "$build_version"
 # Save the input signature's entitlement claims before stripping it. The source
@@ -158,7 +158,6 @@ cp "$source_entitlements" "$safe_entitlements"
 /usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.ubiquity-kvstore-identifier' "$safe_entitlements"
 /usr/libexec/PlistBuddy -c 'Delete :com.apple.security.application-groups' "$safe_entitlements"
 cp "$source_widget_entitlements" "$widget_entitlements"
-/usr/libexec/PlistBuddy -c 'Delete :com.apple.security.application-groups' "$widget_entitlements"
 
 printf 'Ad-hoc app entitlements retained from source, except restricted iCloud KVS and App Groups.\n'
 has_input_entitlement() {
@@ -179,7 +178,7 @@ for key in \
   if has_input_entitlement "$key"; then
     case "$key" in
       com.apple.developer.ubiquity-kvstore-identifier) reason="iCloud KVS requires a team-signed entitlement" ;;
-      com.apple.security.application-groups) reason="App Groups require a team-signed entitlement; the widget shared container is unavailable" ;;
+      com.apple.security.application-groups) reason="App Groups require a team-signed entitlement; the Mac app and widget share a folder of their own instead" ;;
       com.apple.security.keychain-access-groups) reason="shared Keychain access groups require a team-signed entitlement" ;;
       application-identifier|com.apple.developer.team-identifier) reason="ad-hoc signatures do not carry an application or team identity" ;;
     esac

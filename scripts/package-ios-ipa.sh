@@ -75,6 +75,22 @@ find "$stage/package/Payload/BitChord.app" -name embedded.mobileprovision -type 
 # A release IPA is deliberately unsigned; don't leave export/archive profiles
 # behind even if Xcode emitted one for a nested extension.
 find "$stage/package/Payload/BitChord.app" -name embedded.provisionprofile -type f -delete
+# Signing apps give an app only what it asks for, and the widget needs the App
+# Group to know what is playing. A signature by nobody carries that request, and
+# is replaced when the listener's signing app signs the IPA. Nothing else is
+# asked for: a free account cannot have the rest.
+request="$stage/request.plist"
+/usr/libexec/PlistBuddy -c 'Add :com.apple.security.application-groups array' \
+  -c 'Add :com.apple.security.application-groups:0 string group.app.bitchord.BitChord' "$request" >/dev/null
+packaged="$stage/package/Payload/BitChord.app"
+while IFS= read -r -d '' framework; do
+  codesign --force --sign - --timestamp=none "$framework"
+done < <(find "$packaged/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print0)
+for bundle in "$packaged/PlugIns/BitChordWidget.appex" "$packaged"; do
+  codesign --force --sign - --timestamp=none --entitlements "$request" "$bundle"
+  codesign -d --entitlements :- "$bundle" 2>/dev/null | grep -Fq group.app.bitchord.BitChord || fail "$(basename "$bundle") does not ask for the App Group"
+done
+codesign --verify --deep --strict "$packaged"
 # zip updates an existing archive instead of clearing entries that disappeared
 # from a rebuilt app, so start fresh when the caller explicitly allows overwrite.
 rm -f "$ipa"

@@ -79,7 +79,10 @@ def write(out, home, name, identifier, offer, channel, about):
                  size=ipa["size"], minOSVersion=info["MinimumOSVersion"])
     app = dict(name="BitChord", bundleIdentifier=info["CFBundleIdentifier"], developerName="BitChord",
                localizedDescription="Play YouTube Music and your local library on iPhone and iPad.",
-               iconURL=icon, versions=[entry], appPermissions=dict(entitlements=[], privacy=privacy),
+               iconURL=icon, versions=[entry],
+               # AltStore and SideStore refuse an IPA asking for anything not named
+               # here. Keep it the same as scripts/package-ios-ipa.sh.
+               appPermissions=dict(entitlements=["com.apple.security.application-groups"], privacy=privacy),
                version=version, versionDate=entry["date"], versionDescription=notes,
                downloadURL=entry["downloadURL"], size=entry["size"])
     source = dict(name=name, identifier=identifier, sourceURL=home + "source.json",

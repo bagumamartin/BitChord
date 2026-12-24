@@ -9,8 +9,6 @@ import AppIntents
 // WidgetStatePublisher. The extension never links native-core and never
 // touches the network. Tapping opens the player (deep link §9).
 
-private let groupDefaults = UserDefaults(suiteName: "group.app.bitchord.BitChord")
-
 struct MediaWidgetEntry: TimelineEntry {
     let date: Date
     let title: String
@@ -44,17 +42,10 @@ struct MediaWidgetProvider: TimelineProvider {
     }
 
     private func snapshot() -> MediaWidgetEntry {
-        guard let defaults = groupDefaults, let title = defaults.string(forKey: "widget.title") else {
-            return .empty
-        }
+        guard let state = WidgetSnapshot.read() else { return .empty }
         return MediaWidgetEntry(
-            date: .now,
-            title: title,
-            artist: defaults.string(forKey: "widget.artist") ?? "",
-            playing: defaults.bool(forKey: "widget.playing"),
-            canNext: defaults.bool(forKey: "widget.canNext"),
-            canPrevious: defaults.bool(forKey: "widget.canPrevious"),
-            artwork: defaults.string(forKey: "widget.artworkPath").flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) },
+            date: .now, title: state.title, artist: state.artist, playing: state.playing,
+            canNext: state.canNext, canPrevious: state.canPrevious, artwork: state.artwork,
             hasSession: true
         )
     }
@@ -73,50 +64,8 @@ struct MediaWidgetView: View {
     @ViewBuilder
     private var content: some View {
         if entry.hasSession {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 12) {
-                    artwork
-                        .frame(width: 56, height: 56)
-                        .clipShape(.rect(cornerRadius: 9, style: .continuous))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.title)
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                        Text(entry.artist)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        HStack(spacing: 6) {
-                            Image(systemName: entry.playing ? "pause.fill" : "play.fill")
-                                .font(.system(size: 10, weight: .bold))
-                            Text(entry.playing ? "Playing" : "Ready to play")
-                                .font(.caption2.weight(.medium))
-                        }
-                        .foregroundStyle(entry.playing ? Color.accentColor : .secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                if family != .systemSmall {
-                    HStack(spacing: 16) {
-                        Button(intent: WidgetTransportIntent(command: "previous")) {
-                            Image(systemName: "backward.fill")
-                        }
-                        .accessibilityLabel("Previous")
-                        .disabled(!entry.canPrevious)
-                        Button(intent: WidgetTransportIntent(command: "toggle")) {
-                            Image(systemName: entry.playing ? "pause.fill" : "play.fill")
-                        }
-                        .accessibilityLabel(entry.playing ? "Pause" : "Play")
-                        Button(intent: WidgetTransportIntent(command: "next")) {
-                            Image(systemName: "forward.fill")
-                        }
-                        .accessibilityLabel("Next")
-                        .disabled(!entry.canNext)
-                        Spacer(minLength: 0)
-                    }
-                    .font(.title3)
-                    .tint(.primary)
-                }
+            Group {
+                if family == .systemSmall { small } else { medium }
             }
             .padding(4)
         } else {
@@ -127,6 +76,81 @@ struct MediaWidgetView: View {
                     .font(.callout.weight(.semibold))
             }
         }
+    }
+
+    /// Too narrow for the words beside the cover: they go under it.
+    private var small: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                cover(48)
+                Spacer(minLength: 0)
+                stateIcon
+                    .accessibilityLabel(entry.playing ? "Playing" : "Ready to play")
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 3) { names }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var medium: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                cover(56)
+                VStack(alignment: .leading, spacing: 3) {
+                    names
+                    HStack(spacing: 6) {
+                        stateIcon
+                        Text(entry.playing ? "Playing" : "Ready to play")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(entry.playing ? Color.accentColor : .secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 16) {
+                Button(intent: WidgetTransportIntent(command: "previous")) {
+                    Image(systemName: "backward.fill")
+                }
+                .accessibilityLabel("Previous")
+                .disabled(!entry.canPrevious)
+                Button(intent: WidgetTransportIntent(command: "toggle")) {
+                    Image(systemName: entry.playing ? "pause.fill" : "play.fill")
+                }
+                .accessibilityLabel(entry.playing ? "Pause" : "Play")
+                Button(intent: WidgetTransportIntent(command: "next")) {
+                    Image(systemName: "forward.fill")
+                }
+                .accessibilityLabel("Next")
+                .disabled(!entry.canNext)
+                Spacer(minLength: 0)
+            }
+            .font(.title3)
+            .tint(.primary)
+        }
+    }
+
+    @ViewBuilder
+    private var names: some View {
+        Text(entry.title)
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+        Text(entry.artist)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+
+    private var stateIcon: some View {
+        Image(systemName: entry.playing ? "pause.fill" : "play.fill")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(entry.playing ? Color.accentColor : .secondary)
+    }
+
+    private func cover(_ side: CGFloat) -> some View {
+        artwork
+            .frame(width: side, height: side)
+            .clipShape(.rect(cornerRadius: 9, style: .continuous))
     }
 
     @ViewBuilder
@@ -163,7 +187,7 @@ private extension Image {
 
 struct BitChordMediaWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "BitChordMediaWidget", provider: MediaWidgetProvider()) { entry in
+        StaticConfiguration(kind: WidgetSnapshot.kind, provider: MediaWidgetProvider()) { entry in
             MediaWidgetView(entry: entry)
         }
         .configurationDisplayName("BitChord")
@@ -187,8 +211,8 @@ struct BitChordWidgetBundle: WidgetBundle {
 #if os(iOS)
 // MARK: - Control Center controls (iOS 18+; macOS needs 26, so iOS only)
 
-/// The playback state a Control Center control reads, from the same App
-/// Group defaults the home-screen widget reads. The app publishes here on
+/// The playback state a Control Center control reads, from the same snapshot
+/// the home-screen widget reads. The app publishes here on
 /// every state change; the system asks again when reloadControls fires.
 struct PlaybackControlValue {
     let isPlaying: Bool
@@ -202,11 +226,9 @@ struct PlaybackControlProvider: ControlValueProvider {
     }
 
     func currentValue() async throws -> PlaybackControlValue {
-        let defaults = UserDefaults(suiteName: "group.app.bitchord.BitChord")
+        let state = WidgetSnapshot.read()
         return PlaybackControlValue(
-            isPlaying: defaults?.bool(forKey: "widget.playing") ?? false,
-            canNext: defaults?.bool(forKey: "widget.canNext") ?? false,
-            hasSession: defaults?.string(forKey: "widget.title") != nil
+            isPlaying: state?.playing ?? false, canNext: state?.canNext ?? false, hasSession: state != nil
         )
     }
 }
