@@ -27,6 +27,7 @@ enum LyricStripStyle {
     static let wipeFeather: CGFloat = 16
     static let heldNoteMs: Int64 = 700
     static let fontSize: CGFloat = 15
+    static let backingFontSize: CGFloat = 13
     static let statusFontSize: CGFloat = 13
     static let dotSize: CGFloat = 6
     static let dotSpacing: CGFloat = 5
@@ -112,29 +113,15 @@ struct LyricStripView: View {
         } else if let activeIndex = currentFocus.active.first,
                   document.rows.indices.contains(activeIndex) {
             let row = document.rows[activeIndex]
-            if row.timed, let swept = strippedSweptText(for: row) {
-                // Word-synced: sweep each word on the playback clock.
-                wordSweptLine(row: row, swept: swept)
-                    .transition(lineTransition)
-                    .id("line-\(activeIndex)")
-            } else {
-                // Line-synced only: crisp text with a handover transition.
-                plainLine(row: row)
-                    .transition(lineTransition)
-                    .id("line-\(activeIndex)")
-            }
+            // Word-synced lines sweep on the playback clock; the others are
+            // crisp and only hand over.
+            sungLine(row: row, sweeps: row.timed && row.leadSwept != nil, alpha: 0.92)
+                .transition(lineTransition)
+                .id("line-\(activeIndex)")
         } else if document.rows.indices.contains(currentFocus.lead) {
             // Between lines or before the first: show the upcoming line dimmed.
             let row = document.rows[currentFocus.lead]
-            Text(verbatim: row.leadText)
-                .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
-                .foregroundStyle(.white.opacity(0.38))
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .lineSpacing(LyricStripStyle.lineSpacing)
-                .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
-                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            sungLine(row: row, sweeps: false, alpha: 0.38)
                 .transition(.opacity.animation(.easeInOut(duration: 0.25)))
                 .id("lead-\(currentFocus.lead)")
         } else {
@@ -142,69 +129,62 @@ struct LyricStripView: View {
         }
     }
 
-    /// The row's words as one `Text`, each carrying its timing.
-    ///
-    /// Mirrors the lead/backing split in `PreparedLyrics.row()`: a line with
-    /// an explicit `background` keeps all its words on the lead; otherwise
-    /// parenthesised tokens are backing vocals and stay out of the sweep.
-    private func strippedSweptText(for row: LyricRow) -> Text? {
-        guard lines.indices.contains(row.id) else { return nil }
-        let sourceLine = lines[row.id]
-        let words: [LyricWordDto]
-        if let background = sourceLine.background, !background.text.isEmpty {
-            words = sourceLine.words
-        } else {
-            words = sourceLine.words.filter { word in
-                let trimmed = word.text.trimmingCharacters(in: .whitespaces)
-                return !trimmed.hasPrefix("(") && !trimmed.hasSuffix(")")
+    /// A row as the strip shows it: the words, and under them the second voice
+    /// that answers. Where the two do not fit on a line each, they run on as one.
+    @ViewBuilder
+    private func sungLine(row: LyricRow, sweeps: Bool, alpha: Double) -> some View {
+        Group {
+            if let backing = row.backingText {
+                ViewThatFits(in: .horizontal) {
+                    VStack(alignment: .leading, spacing: LyricStripStyle.lineSpacing) {
+                        words(row.leadText, swept: sweeps ? row.leadSwept : nil, alpha: alpha)
+                            .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
+                        words(backing, swept: sweeps ? row.backingSwept : nil, alpha: alpha,
+                              unsung: LyricStripStyle.unsungAlpha / LyricStyle.backingAlpha)
+                            .scaledFont(size: LyricStripStyle.backingFontSize, weight: .semibold, design: .rounded)
+                            .opacity(LyricStyle.backingAlpha)
+                    }
+                    .fixedSize()
+                    words(row.leadText + " " + backing, swept: sweeps ? wholeSwept(row, backing: backing) : nil, alpha: alpha)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                words(row.leadText, swept: sweeps ? row.leadSwept : nil, alpha: alpha)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        guard !words.isEmpty else { return nil }
-        var text = Text(verbatim: "")
-        for (index, word) in words.enumerated() {
-            let cleaned = word.text
-                .replacingOccurrences(of: "(", with: "")
-                .replacingOccurrences(of: ")", with: "")
-            let piece = Text(verbatim: cleaned)
-                .customAttribute(LyricWordTiming(startMs: word.startMs, endMs: word.endMs))
-            text = index == 0 ? piece
-                : LyricLetters.joined(words[index - 1].text, word.text) ? Text("\(text)\(piece)")
-                : Text("\(text) \(piece)")
-        }
-        return text
-    }
-
-    @ViewBuilder
-    private func wordSweptLine(row: LyricRow, swept: Text) -> some View {
-        // Under Reduce Motion the rise and the bloom are gone; the sweep stays,
-        // for it is what says which word is being sung.
-        SweptLine(text: swept, clock: clock, offsetMs: offsetMs, look: LyricSweepLook(
-            unsungAlpha: LyricStripStyle.unsungAlpha, rise: reduceMotion ? 0 : LyricStripStyle.wordRise,
-            glowAlpha: reduceMotion ? 0 : LyricStripStyle.glowAlpha, glowRadius: LyricStripStyle.glowRadius,
-            feather: LyricStripStyle.wipeFeather, heldNoteMs: LyricStripStyle.heldNoteMs, shadow: 0.45
-        ))
         .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
-        .foregroundStyle(.white)
         .lineLimit(2)
         .multilineTextAlignment(.leading)
         .lineSpacing(LyricStripStyle.lineSpacing)
-        .fixedSize(horizontal: false, vertical: true)
         .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Both voices as one text. One without word times is lit with the line.
+    private func wholeSwept(_ row: LyricRow, backing: String) -> Text? {
+        guard let lead = row.leadSwept else { return nil }
+        let answer = row.backingSwept ?? Text(verbatim: backing)
+            .customAttribute(LyricWordTiming(startMs: row.timeMs, endMs: row.timeMs))
+        return Text("\(lead) \(answer)")
+    }
+
     @ViewBuilder
-    private func plainLine(row: LyricRow) -> some View {
-        Text(verbatim: row.leadText)
-            .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
-            .foregroundStyle(.white.opacity(0.92))
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-            .lineSpacing(LyricStripStyle.lineSpacing)
-            .fixedSize(horizontal: false, vertical: true)
-            .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
-            .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func words(_ plain: String, swept: Text?, alpha: Double, unsung: Double = LyricStripStyle.unsungAlpha) -> some View {
+        if let swept {
+            // Under Reduce Motion the rise and the bloom are gone; the sweep stays,
+            // for it is what says which word is being sung.
+            SweptLine(text: swept, clock: clock, offsetMs: offsetMs, look: LyricSweepLook(
+                unsungAlpha: unsung, rise: reduceMotion ? 0 : LyricStripStyle.wordRise,
+                glowAlpha: reduceMotion ? 0 : LyricStripStyle.glowAlpha, glowRadius: LyricStripStyle.glowRadius,
+                feather: LyricStripStyle.wipeFeather, heldNoteMs: LyricStripStyle.heldNoteMs, shadow: 0.45
+            ))
+            .foregroundStyle(.white)
+        } else {
+            Text(verbatim: plain)
+                .foregroundStyle(.white.opacity(alpha))
+                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+        }
     }
 
     /// An instrumental break, counted out by three dots that light in turn.

@@ -241,15 +241,16 @@ final class PreparedLyrics {
         let backingWords: [LyricWord]
         if let background = line.background, !background.text.isEmpty {
             leadText = line.text
-            backingText = background.text
+            backingText = background.text.replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
             leadWords = line.words.map(word)
             backingWords = background.words.map(word)
         } else {
             let split = splitBackground(line.text)
             leadText = split.lead
-            backingText = split.backing
-            leadWords = line.words.filter { !isBackingToken($0.text) }.map(word)
-            backingWords = line.words.filter { isBackingToken($0.text) }.map(word)
+            backingText = line.words.isEmpty ? split.backing : nil
+            let backing = backingTokens(line.words.map(\.text))
+            leadWords = zip(line.words, backing).filter { !$1 }.map { word($0.0) }
+            backingWords = zip(line.words, backing).filter { $1 }.map { word($0.0) }
         }
         let timed = line.timeMs > 0 || line.sungUntilMs != nil ||
             line.words.contains(where: { $0.startMs > 0 || $0.endMs > 0 }) ||
@@ -296,20 +297,48 @@ final class PreparedLyrics {
         return text
     }
 
-    private static func isBackingToken(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        return trimmed.hasPrefix("(") || trimmed.hasSuffix(")")
+    /// Which words stand inside brackets, those between the first and the last
+    /// too. None do when the brackets hold the whole line: it is what is sung
+    /// there, not an answer to something.
+    static func backingTokens(_ words: [String]) -> [Bool] {
+        let none = words.map { _ in false }
+        var depth = 0
+        var inside: [Bool] = []
+        for word in words {
+            let opens = word.trimmingCharacters(in: .whitespaces).hasPrefix("(")
+            inside.append(depth > 0 || opens)
+            for character in word {
+                if character == "(" { depth += 1 }
+                if character == ")" { depth -= 1 }
+                if depth < 0 { return none }
+            }
+        }
+        return depth != 0 || inside.allSatisfy(\.self) ? none : inside
     }
 
-    /// Display-only split matching upstream `withBackgroundVocals`.
+    /// The same split for a line without words.
     static func splitBackground(_ text: String) -> (lead: String, backing: String?) {
-        guard let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), close > open else {
-            return (text, nil)
+        var depth = 0
+        var lead = "", backing = ""
+        for character in text {
+            switch character {
+            case "(":
+                depth += 1
+                if depth == 1, !backing.isEmpty { backing += " " }
+            case ")":
+                depth -= 1
+                if depth < 0 { return (text, nil) }
+            default:
+                if depth > 0 { backing.append(character) } else { lead.append(character) }
+            }
         }
-        let inner = text[text.index(after: open)..<close].trimmingCharacters(in: .whitespaces)
-        guard !inner.isEmpty else { return (text, nil) }
-        let lead = (text[..<open] + text[text.index(after: close)...]).trimmingCharacters(in: .whitespaces)
-        return (lead.isEmpty ? "♪" : String(lead), String(inner))
+        func tidy(_ part: String) -> String {
+            part.split(separator: " ").joined(separator: " ")
+        }
+        lead = tidy(lead)
+        backing = tidy(backing)
+        guard depth == 0, !backing.isEmpty else { return (text, nil) }
+        return lead.isEmpty ? (backing, nil) : (lead, backing)
     }
 }
 
@@ -446,9 +475,11 @@ struct LyricRowView: View, Equatable {
 
     var body: some View {
         VStack(alignment: row.secondVoice ? .trailing : .leading, spacing: 2) {
-            line(row.leadText, swept: row.leadSwept, size: fontSize, glow: true)
+            line(row.leadText, swept: row.leadSwept, size: fontSize, unsung: LyricStyle.unsungAlpha, glow: true)
             if let backing = row.backingText {
-                line(backing, swept: row.backingSwept, size: fontSize * LyricStyle.backingScale, glow: false)
+                line(backing, swept: row.backingSwept, size: fontSize * LyricStyle.backingScale,
+                     // As bright as the lead while it waits, under its own dimming.
+                     unsung: LyricStyle.unsungAlpha / LyricStyle.backingAlpha, glow: false)
                     .opacity(LyricStyle.backingAlpha)
             }
             if let sub {
@@ -482,11 +513,11 @@ struct LyricRowView: View, Equatable {
     }
 
     @ViewBuilder
-    private func line(_ plain: String, swept: Text?, size: CGFloat, glow: Bool) -> some View {
+    private func line(_ plain: String, swept: Text?, size: CGFloat, unsung: Double, glow: Bool) -> some View {
         Group {
             if active, let swept {
                 SweptLine(text: swept, clock: clock, offsetMs: offsetMs, look: LyricSweepLook(
-                    unsungAlpha: LyricStyle.unsungAlpha, rise: LyricStyle.wordRise,
+                    unsungAlpha: unsung, rise: LyricStyle.wordRise,
                     glowAlpha: glow ? LyricStyle.glowAlpha : 0, glowRadius: LyricStyle.glowRadius,
                     feather: LyricStyle.wipeFeather, heldNoteMs: LyricStyle.heldNoteMs
                 ))
