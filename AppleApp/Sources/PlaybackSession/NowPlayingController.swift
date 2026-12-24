@@ -984,7 +984,7 @@ final class WidgetStatePublisher {
         let group = "group.app.bitchord.BitChord"
         // Unprovisioned App Groups hang cfprefsd on write — skip when the
         // container is missing rather than compiling DEBUG out entirely.
-        guard FileManager.default.containerURL(
+        guard Self.ownsGroup, FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: group
         ) != nil else { return }
         let title = entry.title
@@ -1018,6 +1018,20 @@ final class WidgetStatePublisher {
             #endif
         }
     }
+
+    /// Whether this copy is signed as a member of the group. macOS hands out the
+    /// container's address either way, and then asks the listener to allow
+    /// "access to data from other apps" when a copy that is not one, like the
+    /// Mac download, writes there. Its widget could not read it anyway.
+    private static let ownsGroup: Bool = {
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil)
+        return (groups as? [String])?.isEmpty == false
+        #else
+        return true
+        #endif
+    }()
 
     nonisolated private static func artworkFileURL() -> URL? {
         guard let container = FileManager.default.containerURL(
