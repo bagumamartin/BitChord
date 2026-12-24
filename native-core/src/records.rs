@@ -708,4 +708,8 @@ pub struct LyricFitRec {
     /// Whether the lyric's line times were followed.
     pub guided: bool,
     pub score: f32,
+    /// How much better the words are heard than the same letters spelled
+    /// backwards: near zero for another song's lyric. Absent when enough lines
+    /// were heard at their own times for there to be no doubt.
+    pub gain: Option<f32>,
 }

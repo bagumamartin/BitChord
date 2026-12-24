@@ -298,6 +298,7 @@ extension PlaybackController {
     func refetchLyrics() {
         guard let entry = current else { return }
         LyricsAlignmentCache.forget(entry.id, settings: Self.lyricsSettings(for: entry.id))
+        LyricsSetAside.forget(entry.id)
         if lyricsAhead?.id == entry.id { lyricsAhead = nil }
         fetchLyrics(for: entry)
     }

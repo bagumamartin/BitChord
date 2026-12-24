@@ -309,7 +309,7 @@ object LyricsRepository {
         return sequence.filter { it in VIDEO_ID_SOURCES } + sequence.filterNot { it in VIDEO_ID_SOURCES }
     }
 
-    private val VIDEO_ID_SOURCES = setOf(
+    internal val VIDEO_ID_SOURCES = setOf(
         LyricsSource.SIMP_MUSIC,
         LyricsSource.YOUTUBE_MUSIC_TIMED,
         LyricsSource.YOUTUBE_TRANSCRIPT,

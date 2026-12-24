@@ -60,6 +60,8 @@ object LyricsBridge {
         album: String?,
         videoId: String?,
         localPath: String?,
+        /** Names of sources already heard to have another song's words. */
+        excluded: List<String>,
         callback: AttributedLyricsCallback,
         onSourceState: SourceStateCallback,
     ) {
@@ -83,7 +85,7 @@ object LyricsBridge {
             }
             val (source, lines) = runCatching {
                 lookup(
-                    title, artist, durationMs, album, videoId, localPath,
+                    title, artist, durationMs, album, videoId, localPath, excluded,
                     onSourceStarted = { report(it, LyricsProviderState.FETCHING) },
                     onSourceResult = { source, result ->
                         if (result != null) report(source, LyricsProviderState.FOUND, result.lines)
@@ -96,6 +98,20 @@ object LyricsBridge {
             callback.onResult(source?.name.orEmpty(), source?.label.orEmpty(), lines)
         }
     }
+
+    /**
+     * The name of the source labelled [label] when it found its lyric by the
+     * song's title, and so can have found another song's. Null for a source
+     * that answers for this exact video, and for a file's own lyrics.
+     */
+    fun titleMatchedSource(label: String): String? = LyricsSource.entries
+        .firstOrNull { it.label == label || it.name == label }
+        ?.takeIf { it !in LyricsRepository.VIDEO_ID_SOURCES }
+        ?.name
+
+    /** Whether two lyrics are the same song's, whatever their timing. */
+    fun sameWords(one: List<LyricLineDto>, other: List<LyricLineDto>): Boolean =
+        LyricsMatching.documentsAgree(one, other)
 
     fun fetch(title: String, artist: String, durationMs: Long, callback: LyricsCallback) {
         fetch(title, artist, durationMs, album = null, callback)
@@ -164,6 +180,7 @@ object LyricsBridge {
         album: String?,
         videoId: String?,
         localPath: String?,
+        excluded: List<String> = emptyList(),
         onSourceStarted: (suspend (LyricsSource) -> Unit)? = null,
         onSourceResult: (suspend (LyricsSource, LyricsRepository.Result?) -> Unit)? = null,
         onSourceCancelled: (suspend (LyricsSource) -> Unit)? = null,
@@ -173,7 +190,7 @@ object LyricsBridge {
             EmbeddedLyrics.forPath(localPath)?.let { return null to it }
         }
         if (!AppSettings.syncedLyrics.value) return null to emptyList()
-        val sources = AppSettings.lyricsSourcesSet()
+        val sources = AppSettings.lyricsSourcesSet().filterTo(mutableSetOf()) { it.name !in excluded }
         if (sources.isEmpty()) return null to emptyList()
         // An unknown duration is not a reason to give up. Upstream defers and
         // re-runs when the length arrives rather than answering "no lyrics" for

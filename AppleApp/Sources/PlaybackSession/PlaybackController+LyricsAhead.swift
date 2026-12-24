@@ -78,6 +78,7 @@ extension PlaybackController {
         LyricsBridge.shared.fetchWithSourceStates(
             title: entry.title, artist: entry.artist, durationMs: Swift.Int64(entry.durationSeconds * 1000),
             album: entry.albumName, videoId: entry.videoId, localPath: nil,
+            excluded: LyricsSetAside.sources(for: entry.id),
             callback: AttributedLyricsAdapter { _, label, lines in
                 Task { @MainActor in
                     update {
@@ -113,7 +114,8 @@ extension PlaybackController {
         let decode = Self.lyricsDecode(engine: engine, source: source, headers: headers, soon: false)
         lyricsAheadTask = Task(priority: .utility) { @MainActor [weak self] in
             // Left in place when cancelled: it is another track's by then.
-            defer { if !Task.isCancelled { self?.lyricsAheadTask = nil } }
+            var again = false
+            defer { if !Task.isCancelled, !again { self?.lyricsAheadTask = nil } }
             // The lookup, and a device that is hot or saving its battery.
             for _ in 0..<60 {
                 guard let self, !Task.isCancelled, self.lyricsAhead?.id == entry.id else { return }
@@ -133,7 +135,15 @@ extension PlaybackController {
             MemoryRelief.soon()
             guard let fitted, !Task.isCancelled else { return }
             PlaybackDebugLog.shared.record("lyrics: ahead of time, \(fitted.note)", about: entry.id)
-            guard fitted.coverage.timed > 0 || fitted.coverage.total == 0 else { return }
+            if fitted.coverage.anotherSong, LyricsSetAside.add(ahead.lines, label: ahead.label, for: entry.id) {
+                // The next source's, while there is still time.
+                again = true
+                self?.lyricsAheadTask = nil
+                self?.lyricsAhead = nil
+                self?.timeLyricsAhead(for: entry, source: source, headers: headers, duration: duration)
+                return
+            }
+            guard fitted.coverage.timed > 0 || fitted.coverage.anotherSong || fitted.coverage.total == 0 else { return }
             LyricsAlignmentCache.finish(
                 .init(label: ahead.label, seconds: duration, coverage: fitted.coverage, lines: fitted.lines),
                 for: entry.id, settings: settings
@@ -160,7 +170,7 @@ extension PlaybackController {
         let generation = lyricsRequestGeneration
         LyricsBridge.shared.fetchWithSourceStates(
             title: entry.title, artist: entry.artist, durationMs: Swift.Int64(duration * 1000),
-            album: entry.albumName, videoId: entry.videoId, localPath: nil,
+            album: entry.albumName, videoId: entry.videoId, localPath: nil, excluded: [],
             callback: AttributedLyricsAdapter { _, _, _ in },
             onSourceState: SourceStateAdapter { [weak self] source, _, state, lines in
                 Task { @MainActor in

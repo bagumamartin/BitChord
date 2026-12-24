@@ -292,6 +292,7 @@ pub fn fit_lyrics(
         support: fit.support,
         guided: fit.guided,
         score: fit.score,
+        gain: fit.gain,
     })
 }
 

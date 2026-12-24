@@ -20,6 +20,10 @@ enum LyricFitter {
     /// be wrong; one placed by ear alone has the whole song.
     private static let heardGuided: Float = -7
     private static let heardAlone: Float = -4.5
+    /// How much better a lyric's words are heard than the same letters in no
+    /// order. Over 54 songs the right lyric had at least 0.5, nearly always more
+    /// than 1, and nine in ten of other songs' lyrics had less than this.
+    private static let sungGain: Float = 0.35
     /// Providers' own word times are moved when they are off by more than this,
     /// and by one amount all through.
     private static let editionMs: Int64 = 90
@@ -58,7 +62,8 @@ enum LyricFitter {
             }
         ), !Task.isCancelled else { return nil }
         return await place(letters, in: hearing, from: 0).map {
-            var outcome = timed(input.value, letters: letters, by: $0)
+            var outcome = anotherSong(input.value, letters: letters, by: $0, durationSeconds: durationSeconds)
+                ?? timed(input.value, letters: letters, by: $0)
             outcome.note += String(format: ", in %.1f s", Date().timeIntervalSince(began))
             return outcome
         }
@@ -208,6 +213,22 @@ enum LyricFitter {
             return heard.reduce(0, +) / Float(heard.count) >= (fit.guided ? heardGuided : heardAlone) * room
         }
         return (words, sure)
+    }
+
+    /// The lyric as it came, when the song was heard and does not sing it. One
+    /// with only part of the song's words cannot be told from another song's,
+    /// so it is left alone.
+    private static func anotherSong(
+        _ lines: [LyricLineDto], letters: LyricLetters, by fit: LyricFitRec, durationSeconds: Double
+    ) -> Outcome? {
+        guard let gain = fit.gain, gain < sungGain, Double(fit.words.count) >= durationSeconds,
+              let last = letters.lines.last,
+              last.startMs < 0 || Double(last.startMs) >= durationSeconds * 600 else { return nil }
+        return Outcome(
+            lines: lines,
+            coverage: .init(timed: 0, total: lines.filter(LyricsAudioAligner.needsWords).count, anotherSong: true),
+            note: String(format: "another song's words, %.2f better than none", gain)
+        )
     }
 
     static func timed(_ lines: [LyricLineDto], letters: LyricLetters, by fit: LyricFitRec) -> Outcome {

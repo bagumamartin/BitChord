@@ -30,6 +30,8 @@ const AGREE_MS: i64 = 250;
 const MAX_OFFSET_MS: i64 = 12_000;
 /// The share of lines that must agree before line times are followed.
 const MIN_SUPPORT: f32 = 0.2;
+/// With this many lines agreeing on one offset the lyric is this song's.
+const CLEAR_SUPPORT: f32 = 0.5;
 /// How much worse, per letter, the guided path may fit and still be believed.
 const GUIDE_COST: f32 = 0.45;
 /// Past this many steps the free path costs more memory than a phone should
@@ -80,8 +82,13 @@ pub struct Fit {
     pub guided: bool,
     /// Log likelihood per letter of the path taken.
     pub score: f32,
+    /// How much better the words are heard than the same lyric with every line
+    /// spelled backwards. Near zero, they are not the words being sung. None
+    /// when the line times already show that they are, or nobody sings.
+    pub gain: Option<f32>,
 }
 
+#[derive(Clone, Copy)]
 struct Step {
     /// None for the gap after a word.
     word: Option<u32>,
@@ -126,6 +133,17 @@ pub fn fit(emissions: &Emissions, lyric: &Lyric) -> Option<Fit> {
             if believed { chosen = Some((path, true)) }
         }
     }
+    let gain = match (&chosen, &free) {
+        (Some(_), _) if support >= CLEAR_SUPPORT => None,
+        // Hardly any singing to compare with, as in a karaoke version.
+        _ if letters_heard(&scores, columns) * 4 < lyric.letters.len() => None,
+        (_, Some(path)) => {
+            let backwards = backwards(&steps);
+            best_path(&scores, columns, frames, &backwards, None)
+                .map(|other| heard(path, &steps) - heard(&other, &backwards))
+        }
+        _ => None,
+    };
     let (path, guided) = match chosen { Some(found) => found, None => (free?, false) };
     Some(Fit {
         words: word_times(&path, &steps, lyric.word_lines.len(), &lyric.word_lines, frame_ms),
@@ -133,7 +151,48 @@ pub fn fit(emissions: &Emissions, lyric: &Lyric) -> Option<Fit> {
         support,
         guided,
         score: path.score / letters,
+        gain,
     })
+}
+
+/// How many letters stand out by themselves, whatever the lyric says.
+fn letters_heard(scores: &[f32], columns: usize) -> usize {
+    let mut before = 0;
+    scores.chunks_exact(columns).filter(|row| {
+        let top = (0..columns).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap_or(0);
+        let new = top != std::mem::replace(&mut before, top);
+        new && top >= 2
+    }).count()
+}
+
+/// The same letters with each line spelled from its end: as many sounds, as
+/// common and as close together, and nothing anyone sings.
+fn backwards(steps: &[Step]) -> Vec<Step> {
+    let mut out: Vec<Step> = Vec::with_capacity(steps.len());
+    for line in steps.chunk_by(|a, b| a.line == b.line) {
+        // The gap that ends a line stays at its end.
+        let (last, rest) = match line.split_last() {
+            Some((gap, rest)) if gap.word.is_none() => (Some(*gap), rest),
+            _ => (None, line),
+        };
+        out.extend(rest.iter().rev().copied());
+        out.extend(last);
+    }
+    out
+}
+
+/// How well the letters of a path were heard, every word counting the same.
+fn heard(path: &Path, steps: &[Step]) -> f32 {
+    let (mut total, mut words) = (0.0, 0);
+    for word in steps.iter().zip(&path.spans).filter(|(s, _)| s.word.is_some()).collect::<Vec<_>>()
+        .chunk_by(|a, b| a.0.word == b.0.word)
+    {
+        let values: Vec<f32> = word.iter().filter_map(|(_, span)| span.map(|s| s.2)).collect();
+        if values.is_empty() { continue }
+        total += values.iter().sum::<f32>() / values.len() as f32;
+        words += 1;
+    }
+    total / words.max(1) as f32
 }
 
 /// Log probabilities over the columns given, silence held down.
@@ -410,6 +469,15 @@ mod tests {
 
     const A: &[u32] = &[2, 3, 4];
     const B: &[u32] = &[5, 6, 7];
+
+    #[test]
+    fn a_lyric_that_is_not_sung_is_no_better_than_its_letters_backwards() {
+        let song = song(600, 8, &[(100, A), (150, B), (300, A), (400, B)]);
+        let right = fit(&song, &lyric(&[&[A, B], &[A, B]], &[-1, -1])).unwrap();
+        assert!(right.gain.unwrap() > 1.0, "{:?}", right.gain);
+        let wrong = fit(&song, &lyric(&[&[&[4, 2, 7], &[3, 6]], &[&[6, 2, 5], &[3, 7]]], &[-1, -1])).unwrap();
+        assert!(wrong.gain.unwrap() < right.gain.unwrap() / 2.0, "{:?} {:?}", wrong.gain, right.gain);
+    }
 
     #[test]
     fn words_land_where_they_are_said() {

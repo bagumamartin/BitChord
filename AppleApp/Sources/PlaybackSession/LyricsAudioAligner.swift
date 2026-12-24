@@ -56,6 +56,8 @@ enum LyricsAudioAligner {
     struct Coverage: Sendable, Equatable {
         var timed: Int
         var total: Int
+        /// The song was heard, and these are not its words.
+        var anotherSong = false
         var fraction: Double { total > 0 ? Double(timed) / Double(total) : 0 }
     }
 
@@ -87,7 +89,7 @@ enum LyricsAudioAligner {
                 PlaybackDebugLog.shared.record("lyrics: \(fitted.note)")
                 onUpdate(fitted.lines)
                 let result = fitted.coverage
-                onState(result.timed == result.total ? .complete : result.timed == 0 ? .noMatch : .partial)
+                onState(result.anotherSong ? .noMatch : result.timed == result.total ? .complete : result.timed == 0 ? .noMatch : .partial)
                 return result
             }
         }

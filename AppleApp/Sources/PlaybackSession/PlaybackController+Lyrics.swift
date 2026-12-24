@@ -67,6 +67,7 @@ extension PlaybackController {
             album: entry.albumName,
             videoId: entry.videoId,
             localPath: localPath,
+            excluded: LyricsSetAside.sources(for: entry.id),
             callback: AttributedLyricsAdapter { [weak self] _, label, lines in
                 Task { @MainActor in
                     guard let self,
@@ -149,8 +150,9 @@ extension PlaybackController {
     /// the race already brought back — upstream's `showLyricsResult` — and
     /// remembers the choice for this track across devices.
     func selectLyricsProvider(named source: String) {
-        guard let lines = lyricsProviderResults[source], !lines.isEmpty,
-              let entry = current else { return }
+        guard let entry = current,
+              let lines = lyricsProviderResults[source] ?? LyricsSetAside.lines(for: entry.id, source: source),
+              !lines.isEmpty else { return }
         lyricsProviderChoice = source
         Self.storeProviderChoice(source, for: entry.id)
         lyricsRequestGeneration &+= 1
@@ -239,12 +241,19 @@ extension PlaybackController {
                   self.current?.id == entry.id,
                   self.lyricsRequestGeneration == requestGeneration
             else { return }
+            if coverage.anotherSong, LyricsSetAside.add(lines, label: self.lyricsSourceLabel, for: entry.id) {
+                PlaybackDebugLog.shared.record(
+                    "lyrics: set aside \(self.lyricsSourceLabel ?? ""), another song's words", about: entry.id
+                )
+                self.fetchLyrics(for: entry)
+                return
+            }
             self.lyricsAligning = false
             // The mark is the honest one: it says the word timings came from
             // this app's ears, not the provider's, so a listener who finds a
             // badly-synced line knows whom to tell.
             self.lyricsAlignedLocally = coverage.total > 0 ? coverage : nil
-            if coverage.timed > 0 || (coverage.total == 0 && self.lyricsAlignmentState == .complete) {
+            if coverage.timed > 0 || coverage.anotherSong || (coverage.total == 0 && self.lyricsAlignmentState == .complete) {
                 LyricsAlignmentCache.insert(self.lyrics, for: cacheKey)
                 LyricsAlignmentCache.finish(
                     .init(label: self.lyricsSourceLabel, seconds: trackDuration, coverage: coverage, lines: self.lyrics),

@@ -13,7 +13,7 @@ enum LyricsAlignmentCache {
     private static var values: [String: [LyricLineDto]] = [:]
     private static var order: [String] = []
     /// Raised when the timing itself changes, so older results are made again.
-    private static let version = 1
+    private static let version = 2
 
     static func key(trackId: String, provider: String?, durationSeconds: Double, lines: [LyricLineDto]) -> String {
         var hasher = SHA256()
