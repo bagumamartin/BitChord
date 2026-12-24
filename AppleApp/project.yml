@@ -187,10 +187,14 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.bitchord.BitChord.widget
+        # No App Group on the Mac: see WidgetSnapshot.folder.
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": BitChordWidget-Mac.entitlements
     sources:
       - Sources/Widget
       # The transport intents: drawn here, performed by the app.
       - Sources/Shared/TransportIntents.swift
+      # What the widget shows, written by the app.
+      - Sources/Shared/WidgetSnapshot.swift
     info:
       path: BitChordWidget-Info.plist
       properties:

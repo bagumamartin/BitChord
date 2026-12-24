@@ -5,7 +5,6 @@ import Observation
 import AppKit
 #else
 import UIKit
-import WidgetKit
 #endif
 import MediaPlayer
 import BitChordShared
@@ -970,73 +969,3 @@ private final class ModernNowPlayingSession: NowPlayingSessionDriver {
     }
 }
 #endif
-
-/// Publishes the widget snapshot into the App Group container
-/// (spec §3.2 WidgetStatePublisher / §9): ready-to-play semantics, no
-/// position, last-played fallback handled widget-side. Artwork crosses as a
-/// file (the spec's "size-capped artwork file"), and the whole publish runs
-/// off the main thread — preference writes to a group container can stall on
-/// container resolution and must never block the UI.
-@MainActor
-final class WidgetStatePublisher {
-    func publish(entry: QueueEntry?, isPlaying: Bool, canNext: Bool, canPrevious: Bool) {
-        guard let entry else { return }
-        let group = "group.app.bitchord.BitChord"
-        // Unprovisioned App Groups hang cfprefsd on write — skip when the
-        // container is missing rather than compiling DEBUG out entirely.
-        guard Self.ownsGroup, FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: group
-        ) != nil else { return }
-        let title = entry.title
-        let artist = entry.artist
-        let artwork = entry.artworkData
-        let isExplicit = entry.isExplicit ?? false
-        let artworkURL = Self.artworkFileURL()
-        DispatchQueue.global(qos: .utility).async {
-            guard let defaults = UserDefaults(suiteName: group) else { return }
-            defaults.set(title, forKey: "widget.title")
-            defaults.set(artist, forKey: "widget.artist")
-            defaults.set(isPlaying, forKey: "widget.playing")
-            defaults.set(canNext, forKey: "widget.canNext")
-            defaults.set(canPrevious, forKey: "widget.canPrevious")
-            defaults.set(isExplicit, forKey: "widget.explicit")
-            if let artwork {
-                if let url = artworkURL {
-                    try? artwork.write(to: url, options: .atomic)
-                    defaults.set(url.path, forKey: "widget.artworkPath")
-                }
-            } else {
-                defaults.removeObject(forKey: "widget.artworkPath")
-            }
-            // Control Center controls read the same keys; tell the system to
-            // re-read them. iOS 18+ only — macOS needs 26 for ControlWidget.
-            #if os(iOS)
-            if #available(iOS 18.0, *) {
-                ControlCenter.shared.reloadControls(ofKind: "BitChordPlaybackControl")
-                ControlCenter.shared.reloadControls(ofKind: "BitChordNextControl")
-            }
-            #endif
-        }
-    }
-
-    /// Whether this copy is signed as a member of the group. macOS hands out the
-    /// container's address either way, and then asks the listener to allow
-    /// "access to data from other apps" when a copy that is not one, like the
-    /// Mac download, writes there. Its widget could not read it anyway.
-    private static let ownsGroup: Bool = {
-        #if os(macOS)
-        guard let task = SecTaskCreateFromSelf(nil) else { return false }
-        let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil)
-        return (groups as? [String])?.isEmpty == false
-        #else
-        return true
-        #endif
-    }()
-
-    nonisolated private static func artworkFileURL() -> URL? {
-        guard let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.app.bitchord.BitChord"
-        ) else { return nil }
-        return container.appendingPathComponent("widget-artwork.jpg")
-    }
-}

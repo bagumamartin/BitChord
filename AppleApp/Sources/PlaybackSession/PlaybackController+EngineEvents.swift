@@ -135,6 +135,7 @@ extension PlaybackController {
                 thumbnailUrl: entry.thumbnailUrl, isPlaying: isPlaying, position: position,
                 isExplicit: entry.isExplicit
             )
+            widgetPublisher.publish(entry: entry, isPlaying: isPlaying, canNext: canPlayNext, canPrevious: canPlayPrevious)
             engineLoadedId = entry.id
             loadedSourcePath = info.source
             loadedSourceHeaders = sourceHeadersByPath.removeValue(forKey: info.source) ?? [:]

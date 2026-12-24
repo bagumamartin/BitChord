@@ -19,6 +19,7 @@ AppleApp/Generated/
 AppleApp/BitChord-Info.plist
 AppleApp/BitChordWidget-Info.plist
 AppleApp/*.entitlements
+!AppleApp/BitChordWidget-Mac.entitlements
 xcuserdata/
 DerivedData/
 
