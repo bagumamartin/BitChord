@@ -476,7 +476,11 @@ struct PlaybackPill: View {
 
     @ViewBuilder
     private var artworkOrPlaceholder: some View {
+        #if os(macOS)
+        let side: CGFloat = 34
+        #else
         let side: CGFloat = inline ? 30 : 40
+        #endif
         if controller.current != nil {
             VideoSurface(cornerRadius: 8) {
                 ArtworkView(entry: controller.current, side: side)
@@ -489,6 +493,9 @@ struct PlaybackPill: View {
                 }
                 .id(controller.current?.id)
                 .artworkDockRest(.pill, entry: controller.current, side: side, radius: 8)
+                #if os(macOS)
+                .offset(y: -4)
+                #endif
         } else {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(.quaternary.opacity(0.6))
@@ -500,6 +507,9 @@ struct PlaybackPill: View {
                             .frame(width: 17)
                             .foregroundStyle(.secondary)
                 }
+                #if os(macOS)
+                .offset(y: -4)
+                #endif
         }
     }
 
