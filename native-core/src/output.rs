@@ -1,7 +1,7 @@
 //! The audio output: device choice, stream formats, exclusive access on the
 //! Mac, and the stream itself.
 
-use crate::mixer::Command;
+use crate::mixer::{Command, MixStateCell};
 use crate::records::EngineError;
 use crate::render::{
     clamp16_from_float, exact_f32_to_i16, exact_f32_to_i24, render_bitperfect, render_f32, BailRamp,
@@ -10,6 +10,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::ErrorKind;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Output reconfiguration may overlap a user pause. Never restore a saved
 /// pause boolean: that would undo the newer intent. Holds nest independently.
@@ -52,6 +53,7 @@ pub(super) struct OutputControl {
     pub(super) bail_flush: Arc<AtomicBool>,
     pub(super) output_paused: Arc<AtomicBool>,
     pub(super) output_holds: Arc<AtomicU32>,
+    pub(super) mix_cell: Arc<MixStateCell>,
     pub(super) pcm_mode: Arc<AtomicU32>,
     pub(super) active_pcm_mode: Arc<AtomicU32>,
     pub(super) bit_perfect_depth: Arc<AtomicU32>,
@@ -1027,13 +1029,23 @@ pub(super) fn open_output_stream(
     let bail_flush = control.bail_flush.clone();
     let paused = control.output_paused.clone();
     let holds = control.output_holds.clone();
+    let mix_cell = control.mix_cell.clone();
+    // Music taken from the ring, as opposed to silence or a ramp-out, moves the
+    // heard clock on.
+    let note_heard = move |info: &cpal::OutputCallbackInfo, frames: usize| {
+        if frames > 0 {
+            let stamp = info.timestamp();
+            let delay = stamp.playback.duration_since(stamp.callback);
+            mix_cell.heard.took(Instant::now(), delay, frames, sample_rate);
+        }
+    };
     let err_ctrl = control.clone();
     if bit_perfect_depth == 16 {
         let mut scratch = vec![0f32; (sample_rate as usize * channels).max(8192)];
         return device
             .build_output_stream(
                 config,
-                move |data: &mut [i16], _| {
+                move |data: &mut [i16], info| {
                     if holds.load(Ordering::Acquire) > 0 {
                         data.fill(Default::default());
                         return;
@@ -1043,7 +1055,7 @@ pub(super) fn open_output_stream(
                         callback_underruns.fetch_add(1, Ordering::Relaxed);
                         return;
                     }
-                    render_bitperfect(
+                    let taken = render_bitperfect(
                         &mut consumer,
                         &buffered,
                         &callback_underruns,
@@ -1053,6 +1065,7 @@ pub(super) fn open_output_stream(
                         &paused,
                         &mut scratch[..data.len()],
                     );
+                    note_heard(info, taken);
                     for (out, sample) in data.iter_mut().zip(&scratch) {
                         *out = exact_f32_to_i16(
                             *sample * f32::from_bits(sleep_gain.load(Ordering::Relaxed)),
@@ -1069,7 +1082,7 @@ pub(super) fn open_output_stream(
         return device
             .build_output_stream(
                 config,
-                move |data: &mut [cpal::I24], _| {
+                move |data: &mut [cpal::I24], info| {
                     if holds.load(Ordering::Acquire) > 0 {
                         data.fill(Default::default());
                         return;
@@ -1079,7 +1092,7 @@ pub(super) fn open_output_stream(
                         callback_underruns.fetch_add(1, Ordering::Relaxed);
                         return;
                     }
-                    render_bitperfect(
+                    let taken = render_bitperfect(
                         &mut consumer,
                         &buffered,
                         &callback_underruns,
@@ -1089,6 +1102,7 @@ pub(super) fn open_output_stream(
                         &paused,
                         &mut scratch[..data.len()],
                     );
+                    note_heard(info, taken);
                     for (out, sample) in data.iter_mut().zip(&scratch) {
                         *out = cpal::I24::new_unchecked(exact_f32_to_i24(
                             *sample * f32::from_bits(sleep_gain.load(Ordering::Relaxed)),
@@ -1128,7 +1142,7 @@ pub(super) fn open_output_stream(
         device
             .build_output_stream(
                 config,
-                move |data: &mut [i16], _| {
+                move |data: &mut [i16], info| {
                     if holds.load(Ordering::Acquire) > 0 {
                         data.fill(Default::default());
                         return;
@@ -1139,7 +1153,7 @@ pub(super) fn open_output_stream(
                         return;
                     }
                     let frames = &mut scratch[..data.len()];
-                    render_f32(
+                    let taken = render_f32(
                         &mut consumer,
                         &volume,
                         &buffered,
@@ -1153,6 +1167,7 @@ pub(super) fn open_output_stream(
                         channels,
                         frames,
                     );
+                    note_heard(info, taken);
                     for (out, s) in data.iter_mut().zip(frames.iter()) {
                         *out = clamp16_from_float(*s);
                     }
@@ -1176,12 +1191,12 @@ pub(super) fn open_output_stream(
         device
             .build_output_stream(
                 config,
-                move |data: &mut [f32], _| {
+                move |data: &mut [f32], info| {
                     if holds.load(Ordering::Acquire) > 0 {
                         data.fill(Default::default());
                         return;
                     }
-                    render_f32(
+                    let taken = render_f32(
                         &mut consumer,
                         &volume,
                         &buffered,
@@ -1195,6 +1210,7 @@ pub(super) fn open_output_stream(
                         channels,
                         data,
                     );
+                    note_heard(info, taken);
                 },
                 move |err| err_ctrl.on_stream_error(err),
                 None,

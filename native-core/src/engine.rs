@@ -281,6 +281,7 @@ impl PlayerEngine {
             shutdown: self.shutdown.clone(),
             commands: self.commands.clone(),
             stream: self.stream.clone(),
+            mix_cell: self.mix_cell.clone(),
             rebuilding: self.rebuilding.clone(),
             rebuild_forced: Arc::new(AtomicBool::new(false)),
             output_rate: self.output_rate.clone(),
@@ -679,6 +680,7 @@ impl PlayerEngine {
     }
 
     pub fn play(&self) -> Result<(), EngineError> {
+        self.mix_cell.heard.resume(self.buffered_frames.load(Ordering::Relaxed));
         #[cfg(target_os = "ios")]
         self.set_ios_output_running(true)?;
         #[cfg(not(target_os = "ios"))]
@@ -715,12 +717,10 @@ impl PlayerEngine {
     /// error event; the position readout reconciles from the playhead on the
     /// next tick either way.
     pub fn seek(&self, seconds: f64) {
-        if self
-            .send(Command::Seek {
-                seconds: seconds.max(0.0),
-            })
-            .is_err()
-        {
+        let seconds = seconds.max(0.0);
+        self.mix_cell.heard.seek_asked(seconds);
+        if self.send(Command::Seek { seconds }).is_err() {
+            self.mix_cell.heard.seek_done();
             log::warn!("seek dropped — engine not started");
         }
     }
@@ -782,6 +782,13 @@ impl PlayerEngine {
 
     pub fn position_seconds(&self) -> f64 {
         self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    /// Where the listener is in the song: `position_seconds` less what the
+    /// device is still holding, and standing still until a start, a resume, a
+    /// seek or a new song has really made a sound. For pictures and lyrics.
+    pub fn heard_position_seconds(&self) -> f64 {
+        self.mix_cell.heard.read(self.buffered_frames.load(Ordering::Relaxed))
     }
 
     pub fn duration_seconds(&self) -> f64 {

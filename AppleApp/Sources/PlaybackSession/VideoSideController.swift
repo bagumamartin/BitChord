@@ -110,6 +110,11 @@ final class VideoSideController {
     @ObservationIgnored private var stallObserver: NSObjectProtocol?
     /// While a seek's frame waits for the song to reach it, nothing corrects it.
     @ObservationIgnored private var heldUntil: CFTimeInterval = 0
+    /// Where the song stood when it was last at rest or told to move. The
+    /// transport says "playing" before any sound is out, and a picture started
+    /// then runs ahead of the song.
+    @ObservationIgnored private var songRest: (at: Double, since: CFTimeInterval)?
+    @ObservationIgnored private var soundWatch: Task<Void, Never>?
     @ObservationIgnored private var clock: VideoClock
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -271,7 +276,28 @@ final class VideoSideController {
     /// when audio starts, changes rate, or seeks.
     func clockChanged() {
         heldUntil = 0
+        songRest = (clock.position(), CACurrentMediaTime())
         tick()
+    }
+
+    /// Whether the song can be heard moving since it was last at rest.
+    private func songMoves(_ songTime: Double) -> Bool {
+        guard let rest = songRest else { return true }
+        guard songTime > rest.at + 0.001 || songTime < rest.at - 0.05 else { return false }
+        songRest = nil
+        return true
+    }
+
+    /// Looks again shortly for the first sound. Past two seconds the ordinary
+    /// timer is often enough.
+    private func watchForSound() {
+        guard soundWatch == nil, let rest = songRest, CACurrentMediaTime() - rest.since < 2 else { return }
+        soundWatch = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(12))
+            guard let self else { return }
+            self.soundWatch = nil
+            self.tick()
+        }
     }
 
     /// Marks the tap this load answers; the ready and first-frame logs measure
@@ -675,6 +701,17 @@ final class VideoSideController {
         let video = player.currentTime().seconds
         guard engine.isFinite, video.isFinite else { return }
         let now = CACurrentMediaTime()
+        if !clock.isPlaying() {
+            songRest = (songTime, now)
+        } else if !songMoves(songTime), abs(engine - video) < 1 {
+            // A moment's grace: a change of speed also asks, and the song is
+            // already moving through that.
+            if player.rate != 0, let rest = songRest, now - rest.since > 0.04 { player.pause() }
+            watchForSound()
+            return
+        } else if player.rate == 0, now >= heldUntil {
+            startInStep()
+        }
         if now < heldUntil, clock.isPlaying() { return }
         if now - lastStatusLog >= 30 {
             lastStatusLog = now
@@ -728,20 +765,26 @@ final class VideoSideController {
 
     /// A picture that landed just ahead of the song holds its frame until the
     /// song gets there and starts on that instant. Started at once it would run
-    /// early and be slowed, or jump again, in its first second on screen.
+    /// early and be slowed, or jump again, in its first second on screen. One a
+    /// few frames behind starts as if it had begun that much sooner.
     private func startInStep() {
         guard state == .ready, clock.isPlaying(), let item = player.currentItem,
               item.status == .readyToPlay else { return }
         let songTime = clock.position()
+        guard songMoves(songTime) else {
+            player.pause()
+            watchForSound()
+            return
+        }
         let engine = timeMap.map { $0.videoTime(at: songTime) } ?? songTime
         let landed = player.currentTime()
         let rate = max(0.1, clock.rate())
         let wait = (landed.seconds - engine) / rate
-        guard wait.isFinite, wait > 0.01, wait < 1 else { return }
+        guard wait.isFinite, wait > -VideoSyncPolicy.seekDriftSeconds, wait < 1 else { return }
         let host = CMClockGetTime(CMClockGetHostTimeClock())
         player.setRate(Float(rate), time: landed,
                        atHostTime: CMTimeAdd(host, CMTime(seconds: wait, preferredTimescale: 1_000_000)))
-        heldUntil = CACurrentMediaTime() + wait + 0.1
+        heldUntil = CACurrentMediaTime() + max(0, wait) + 0.1
     }
 
     /// One seek onto the engine's position (through the time map), measured
@@ -755,6 +798,7 @@ final class VideoSideController {
         lastSeekAt = CACurrentMediaTime()
         lastSeekTarget = engine
         heldUntil = 0
+        songRest = (songTime, lastSeekAt)
         let started = lastSeekAt
         // The song plays on while the seek lands; aim a little past where it
         // will be and wait there, rather than arrive late and jump again.

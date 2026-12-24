@@ -34,6 +34,7 @@ pub mod transition_filter;
 mod api;
 mod callback;
 mod engine;
+mod heard;
 mod loudness;
 mod output;
 mod pace;

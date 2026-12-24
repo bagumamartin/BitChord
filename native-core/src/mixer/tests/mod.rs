@@ -19,6 +19,7 @@ mod blends;
 mod cues;
 mod dynamic;
 mod handoff;
+mod heard;
 mod karaoke;
 mod levels;
 mod mixview;
