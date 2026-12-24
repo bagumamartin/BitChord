@@ -40,6 +40,8 @@ import platform.Foundation.NSHTTPCookieSecure
 import platform.Foundation.NSHTTPCookieStorage
 import platform.Foundation.NSHTTPCookieValue
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLSessionConfiguration
+import kotlin.experimental.ExperimentalNativeApi
 import platform.Foundation.HTTPShouldHandleCookies
 import platform.Foundation.valueForHTTPHeaderField
 
@@ -73,13 +75,25 @@ import platform.Foundation.valueForHTTPHeaderField
  *
  * Sent as a request header, like upstream. Nothing mirrors it into
  * `cookieJar` — see the note on [Http]. [cookieJar] holds provider cookies
- * only, and is scoped to the app group so it is not shared with the rest of the
- * process.
+ * only, and is kept apart from the one the rest of the process uses.
  */
 actual object Http {
 
+    /**
+     * A jar of the app's own. On iOS that is the app group's. The Mac download is
+     * signed without a team, so to macOS the group belongs to somebody else:
+     * opening its jar asked the listener for "access to data from other apps" at
+     * every launch. There the jar lives in memory, and its cookies are written
+     * again when they are needed.
+     */
+    @OptIn(ExperimentalNativeApi::class)
+    private fun ownCookieStorage(): NSHTTPCookieStorage =
+        NSURLSessionConfiguration.ephemeralSessionConfiguration.HTTPCookieStorage
+            ?.takeIf { Platform.osFamily == OsFamily.MACOSX }
+            ?: NSHTTPCookieStorage.sharedCookieStorageForGroupContainerIdentifier("group.app.bitchord.BitChord")
+
     private val cookieJar: NSHTTPCookieStorage =
-        NSHTTPCookieStorage.sharedCookieStorageForGroupContainerIdentifier("group.app.bitchord.BitChord").also { jar ->
+        ownCookieStorage().also { jar ->
             // Builds before 1.0.8 let YouTube's identity cookies settle here and
             // in the process-wide store the Swift side's requests used.
             listOf(jar, NSHTTPCookieStorage.sharedHTTPCookieStorage).forEach { store ->
