@@ -282,22 +282,24 @@ struct PlaybackPill: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background {
-            // Over the library the pill has artwork under it, so the glass is
-            // the regular weight with the window's own colour beneath: thin
-            // material let the sleeves show through the controls.
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            // Let macOS draw the Liquid Glass edge and highlight over the
+            // library artwork, while keeping the reduced-transparency fallback.
+            let shape = Capsule()
             if reduceTransparency || reduceBlur {
                 shape.fill(Color(nsColor: .windowBackgroundColor))
+            } else if #available(macOS 26.0, *) {
+                shape.fill(.clear)
+                    .glassEffect(.regular, in: shape)
             } else {
                 shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.55))
                     .background(.regularMaterial, in: shape)
             }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            Capsule()
                 .strokeBorder(.primary.opacity(0.1), lineWidth: 0.5)
         }
-        .clipShape(.rect(cornerRadius: 18, style: .continuous))
+        .clipShape(Capsule())
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .fixedSize(horizontal: false, vertical: true)
         .background { MacMorphMarker(place: .pill) }
@@ -1002,8 +1004,9 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
                 Spacer(minLength: 0)
             }
             .frame(maxHeight: .infinity, alignment: .top)
-            .opacity(scrubbing ? 0.35 : 1)
-            .blur(radius: scrubbing ? 1.5 : 0)
+            .scaleEffect(scrubbing ? 0.93 : 1, anchor: .center)
+            .opacity(scrubbing ? 0.18 : 1)
+            .blur(radius: scrubbing ? 5 : 0)
             .allowsHitTesting(!scrubbing)
             .contentShape(.rect)
             .onTapGesture { appModel.nowPlayingPresented = true }
@@ -1013,11 +1016,32 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
                     if scrubbing {
                         HStack {
                             Text(clock(controller.positionSecond))
+                                .transition(.asymmetric(
+                                    insertion: .modifier(
+                                        active: TimestampMotion(x: -12, blur: 5, opacity: 0),
+                                        identity: TimestampMotion(x: 0, blur: 0, opacity: 1)
+                                    ),
+                                    removal: .modifier(
+                                        active: TimestampMotion(x: -12, blur: 5, opacity: 0),
+                                        identity: TimestampMotion(x: 0, blur: 0, opacity: 1)
+                                    )
+                                ))
                             Spacer(minLength: 0)
                             Text(clock(max(controller.duration - controller.positionSecond, 0), remaining: true))
+                                .transition(.asymmetric(
+                                    insertion: .modifier(
+                                        active: TimestampMotion(x: 12, blur: 5, opacity: 0),
+                                        identity: TimestampMotion(x: 0, blur: 0, opacity: 1)
+                                    ),
+                                    removal: .modifier(
+                                        active: TimestampMotion(x: 12, blur: 5, opacity: 0),
+                                        identity: TimestampMotion(x: 0, blur: 0, opacity: 1)
+                                    )
+                                ))
                         }
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .font(.callout.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.bottom, 1)
                     }
                     SlotSeekLine(
                         progress: min(max((dragging ? controller.position : controller.positionSecond)
@@ -1033,9 +1057,9 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
                 .onHover { hovering = $0 }
             }
         }
-        .frame(height: 44)
+        .frame(height: 40)
         .clipped()
-        .animation(.easeInOut(duration: 0.16), value: scrubbing)
+        .animation(.timingCurve(0.42, 0, 0.58, 1, duration: 0.3), value: scrubbing)
     }
 
     private func clock(_ seconds: Double, remaining: Bool = false) -> String {
@@ -1043,6 +1067,19 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
         let total = Int(seconds.rounded(.down))
         let body = "\(total / 60):\(String(format: "%02d", total % 60))"
         return remaining ? "-\(body)" : body
+    }
+}
+
+private struct TimestampMotion: ViewModifier {
+    var x: CGFloat
+    var blur: CGFloat
+    var opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: x)
+            .blur(radius: blur)
+            .opacity(opacity)
     }
 }
 
