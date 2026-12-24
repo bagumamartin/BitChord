@@ -661,6 +661,27 @@ final class AppModel {
     }
 }
 
+/// The song a link names. Played by its id alone if YouTube does not answer in time.
+private func linkedSong(_ id: String) async -> QueueEntry {
+    let answers = AsyncStream<DetailPageModel.SongPayload?> { answer in
+        let asking = Task {
+            answer.yield(await PlaylistSuggestions.song(videoId: id))
+            answer.finish()
+        }
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(5))
+            answer.finish()
+        }
+        answer.onTermination = { _ in asking.cancel(); limit.cancel() }
+    }
+    guard let song = await answers.first(where: { _ in true }) ?? nil, !song.title.isEmpty else {
+        return .youtube(videoId: id, title: "YouTube Music", artist: "", thumbnailUrl: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")
+    }
+    var entry = song.asEntry()
+    entry.isVideo = song.isVideo
+    return entry
+}
+
 @MainActor
 func consumeMusicLink(appModel: AppModel, controller: PlaybackController) {
     guard let json = MusicLink.shared.takePendingJson(),
@@ -670,9 +691,15 @@ func consumeMusicLink(appModel: AppModel, controller: PlaybackController) {
     switch kind {
     case "track":
         if let id = obj["id"] as? String {
-            controller.play([
-                QueueEntry.youtube(videoId: id, title: "Loading…", artist: "", thumbnailUrl: nil)
-            ], at: 0)
+            let generation = controller.playGeneration
+            Task {
+                // Lyrics, scrobbles and other sources all go by the name, so it
+                // is asked for before playing rather than put in afterwards.
+                let entry = await linkedSong(id)
+                // Something else was chosen while this was being looked up.
+                guard controller.playGeneration == generation else { return }
+                controller.play([entry], at: 0)
+            }
         }
     case "page":
         if let id = obj["id"] as? String {

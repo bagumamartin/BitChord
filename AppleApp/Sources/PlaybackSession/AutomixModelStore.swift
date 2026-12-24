@@ -334,14 +334,14 @@ final class AutomixModelStore {
 
     var anyBusy: Bool { ModelID.allCases.contains { status(of: $0).isBusy } }
 
-    var totalBytesOnDisk: Int64 {
-        // The lyric model has its own row in Lyrics settings.
-        ModelID.everyCase.filter { $0 != .lyrics }.reduce(0) { total, id in
+    func bytesOnDisk(_ ids: [ModelID]) -> Int64 {
+        ids.reduce(0) { total, id in
             var bytes = total + sizeOnDisk(of: spec(id).fileName) + sizeOnDisk(of: previousName(for: spec(id)))
             if id == .beatCoreML {
                 bytes += sizeOnDisk(of: ModelSpec.coreMLCompiledName)
                 bytes += sizeOnDisk(of: ModelSpec.coreMLCompiledName + ".prev")
             }
+            if id == .lyrics { bytes += sizeOnDisk(of: ModelSpec.lyricsCompiledName) }
             return bytes
         }
     }

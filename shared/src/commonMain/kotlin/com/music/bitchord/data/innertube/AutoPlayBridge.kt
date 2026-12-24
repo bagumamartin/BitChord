@@ -40,4 +40,23 @@ object AutoPlayBridge {
             }
         }
     }
+
+    /**
+     * What [videoId] itself is, video or song, or null when YouTube does not
+     * say: a link carries only the id.
+     */
+    fun song(videoId: String, callback: AutoPlayCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.checkSession(generation)
+                val song = InnertubeParser.parseWatchQueue(Innertube.next(videoId))
+                    .firstOrNull { it.videoId == videoId }
+                Innertube.checkSession(generation)
+                callback.onResult(song?.let { json.encodeToString(Song.serializer(), it) }, null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: e.toString())
+            }
+        }
+    }
 }

@@ -101,7 +101,7 @@ final class WidgetStatePublisher {
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                       kCGImageSourceCreateThumbnailFromImageAlways: true,
                       kCGImageSourceCreateThumbnailWithTransform: true,
-                      kCGImageSourceThumbnailMaxPixelSize: 180,
+                      kCGImageSourceThumbnailMaxPixelSize: 420,
                   ] as CFDictionary) else { return nil }
             let out = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }

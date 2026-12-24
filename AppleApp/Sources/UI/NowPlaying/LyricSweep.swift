@@ -142,8 +142,11 @@ private class LyricStageView: LayerHost {
     private var builtSize = CGSize.zero
     private var stale = true
 
-    /// Core Animation reads a start of zero as "now", so nothing starts there.
-    private static let lead = 1.0
+    /// Where on the stage's own time the first word falls. Core Animation draws
+    /// nothing of a layer whose time is below zero, and a second voice can be on
+    /// screen long before its first word: with a second here it was gone until
+    /// a second before it was sung. An hour is more than any line waits.
+    private static let lead = 3600.0
     private static let tolerance = 0.03
 
     init() {
@@ -426,8 +429,10 @@ private struct WordSheet {
                 .textRenderer(pass)
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(pass.glow == nil ? look.shadow : 0), radius: look.shadow > 0 ? 4 : 0, y: 1)
-                // A view's size is rounded to whole pixels: without the slack a
-                // line that just fits would wrap here and not on screen.
+                // A view's size is rounded to whole pixels. Held to a height a
+                // hair too small, a wrapped line would lose its last row, and
+                // without the slack one that just fits would wrap only here.
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: size.width + 0.5, height: size.height, alignment: .topLeading)
                 .padding(room)
                 .environment(\.self, environment))

@@ -14,103 +14,167 @@ enum AutomixModelsPolicy {
     static var allowMetered: Bool { !(isMetered && wifiOnly) }
 }
 
-/// One model in Settings: what it does, its state under it, and the one action
-/// that state calls for at the end of the row.
-struct AutomixModelRow: View {
-    let id: AutomixModelStore.ModelID
-    let store: AutomixModelStore
+/// Some models as the one download they are to the listener: where it stands is
+/// where the one furthest from done stands.
+@MainActor
+struct ModelDownload {
+    enum Stage: Equatable { case offer, downloading, paused, waitingForWifi, failed(String), update, ready }
+
+    let ids: [AutomixModelStore.ModelID]
+    let store = AutomixModelStore.shared
+
+    var stage: Stage {
+        let all = ids.map(store.status(of:))
+        if all.allSatisfy(\.isInstalled) { return .ready }
+        if all.contains(where: \.isBusy) { return .downloading }
+        for case .failed(let message) in all { return .failed(message) }
+        if all.contains(.blockedByWifi) { return .waitingForWifi }
+        if all.contains(where: { if case .paused = $0 { true } else { false } }) { return .paused }
+        return all.contains(.notInstalled) ? .offer : .update
+    }
+
+    var totalBytes: Int64 { ids.reduce(0) { $0 + store.spec($1).byteCount } }
+
+    var arrivedBytes: Int64 {
+        ids.reduce(0) { sum, id in
+            let size = store.spec(id).byteCount
+            return switch store.status(of: id) {
+            case .installed, .verifying: sum + size
+            case .downloading(let part): sum + Int64(Double(size) * part)
+            case .paused(let bytes): sum + bytes
+            default: sum
+            }
+        }
+    }
+
+    func start(anyNetwork: Bool = false) {
+        for id in ids { store.start(id, allowMetered: anyNetwork || AutomixModelsPolicy.allowMetered) }
+    }
+
+    func cancel() { for id in ids { store.cancel(id) } }
+    func remove() { for id in ids { store.remove(id) } }
+    func verify() { Task { for id in ids where store.status(of: id).isInstalled { await store.verify(id) } } }
+}
+
+/// A model download as rows of a Settings page: how far it is, or what it takes
+/// up, and what can be done about it.
+struct ModelDownloadRows: View {
+    let download: ModelDownload
+    /// Set when a switch on the page starts and stops the download.
+    var switchedOn: Bool?
+    var removed: () -> Void = {}
+
+    private struct Action: Identifiable {
+        let title: String
+        var role: ButtonRole?
+        let run: () -> Void
+        var id: String { title }
+    }
 
     var body: some View {
-        let spec = store.spec(id)
-        let status = store.status(of: id)
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(spec.displayName)
-                Text(spec.detail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                stateLine(spec: spec, status: status)
-                    .font(.footnote.monospacedDigit())
-                    .fixedSize(horizontal: false, vertical: true)
-                if case .downloading(let progress) = status {
-                    ProgressView(value: progress).padding(.top, 4)
+        let total = AutomixModelStore.bytes(download.totalBytes)
+        let part = String(localized: "\(AutomixModelStore.bytes(download.arrivedBytes)) of \(total)")
+        let fraction = Double(download.arrivedBytes) / Double(max(download.totalBytes, 1))
+        let mayStart = switchedOn != false
+        switch download.stage {
+        case .offer where mayStart:
+            rows("Not Installed", total, [Action(title: String(localized: "Download")) { download.start() }])
+        case .update where mayStart:
+            rows("Update Available", total, [Action(title: String(localized: "Update")) { download.start() }, remove])
+        case .downloading:
+            rows("Downloading", part, progress: fraction, switchedOn == nil
+                ? [Action(title: String(localized: "Cancel Download")) { download.cancel() }] : [])
+        case .paused:
+            rows("Paused", part, progress: fraction, (mayStart ? [Action(title: String(localized: "Resume")) { download.start() }] : [])
+                + [Action(title: String(localized: "Discard Download"), role: .destructive) { download.remove() }])
+        case .waitingForWifi where mayStart:
+            rows("Waiting for Wi-Fi", total, [Action(title: String(localized: "Download Now")) { download.start(anyNetwork: true) }])
+        case .failed(let message) where mayStart:
+            Text(message).foregroundStyle(.secondary)
+            rows("Not Installed", total, [Action(title: String(localized: "Try Again")) { download.start() }])
+        case .ready:
+            rows("Storage Used", AutomixModelStore.bytes(download.store.bytesOnDisk(download.ids)), [
+                Action(title: String(localized: "Check for Damage")) { download.verify() }, remove,
+            ])
+        default:
+            EmptyView()
+        }
+    }
+
+    private var remove: Action {
+        Action(title: String(localized: "Remove Download"), role: .destructive) {
+            download.remove()
+            removed()
+        }
+    }
+
+    /// The Mac keeps its buttons on the line they act on; iPhone and iPad give
+    /// each a line of its own.
+    @ViewBuilder
+    private func rows(_ title: LocalizedStringKey, _ value: String, progress: Double? = nil, _ actions: [Action]) -> some View {
+        VStack(spacing: 8) {
+            LabeledContent(title) {
+                Text(value).monospacedDigit()
+                #if os(macOS)
+                buttons(actions)
+                #endif
+            }
+            if let progress { ProgressView(value: min(progress, 1)) }
+        }
+        #if os(iOS)
+        buttons(actions)
+        #endif
+    }
+
+    private func buttons(_ actions: [Action]) -> some View {
+        ForEach(actions) { Button($0.title, role: $0.role, action: $0.run) }
+    }
+}
+
+/// Word Timing: one switch, and the download it needs.
+struct WordTimingView: View {
+    @Binding var isOn: Bool
+    let changed: () -> Void
+
+    private let download = ModelDownload(ids: [.lyrics])
+
+    /// The page in a word, for the row that opens it.
+    static func summary(isOn: Bool) -> String {
+        guard isOn else { return String(localized: "Off") }
+        return switch ModelDownload(ids: [.lyrics]).stage {
+        case .ready, .update: String(localized: "On")
+        case .downloading: String(localized: "Downloading")
+        case .paused: String(localized: "Paused")
+        case .waitingForWifi: String(localized: "Waiting for Wi-Fi")
+        case .offer, .failed: String(localized: "Not Installed")
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Word Timing", isOn: $isOn.animation())
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Lights each word as it is sung. Works the device harder.")
+                    Text("Works in most languages.")
+                    if !isOn, download.stage == .offer {
+                        Text("One download of \(AutomixModelStore.bytes(download.totalBytes))")
+                    }
                 }
             }
-            Spacer(minLength: 8)
-            control(status)
-        }
-    }
-
-    @ViewBuilder
-    private func stateLine(spec: AutomixModelStore.ModelSpec, status: AutomixModelStore.Status) -> some View {
-        switch status {
-        case .installed:
-            Text("Installed · \(spec.sizeText)").foregroundStyle(.secondary)
-        case .notInstalled:
-            Text(spec.sizeText).foregroundStyle(.secondary)
-        case .paused(let bytes):
-            Text("Paused at \(AutomixModelStore.bytes(bytes)) of \(spec.sizeText)").foregroundStyle(.secondary)
-        case .downloading(let progress):
-            Text("\(AutomixModelStore.bytes(Int64(Double(spec.byteCount) * progress))) of \(spec.sizeText)")
-                .foregroundStyle(.secondary)
-        case .verifying:
-            Text("Checking…").foregroundStyle(.secondary)
-        case .outdated:
-            Text("Update available · \(spec.sizeText)").foregroundStyle(.secondary)
-        case .blockedByWifi:
-            Text("Waiting for Wi-Fi").foregroundStyle(.secondary)
-        case .failed(let message):
-            Text(message).foregroundStyle(.red)
-        }
-    }
-
-    @ViewBuilder
-    private func control(_ status: AutomixModelStore.Status) -> some View {
-        switch status {
-        case .notInstalled:
-            button("Download") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-        case .failed:
-            button("Try Again") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-        case .blockedByWifi:
-            button("Download Now") { store.start(id, allowMetered: true) }
-        case .downloading:
-            button("Cancel") { store.cancel(id) }
-        case .verifying:
-            ProgressView().controlSize(.small)
-        case .paused:
-            button("Resume") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-            more { Button("Discard Download", role: .destructive) { store.remove(id) } }
-        case .outdated:
-            button("Update") { store.start(id, allowMetered: AutomixModelsPolicy.allowMetered) }
-            more { Button("Remove", role: .destructive) { store.remove(id) } }
-        case .installed:
-            more {
-                Button("Check for Damage") { Task { await store.verify(id) } }
-                Button("Remove", role: .destructive) { store.remove(id) }
+            Section {
+                ModelDownloadRows(download: download, switchedOn: isOn) { withAnimation { isOn = false } }
             }
         }
-    }
-
-    private func button(_ title: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
-        Button(title, action: perform)
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-    }
-
-    private func more<Items: View>(@ViewBuilder items: () -> Items) -> some View {
-        Menu(content: items) {
-            Image(systemName: "ellipsis.circle")
-                #if os(iOS)
-                .imageScale(.large)
-                .frame(width: 44, height: 44)
-                #endif
-                .contentShape(Rectangle())
+        .formStyle(.grouped)
+        .navigationTitle("Word Timing")
+        .animation(.default, value: download.stage)
+        .onChange(of: isOn) { _, on in
+            if on { download.start() } else { download.cancel() }
+            changed()
         }
-        .menuIndicator(.hidden)
-        .buttonStyle(.borderless)
-        .fixedSize()
-        .accessibilityLabel("More")
+        .task { await download.store.refresh() }
     }
 }
 
@@ -281,45 +345,20 @@ struct AutomixModelsSheet: View {
 
     // MARK: - The download
 
-    private enum Stage: Equatable { case offer, downloading, paused, waitingForWifi, failed(String), ready }
-
-    /// The models are one download to the listener: where it stands is where
-    /// the one furthest from done stands.
-    private var stage: Stage {
-        let all = ids.map(store.status(of:))
-        if all.allSatisfy(\.isInstalled) { return .ready }
-        if all.contains(where: \.isBusy) { return .downloading }
-        for case .failed(let message) in all { return .failed(message) }
-        if all.contains(.blockedByWifi) { return .waitingForWifi }
-        if all.contains(where: { if case .paused = $0 { true } else { false } }) { return .paused }
-        return .offer
-    }
-
-    private var totalBytes: Int64 { ids.reduce(0) { $0 + store.spec($1).byteCount } }
-
-    private var arrivedBytes: Int64 {
-        ids.reduce(0) { sum, id in
-            let size = store.spec(id).byteCount
-            return switch store.status(of: id) {
-            case .installed, .verifying: sum + size
-            case .downloading(let part): sum + Int64(Double(size) * part)
-            case .paused(let bytes): sum + bytes
-            default: sum
-            }
-        }
-    }
+    private var models: ModelDownload { ModelDownload(ids: ids) }
+    private var stage: ModelDownload.Stage { models.stage }
 
     @ViewBuilder
     private var progress: some View {
-        let total = AutomixModelStore.bytes(totalBytes)
+        let total = AutomixModelStore.bytes(models.totalBytes)
         VStack(spacing: 8) {
             if stage == .downloading || stage == .paused {
-                ProgressView(value: Double(arrivedBytes), total: Double(max(totalBytes, 1)))
+                ProgressView(value: Double(models.arrivedBytes), total: Double(max(models.totalBytes, 1)))
             }
             switch stage {
             case .downloading, .paused:
-                Text("\(AutomixModelStore.bytes(arrivedBytes)) of \(total)").monospacedDigit()
-            case .offer:
+                Text("\(AutomixModelStore.bytes(models.arrivedBytes)) of \(total)").monospacedDigit()
+            case .offer, .update:
                 Text("One download of \(total)")
             case .waitingForWifi:
                 Text("Waiting for Wi-Fi") + Text(verbatim: " · \(total)")
@@ -338,7 +377,7 @@ struct AutomixModelsSheet: View {
     @ViewBuilder
     private var primaryButton: some View {
         switch stage {
-        case .offer: action("Download") { download() }
+        case .offer, .update: action("Download") { download() }
         case .paused: action("Resume") { download() }
         case .failed: action("Try Again") { download() }
         case .waitingForWifi: action("Download Now") { download(anyNetwork: true) }
@@ -353,7 +392,7 @@ struct AutomixModelsSheet: View {
         case .ready:
             EmptyView()
         case .downloading:
-            Button("Cancel") { for id in ids { store.cancel(id) } }
+            Button("Cancel") { models.cancel() }
         default:
             Button("Not Now") {
                 onDecline()
@@ -377,37 +416,51 @@ struct AutomixModelsSheet: View {
 
     private func download(anyNetwork: Bool = false) {
         if wantsWordTiming { wordTiming = true }
-        for id in ids {
-            let status = store.status(of: id)
-            if !status.isInstalled && !status.isBusy {
-                store.start(id, allowMetered: anyNetwork || AutomixModelsPolicy.allowMetered)
-            }
-        }
+        models.start(anyNetwork: anyNetwork)
     }
 }
 
-/// The same rows in Settings, for anyone who declined or wants to change the set.
+/// What Automix listens with, for anyone who declined or wants it gone.
 struct AutomixModelsPage: View {
-    private let store = AutomixModelStore.shared
+    private let download = ModelDownload(ids: AutomixModelStore.ModelID.allCases)
 
     var body: some View {
         Form {
             Section {
-                ForEach(AutomixModelStore.ModelID.allCases) { id in
-                    AutomixModelRow(id: id, store: store)
+                ForEach(download.ids) { id in
+                    let spec = download.store.spec(id)
+                    LabeledContent {
+                        Text(state(of: id)).monospacedDigit()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(spec.displayName)
+                            Text(spec.detail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             } footer: {
                 Text("Models run on this device. Without them, Automix times songs by tempo alone.")
             }
-            Section {
-                if store.totalBytesOnDisk > 0 {
-                    LabeledContent("Storage Used", value: AutomixModelStore.bytes(store.totalBytesOnDisk))
-                }
-                LabeledContent("License", value: "MIT")
-            }
+            Section { ModelDownloadRows(download: download) }
+            Section { LabeledContent("License", value: "MIT") }
         }
         .formStyle(.grouped)
         .navigationTitle("Automix Models")
-        .task { await store.refresh() }
+        .animation(.default, value: download.stage)
+        .task { await download.store.refresh() }
+    }
+
+    private func state(of id: AutomixModelStore.ModelID) -> String {
+        switch download.store.status(of: id) {
+        case .installed: String(localized: "Installed")
+        case .outdated: String(localized: "Update Available")
+        case .downloading(let part): part.formatted(.percent.precision(.fractionLength(0)))
+        case .verifying: String(localized: "Checking…")
+        case .paused: String(localized: "Paused")
+        case .blockedByWifi, .failed, .notInstalled: String(localized: "Not Installed")
+        }
     }
 }

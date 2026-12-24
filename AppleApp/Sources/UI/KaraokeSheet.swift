@@ -81,7 +81,7 @@ struct KaraokeSheet: View {
                 }
 
                 if showsModel {
-                    Section { AutomixModelRow(id: .stems, store: store) }
+                    Section(store.spec(.stems).displayName) { ModelDownloadRows(download: ModelDownload(ids: [.stems])) }
                 }
 
                 if !controller.karaokeEnabled { singSection }

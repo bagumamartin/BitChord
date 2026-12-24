@@ -32,6 +32,16 @@ enum PlaylistSuggestions {
         }
     }
 
+    /// What an id on its own names: a song or a video.
+    static func song(videoId: String) async -> DetailPageModel.SongPayload? {
+        await withCheckedContinuation { continuation in
+            AutoPlayBridge.shared.song(videoId: videoId, callback: AutoPlayAdapter { json, _ in
+                let song = json.flatMap { try? JSONDecoder().decode(RadioSongDTO.self, from: Data($0.utf8)) }
+                continuation.resume(returning: song?.payload)
+            })
+        }
+    }
+
     /// Picks the suggestions for one playlist page.
     static func pick(playlist: [DetailPageModel.SongPayload]) async -> [DetailPageModel.SongPayload] {
         let seeds = seedTracks(playlist)
