@@ -835,6 +835,15 @@ final class DownloadStore {
 
         index.owners[ownerId] = owner
         refreshDownloadedEntryKeys()
+        // A collection may be saved after its tracks were already downloaded.
+        // Those requests will not pass through the transfer path again, so
+        // export existing assets when their playlist ownership is recorded.
+        for request in owner.requests {
+            if let asset = index.bindings[request].flatMap({ index.assets[$0] }),
+               FileManager.default.fileExists(atPath: asset.path) {
+                exportCopy(of: asset, for: request)
+            }
+        }
         persist(); pump()
         return queued
     }
@@ -1078,6 +1087,7 @@ final class DownloadStore {
                 try Task.checkCancellation()
                 existing.recordingVerified = true; index.assets[assetId] = existing
             }
+            exportCopy(of: existing, for: job.id)
             guard finishJob(job, asset: existing) else { return }
             persist(); backend.finish(id: job.runID); return
         }
@@ -1126,9 +1136,8 @@ final class DownloadStore {
         try Task.checkCancellation()
         writeLyricsSidecar(at: destination, plain: lyrics.plain, synced: lyrics.synced)
         let hash = await Task.detached(priority: .utility) {
-            _ = writeTrackTagsWithLyrics(path: destination.path, title: job.entry.title, artist: job.entry.artist,
-                album: job.entry.albumName ?? "", artwork: artwork.flatMap(OfflineArtworkStore.normalized) ?? Data(),
-                plainLyrics: lyrics.plain, syncedLyrics: lyrics.synced)
+            _ = writeTrackTags(path: destination.path, title: job.entry.title, artist: job.entry.artist,
+                album: job.entry.albumName ?? "", artwork: artwork.flatMap(OfflineArtworkStore.normalized) ?? Data())
             return Self.hashFile(destination.path)
         }.value
         try Task.checkCancellation()
@@ -1152,17 +1161,7 @@ final class DownloadStore {
         }
         persist()
         backend.finish(id: job.runID)
-        if PlatformSettings.shared.getBoolean(key: "export_downloads", default: false) {
-            do {
-                try FileManager.default.createDirectory(at: legacyFolder, withIntermediateDirectories: true)
-                let name = job.entry.title.replacingOccurrences(of: "/", with: "-")
-                let exported = legacyFolder.appendingPathComponent("\(name)-\(assetId.prefix(12))").appendingPathExtension(ext)
-                if !FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.copyItem(at: destination, to: exported) }
-                copySidecarIfMissing(from: destination, to: exported)
-            } catch {
-                PlaybackDebugLog.shared.record("download export failed; private asset retained: \(error)", about: job.id)
-            }
-        }
+        exportCopy(of: asset, for: job.id, extension: ext)
         PlaybackDebugLog.shared.record("download saved provider=\(hit.provider) codec=\(codec) bytes=\(bytes)", about: job.id)
     }
     private func beginLyricLookup(job: Job, videoId: String) -> LyricLookup {
@@ -1205,6 +1204,55 @@ final class DownloadStore {
 
     private static func containsWordTimings(_ text: String) -> Bool {
         text.range(of: #"<\d{1,3}:\d{2}[.:]\d{1,3}>"#, options: .regularExpression) != nil
+    }
+
+    /// Export managed assets to the shared Music folder. Playlist-owned tracks
+    /// are grouped by playlist; standalone downloads remain at the root.
+    private func exportCopy(of asset: Asset, for request: String, extension ext: String? = nil) {
+        guard PlatformSettings.shared.getBoolean(key: "export_downloads", default: false) else { return }
+        let folders = exportFolders(for: request)
+        let source = asset.path
+        let title = asset.entry.title
+        let id = asset.id
+        let fileExtension = ext ?? URL(fileURLWithPath: source).pathExtension
+        Task.detached(priority: .utility) {
+            for folder in folders {
+                do {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let name = title.replacingOccurrences(of: "/", with: "-")
+                    let exported = folder.appendingPathComponent("\(name)-\(id.prefix(12))")
+                        .appendingPathExtension(fileExtension)
+                    if !FileManager.default.fileExists(atPath: exported.path) {
+                        try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: exported)
+                    }
+                    let sourceSidecar = Self.sidecarURL(for: source)
+                    let exportedSidecar = Self.sidecarURL(for: exported.path)
+                    if FileManager.default.fileExists(atPath: sourceSidecar.path),
+                       !FileManager.default.fileExists(atPath: exportedSidecar.path) {
+                        try FileManager.default.copyItem(at: sourceSidecar, to: exportedSidecar)
+                    }
+                } catch {
+                    PlaybackDebugLog.shared.record("export copy failed: \(error)", about: request)
+                }
+            }
+        }
+    }
+
+    private func exportFolders(for request: String) -> [URL] {
+        let names = Set(index.owners.values
+            .filter { $0.browseId != nil && $0.requests.contains(request) }
+            .map { Self.exportFolderName($0.title) })
+        guard !names.isEmpty else { return [legacyFolder] }
+        return names.sorted().map { legacyFolder.appendingPathComponent($0, isDirectory: true) }
+    }
+
+    private static func exportFolderName(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safe = trimmed
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        guard !safe.isEmpty, safe != ".", safe != ".." else { return "Playlist" }
+        return safe
     }
 
     @discardableResult private func finishJob(_ job: Job, asset: Asset) -> Bool {
