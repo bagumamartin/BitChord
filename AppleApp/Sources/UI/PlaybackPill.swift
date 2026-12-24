@@ -374,6 +374,8 @@ struct PlaybackPill: View {
                 .scaledFont(size: 18, weight: .bold)
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(.snappy(duration: 0.2), value: speakerIcon)
         }
         .buttonStyle(.plain)
         .foregroundStyle(controller.sliderVolume == 0 ? .secondary : .primary)
