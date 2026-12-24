@@ -2,9 +2,9 @@
 
 BitChord ships on two channels. **Stable** is the reviewed track: full releases under `v*` tags, published by the Release workflow, offered through `appcast.xml` on the Mac and the repository's "latest" release everywhere else. **Nightly** is the early access track: prereleases under `nightly-v*` tags cut from the Nightly branch, published by the Nightly workflow, offered only through `appcast-nightly.xml` and only to listeners who selected the Nightly channel in Version & Updates. A GitHub prerelease never answers `/releases/latest`, so no stable listener is offered a nightly, and a stable listener who switches back to Stable is never rolled forward again by the nightly feed.
 
-Nightlies carry plain sequential versions with fresh build numbers, stamped `BitChordUpdateChannel: nightly` at build time (`scripts/release-apple.sh --nightly`). When the Nightly branch is promoted, the stable release takes the next free version number; nightly numbers are never reused for a stable release.
+Nightlies carry plain sequential versions with fresh build numbers, stamped `BitChordUpdateChannel: nightly` at build time (`scripts/release-apple.sh --nightly`). When the Nightly branch is promoted, the stable release takes the next free version number, and the same version and build go out on both channels so that Nightly listeners get it too: publish it as a nightly first, then as the stable release. The number of an earlier nightly is never reused.
 
-The installed version is always the marketing version **and build number**. `AppleApp/project.yml` is the shared source for both platforms. The next candidate is 1.2.6 (build 26); this does not mean it has been published.
+The installed version is always the marketing version **and build number**. `AppleApp/project.yml` is the shared source for both platforms. The next candidate is 1.3.0 (build 27); this does not mean it has been published.
 
 All installers belong to one immutable GitHub release. Use the same source revision, version and build for iOS and Mac. Build from a clean commit and pass `BITCHORD_BUILD_REVISION=$(git rev-parse --short=12 HEAD)` to Xcode; the iOS packaging script stamps this automatically and marks an uncommitted tree `-dirty`.
 
