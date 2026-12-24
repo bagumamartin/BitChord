@@ -254,6 +254,7 @@ pub fn run_mixer(
         }
         if state.playing {
             render_available(&mut state, &mut ring);
+            state.publish_heard();
             state.publish_mix_state();
             if state.flush_ring.load(Ordering::Acquire)
                 || state.bail_flush.load(Ordering::Acquire)
@@ -267,6 +268,7 @@ pub fn run_mixer(
             // reading is published here too — a paused blend is still
             // running, and the mix view reads it while paused.
             state.publish_mix_state();
+            state.publish_heard();
             std::thread::sleep(Duration::from_millis(20));
         }
     }

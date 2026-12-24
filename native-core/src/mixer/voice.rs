@@ -854,6 +854,13 @@ impl Voice {
         (self.position_seconds() - pending_seconds).max(0.0)
     }
 
+    /// Where this voice was when its first frame was served, worked back from
+    /// how much it has served since.
+    pub(super) fn blend_start_seconds(&self) -> f64 {
+        let served = self.emitted_dev_frames as f64 / self.device_frames_per_source_second();
+        (self.emitted_position_seconds() - served).max(0.0)
+    }
+
     /// Remaining source-domain seconds the decoder still holds, if known.
     ///
     /// `info.duration_seconds` rather than the decoder's own figure, so a

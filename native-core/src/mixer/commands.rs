@@ -73,6 +73,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                     state.current = Some(voice);
                     state.playing = true;
                     state.position_ms.store(0, Ordering::Relaxed);
+                    state.heard_jump();
                     state
                         .duration_ms
                         .store((duration * 1000.0) as u64, Ordering::Relaxed);
@@ -272,6 +273,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                         state.playing = true;
                         state.set_state(crate::PlaybackState::Playing);
                         state.position_ms.store(0, Ordering::Relaxed);
+                        state.heard_jump();
                         state
                             .duration_ms
                             .store((duration * 1000.0) as u64, Ordering::Relaxed);
@@ -336,6 +338,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                             state.protector.reset();
                             state.sing.reset();
                             state.pipeline_tail_frames = 0;
+                            state.mix_cell.heard.jump(seconds);
                             state.flush_ring.store(true, Ordering::Release);
                             state.buffered_frames.store(0, Ordering::Relaxed);
                             state
@@ -343,6 +346,9 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                                 .store((seconds * 1000.0) as u64, Ordering::Relaxed);
                         }
                         Err(e) => {
+                            // Still where it was.
+                            let at = state.position_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+                            state.mix_cell.heard.jump(at);
                             state.events.error(format!("seek failed: {e}"));
                         }
                     }
@@ -351,6 +357,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                     state.events.error("seek ignored — nothing playing".into());
                 }
             }
+            state.mix_cell.heard.seek_done();
         }
         Command::SetPlaybackRegions { source, regions } => {
             for voice in state.current.iter_mut().chain(state.incoming.iter_mut()) {
@@ -581,6 +588,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                     state.events.error(format!("sound mode seek: {e}"));
                 }
                 v.reset_processing();
+                state.mix_cell.heard.jump(position);
                 state.bail_flush.store(true, Ordering::Release);
             }
             for voice in state.current.iter_mut().chain(state.incoming.iter_mut()) {
@@ -732,6 +740,7 @@ pub(super) fn handle_command(state: &mut MixerState, cmd: Command, ring: &mut Pr
                     Err(e) => log::warn!("re-seek after output change failed: {e}"),
                 }
             }
+            state.mix_cell.heard.jump(resume_s);
             state.flush_ring.store(true, Ordering::Release);
             state.buffered_frames.store(0, Ordering::Relaxed);
             if let Some(reply) = acknowledged {

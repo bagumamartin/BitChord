@@ -47,7 +47,8 @@ pub(super) fn exact_f32_to_i24(sample: f32) -> i32 {
 }
 
 /// Direct ring drain used only by the integer bit-perfect stream. No volume,
-/// fade, remapping, or other sample arithmetic happens here.
+/// fade, remapping, or other sample arithmetic happens here. Returns the frames
+/// taken from the ring.
 pub(super) fn render_bitperfect(
     consumer: &mut rtrb::Consumer<f32>,
     buffered: &Arc<AtomicU64>,
@@ -57,7 +58,7 @@ pub(super) fn render_bitperfect(
     bail_flush: &Arc<AtomicBool>,
     paused: &Arc<AtomicBool>,
     data: &mut [f32],
-) {
+) -> usize {
     if flush_ring.load(Ordering::Acquire) || bail_flush.load(Ordering::Acquire) {
         while consumer.pop().is_ok() {}
         buffered.store(0, Ordering::Relaxed);
@@ -67,7 +68,7 @@ pub(super) fn render_bitperfect(
     if paused.load(Ordering::Acquire) {
         data.fill(0.0);
         output_peak.store(0.0f32.to_bits(), Ordering::Relaxed);
-        return;
+        return 0;
     }
     let mut underflowed = false;
     let mut peak = 0.0f32;
@@ -100,6 +101,7 @@ pub(super) fn render_bitperfect(
             Err(observed) => current = observed,
         }
     }
+    consumed as usize
 }
 
 #[derive(Default)]
@@ -118,7 +120,7 @@ pub(super) struct BailRamp {
 /// Drains the mixer's ring into `data`: volume applied, underruns zero-filled,
 /// leftover-ring flush, 120 ms deferred bail ramp-out, and pause-silence handled.
 /// The one render path both output formats share — the word length is a property
-/// of the unit, not of the mix.
+/// of the unit, not of the mix. Returns the frames taken from the ring.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_f32(
     consumer: &mut rtrb::Consumer<f32>,
@@ -133,7 +135,7 @@ pub(super) fn render_f32(
     sample_rate: u32,
     channels: usize,
     data: &mut [f32],
-) {
+) -> usize {
     if flush_ring.load(Ordering::Acquire) {
         bail_ramp.buffer.clear();
         bail_ramp.cursor = 0;
@@ -185,7 +187,7 @@ pub(super) fn render_f32(
             }
         }
         output_peak.store(peak.to_bits(), Ordering::Relaxed);
-        return;
+        return 0;
     }
     let vol = f32::from_bits(volume.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     if bail_ramp.prebuffer && !bail_ramp.primed && bail_ramp.buffer.is_empty() {
@@ -197,7 +199,7 @@ pub(super) fn render_f32(
             && (queued == 0 || bail_ramp.waited_frames < sample_rate as usize * 150 / 1000)
         {
             data.fill(0.0);
-            return;
+            return 0;
         }
         bail_ramp.primed = true;
     }
@@ -276,4 +278,5 @@ pub(super) fn render_f32(
             Err(observed) => current = observed,
         }
     }
+    consumed as usize
 }

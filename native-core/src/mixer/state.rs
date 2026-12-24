@@ -27,6 +27,8 @@ pub(super) enum Phase {
 /// copies; the two source strings are re-cloned only when the pair changes.
 pub struct MixStateCell {
     pub(super) inner: Mutex<MixStateSnapshot>,
+    /// Where the listener is in the song, for anything drawn against it.
+    pub heard: crate::heard::HeardClock,
 }
 
 /// A cheap copy of the mixer's blend reading. `active` is false whenever no
@@ -73,6 +75,7 @@ impl MixStateCell {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(MixStateSnapshot::default()),
+            heard: crate::heard::HeardClock::new(),
         }
     }
 
@@ -400,6 +403,9 @@ impl MixerState {
     /// smoothly ramps out the next 120 ms of buffered audio and discards the
     /// remaining backlog before the new track starts.
     pub(super) fn hard_cut(&mut self) {
+        // The queue is about to be thrown away: stay where it had got to.
+        let heard = &self.mix_cell.heard;
+        heard.jump(heard.read(self.buffered_frames.load(Ordering::Relaxed)));
         self.reject_pending_swap();
         self.eq.flush();
         self.clarity.reset();
@@ -468,6 +474,7 @@ impl MixerState {
                 if duration > 0.0 {
                     self.events.duration_changed(duration);
                 }
+                self.heard_jump();
                 self.publish_audible_position();
                 self.events.handoff(info);
             }
@@ -480,6 +487,7 @@ impl MixerState {
     }
 
     pub(super) fn promote_incoming(&mut self) {
+        let already_followed = self.transition.as_ref().is_some_and(|t| t.handed_off);
         if let Some(mut incoming) = self.incoming.take() {
             incoming.dynamic = self.sound_mode == SoundMode::Dynamic;
             incoming.gain = 1.0;
@@ -500,6 +508,9 @@ impl MixerState {
             }
             let db = self.current.as_ref().and_then(|v| v.loudness_db);
             self.publish_nerd(&info, db);
+            if !already_followed {
+                self.heard_jump();
+            }
             self.publish_audible_position();
             self.events.handoff(info);
         }
@@ -763,35 +774,61 @@ impl MixerState {
         }) else {
             return;
         };
-        let buffered_s =
-            self.buffered_frames.load(Ordering::Relaxed) as f64 / self.device_rate.max(1) as f64;
-        // Incoming has not filled the ring yet; subtracting the outgoing
-        // backlog would clamp a just-cued track to 0 every time. Only the
-        // current (session) voice's own backlog counts.
-        //
-        // A source swap is the exception: it is the same track at the same
-        // instant, so the ring backlog still belongs to the timeline and comes
-        // off exactly as it does mid-track. Publishing the replacement's
-        // decoder head instead would throw the playhead forward by the whole
-        // ring depth.
-        let audible = if handed_off && !swap {
-            voice.emitted_position_seconds().max(0.0)
+        let mut audible = voice.emitted_position_seconds() - self.backlog_seconds(voice);
+        // The ring still holds the outgoing song when the incoming takes over,
+        // and that much is not the incoming's to subtract: it has not been
+        // heard until its own first frame is reached. A source swap is the
+        // same track at the same instant, so all of the ring is its own.
+        if handed_off && !swap {
+            audible = audible.max(voice.blend_start_seconds());
+        }
+        self.position_ms
+            .store((audible.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+    }
+
+    /// Song seconds between the listener and the last frame rendered: the ring
+    /// and what the processing stages are holding back.
+    fn backlog_seconds(&self, voice: &Voice) -> f64 {
+        (self.buffered_frames.load(Ordering::Relaxed) as f64 + self.processing_frames() as f64)
+            / self.device_rate.max(1) as f64
+            * voice.effective_speed as f64
+            * voice.plan_rate
+    }
+
+    fn processing_frames(&self) -> usize {
+        if self.bit_perfect {
+            0
         } else {
-            (voice.emitted_position_seconds()
-                - buffered_s * voice.effective_speed as f64 * voice.plan_rate as f64)
-                .max(0.0)
-        };
-        let processing_delay = if !self.bit_perfect {
-            (self.clarity.delay_frames() as usize + self.protector.delay_frames()) as f64
-                / self.device_rate.max(1) as f64
-                * voice.effective_speed as f64
-                * voice.plan_rate as f64
+            self.clarity.delay_frames() as usize + self.protector.delay_frames()
+        }
+    }
+
+    /// The song being followed has just become another one: the heard clock
+    /// waits on its first frame until the ring reaches it.
+    pub(super) fn heard_jump(&self) {
+        let handed_off = self.transition.as_ref().is_some_and(|t| t.handed_off);
+        let voice = if handed_off { self.incoming.as_ref() } else { self.current.as_ref() };
+        if let Some(voice) = voice {
+            self.mix_cell.heard.jump(voice.blend_start_seconds());
+        }
+    }
+
+    /// Tells the heard clock where the rendered audio ends. Called after each
+    /// pass, once its samples are in the ring.
+    pub(super) fn publish_heard(&self) {
+        let handed_off = self.transition.as_ref().is_some_and(|t| t.handed_off);
+        let voice = if handed_off {
+            self.incoming.as_ref().or(self.current.as_ref())
         } else {
-            0.0
+            self.current.as_ref()
         };
-        self.position_ms.store(
-            ((audible - processing_delay).max(0.0) * 1000.0) as u64,
-            Ordering::Relaxed,
+        let Some(voice) = voice else { return };
+        let rate = voice.effective_speed as f64 * voice.plan_rate;
+        let held = self.processing_frames() as f64 / self.device_rate.max(1) as f64;
+        self.mix_cell.heard.publish(
+            voice.emitted_position_seconds() - held * rate,
+            rate,
+            self.device_rate,
         );
     }
 
@@ -837,12 +874,13 @@ impl MixerState {
         cell.incoming_rate = incoming_rate;
         // The outgoing's audible position subtracts the ring backlog: in the
         // first half of the blend that backlog is its own audio. The incoming
-        // is read the way the playhead reads a handed-off voice — the ring it
-        // is filling still holds the outgoing's audio too, so subtracting the
-        // whole backlog would clamp a just-cued track behind its cue.
+        // is read the way the playhead reads a handed-off voice: behind the
+        // same ring, but never before the frame it came in on.
         cell.outgoing_audible_seconds =
             (outgoing.emitted_position_seconds() - buffered_s * outgoing_rate).max(0.0);
-        cell.incoming_audible_seconds = incoming.emitted_position_seconds().max(0.0);
+        cell.incoming_audible_seconds = (incoming.emitted_position_seconds()
+            - buffered_s * incoming_rate)
+            .max(incoming.blend_start_seconds());
         if cell.outgoing_source != outgoing.info.source {
             cell.outgoing_source = outgoing.info.source.clone();
         }

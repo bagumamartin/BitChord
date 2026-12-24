@@ -522,3 +522,27 @@ fn assemble_mix_state_reads_nothing_when_inactive() {
     let cell = MixStateCell::new();
     assert!(!cell.snapshot().active);
 }
+
+#[test]
+fn the_incoming_is_read_behind_the_ring_but_never_before_it_came_in() {
+    let dir = temp_dir("behind");
+    let (out, inn) = (dir.join("out.wav"), dir.join("in.wav"));
+    test_wav(&out, 20.0, 440.0);
+    test_wav(&inn, 20.0, 550.0);
+    let mut state = armed_test_state(&out, &inn, Phase::Fading);
+    state.transition.as_mut().unwrap().handed_off = true;
+    state.buffered_frames.store(44_100 / 4, Ordering::Relaxed);
+    // It came in at 8 s and has served a tenth of a second.
+    let held = (state.clarity.delay_frames() as usize + state.protector.delay_frames()) as f64 / 44_100.0;
+    for (served, expected) in [(0.1, 8.0), (1.0, 8.75 - held)] {
+        let incoming = state.incoming.as_mut().unwrap();
+        incoming.base_position = 8.0 + served;
+        incoming.emitted_dev_frames = (served * 44_100.0) as u64;
+        state.publish_audible_position();
+        let at = state.position_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        assert!((at - expected).abs() < 0.03, "after {served}s: {at}, not {expected}");
+        state.publish_mix_state();
+        let deck = state.mix_cell.snapshot().incoming_audible_seconds;
+        assert!((deck - expected).abs() < 0.03, "after {served}s the deck reads {deck}");
+    }
+}

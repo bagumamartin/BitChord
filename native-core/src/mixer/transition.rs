@@ -655,6 +655,7 @@ impl MixerState {
         // swaps the session player at handoff. Leaving it on the outgoing
         // voice published a time near that track's end under the new
         // duration, so the next song appeared to start in its outro.
+        self.heard_jump();
         self.publish_audible_position();
         self.events.handoff(info);
     }
