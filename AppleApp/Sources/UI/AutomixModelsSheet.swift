@@ -114,499 +114,273 @@ struct AutomixModelRow: View {
     }
 }
 
-/// An elevated card representation of an Automix model for modal prompt sheets.
-private struct AutomixModelCard: View {
-    let id: AutomixModelStore.ModelID
-    let store: AutomixModelStore
-
-    var body: some View {
-        let spec = store.spec(id)
-        let status = store.status(of: id)
-
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                // Leading Icon Tile
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(iconBgColor.opacity(0.12))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: iconName)
-                        .scaledFont(size: 18, weight: .semibold)
-                        .foregroundStyle(iconBgColor)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(cardTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-
-                        Text(spec.sizeText)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(Color.secondary.opacity(0.12))
-                            )
-                    }
-
-                    Text(cardSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 4)
-
-                // Trailing Status Indicator / Action
-                trailingIndicator(spec: spec, status: status)
-            }
-
-            // Description
-            Text(cardDescription)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // Progress or Error Bar if active
-            if case .downloading(let progress) = status {
-                VStack(spacing: 4) {
-                    ProgressView(value: progress)
-                        .tint(iconBgColor)
-                    HStack {
-                        let downloadedBytes = Int64(Double(spec.byteCount) * progress)
-                        Text("\(AutomixModelStore.bytes(downloadedBytes)) of \(spec.sizeText)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int(progress * 100))%")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(iconBgColor)
-                    }
-                }
-            } else if case .verifying = status {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Verifying checksum…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if case .outdated = status {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Text("Update available. Using the previous version")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-            } else if case .blockedByWifi = status {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.slash")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Text("Waiting for Wi-Fi")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Download anyway") {
-                        store.start(id, allowMetered: true)
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-            } else if case .failed(let message) = status {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .lineLimit(2)
-                    Spacer()
-                    Button("Retry") {
-                        store.start(id, allowMetered: AutomixModelsPolicy.allowMetered)
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-            }
-        }
-        .padding(14)
-        .background {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                #if os(macOS)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                #else
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                #endif
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
-        }
-    }
-
-    private var cardTitle: String {
-        switch id {
-        case .beat: return String(localized: "Beat Detection")
-        case .beatCoreML: return String(localized: "Accelerated Beat Detection")
-        case .vocals: return String(localized: "Vocal Detection")
-        case .stems: return String(localized: "Karaoke Stems")
-        case .lyrics: return store.spec(id).displayName
-        }
-    }
-
-    private var cardSubtitle: String {
-        switch id {
-        case .beat: return "Beat This! AI"
-        case .beatCoreML: return "Core ML · Neural Engine"
-        case .vocals: return "open-unmix umxhq"
-        case .stems: return "SCNet"
-        case .lyrics: return "Omnilingual ASR"
-        }
-    }
-
-    private var cardDescription: String {
-        switch id {
-        case .beat:
-            return String(localized: "Analyzes beat grids and downbeats so song transitions land perfectly in time with the music.")
-        case .beatCoreML:
-            return String(localized: "The same Beat This! model, compiled for the Neural Engine. It falls back to the standard beat model on short tracks or if inference fails.")
-        case .vocals:
-            return String(localized: "Finds the singing at the start and end of each track so two vocals do not overlap during a transition.")
-        case .stems:
-            return String(localized: "Splits a song into vocals, drums, bass and other for Karaoke. Downloaded only when Karaoke is switched on.")
-        case .lyrics:
-            return store.spec(id).detail
-        }
-    }
-
-    private var iconName: String {
-        switch id {
-        case .beat: return "metronome"
-        case .beatCoreML: return "bolt.circle"
-        case .vocals: return "waveform.badge.mic"
-        case .stems: return "mic.slash"
-        case .lyrics: return "quote.bubble"
-        }
-    }
-
-    private var iconBgColor: Color {
-        switch id {
-        case .beat: return .blue
-        case .beatCoreML: return .orange
-        case .vocals: return .purple
-        case .stems: return .teal
-        case .lyrics: return .pink
-        }
-    }
-
-    @ViewBuilder
-    private func trailingIndicator(spec: AutomixModelStore.ModelSpec, status: AutomixModelStore.Status) -> some View {
-        switch status {
-        case .installed:
-            Image(systemName: "checkmark.circle.fill")
-                .scaledFont(size: 20)
-                .foregroundStyle(.green)
-        case .downloading:
-            Button {
-                store.cancel(id)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .scaledFont(size: 18)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Cancel download")
-        case .verifying:
-            EmptyView()
-        case .outdated:
-            Button {
-                store.start(id, allowMetered: AutomixModelsPolicy.allowMetered)
-            } label: {
-                Image(systemName: "arrow.down.circle.fill")
-                    .scaledFont(size: 22)
-                    .foregroundStyle(iconBgColor)
-            }
-            .buttonStyle(.plain)
-            .help("Update \(spec.displayName)")
-        case .notInstalled, .paused, .blockedByWifi, .failed:
-            Button {
-                store.start(id, allowMetered: AutomixModelsPolicy.allowMetered)
-            } label: {
-                Image(systemName: "arrow.down.circle.fill")
-                    .scaledFont(size: 22)
-                    .foregroundStyle(iconBgColor)
-            }
-            .buttonStyle(.plain)
-            .help("Download \(spec.displayName)")
-        }
-    }
-}
-
-/// The first-run and settings offer for on-device Automix analysis models.
+/// The offer to download what Automix listens with, at first launch or when
+/// Automix is switched on without it.
 ///
-/// Redesigned to Apple HIG standards: responsive layout across all device widths,
-/// hero imagery, on-device privacy transparency, simultaneous model downloads,
-/// and background completion support.
+/// One decision and one download: what it does for the music, how much it
+/// takes, yes or not now. The models themselves are listed in Settings.
 struct AutomixModelsSheet: View {
     /// Called when the listener declines, so the app remembers not to reprompt on launch.
     var onDecline: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(ToastCenter.self) private var toast: ToastCenter?
 
     private let store = AutomixModelStore.shared
+    @AppStorage(LyricModelFile.switchKey) private var wordTiming = false
+    /// Asked for here, and switched on once the download is.
+    @State private var wantsWordTiming = false
 
-    private var allInstalled: Bool {
-        AutomixModelStore.ModelID.allCases.allSatisfy { store.status(of: $0).isInstalled }
+    /// What this download is made of. Word timing is left out until it is asked
+    /// for: it is the largest model and the most work for the device.
+    private var ids: [AutomixModelStore.ModelID] {
+        AutomixModelStore.ModelID.allCases + (wordTiming || wantsWordTiming ? [.lyrics] : [])
     }
 
-    private var anyBusy: Bool {
-        store.anyBusy
+    private var offersWordTiming: Bool {
+        #if arch(x86_64)
+        false
+        #else
+        !wordTiming && !store.status(of: .lyrics).isInstalled && stage != .downloading && stage != .ready
+        #endif
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 20) {
-                        // Hero Header
-                        VStack(spacing: 12) {
-                            ZStack {
-                                Circle()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.98, green: 0.35, blue: 0.55),
-                                                Color(red: 0.65, green: 0.25, blue: 0.95)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .frame(width: 64, height: 64)
-                                    .shadow(color: Color.purple.opacity(0.3), radius: 12, y: 6)
+        content
+            .task { await store.refresh() }
+            .animation(.smooth(duration: 0.3), value: stage)
+            .sensoryFeedback(.success, trigger: stage) { old, new in old == .downloading && new == .ready }
+    }
 
-                                Image(systemName: "wand.and.sparkles")
-                                    .scaledFont(size: 28, weight: .semibold)
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.top, 16)
-
-                            VStack(spacing: 6) {
-                                Text("Automix Transitions")
-                                    .font(.title2.weight(.bold))
-                                    .multilineTextAlignment(.center)
-
-                                Text("BitChord analyzes your tracks on-device to match beats, time crossfades, and prevent vocal clashes between songs.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 16)
-                            }
-                        }
-
-                        // Model Cards
-                        VStack(spacing: 12) {
-                            ForEach(AutomixModelStore.ModelID.allCases) { id in
-                                AutomixModelCard(id: id, store: store)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-
-                        // Privacy & Storage Footnote
-                        VStack(spacing: 4) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "lock.shield.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text("Models download once · Runs 100% on-device · Private")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text("Models are downloaded once and verified via SHA-256. Manage anytime in Settings.")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 8)
-                    }
+    #if os(macOS)
+    private var content: some View {
+        VStack(spacing: 0) {
+            pitch
+                .padding(.horizontal, 36)
+                .padding(.top, 32)
+                .padding(.bottom, 28)
+            VStack(spacing: 14) {
+                progress
+                HStack {
+                    secondaryButton
+                    Spacer()
+                    primaryButton
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                 }
-
-                Divider()
-
-                // Actions Footer
-                footerActions
+                .controlSize(.large)
             }
-            #if os(macOS)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        if !allInstalled && !anyBusy {
-                            onDecline()
-                        }
-                        dismiss()
-                    }
-                }
-            }
-            .frame(width: 500, height: 560)
-            #else
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        if !allInstalled && !anyBusy {
-                            onDecline()
-                        }
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .presentationDetents([.fraction(0.85), .large])
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(28)
-            #endif
+            .padding([.horizontal, .bottom], 20)
         }
-        .task { await store.refresh() }
-        .onChange(of: store.status) { old, new in
-            announce(from: old, to: new)
+        .frame(width: 420)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    #else
+    private var content: some View {
+        ScrollView {
+            pitch
+                .frame(maxWidth: 420)
+                .padding(.horizontal, 32)
+                .padding(.top, 44)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 14) {
+                progress
+                primaryButton
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                secondaryButton
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+            }
+            .controlSize(.large)
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 28)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        }
+        .presentationDetents([.fraction(0.85), .large])
+        .presentationDragIndicator(.visible)
+    }
+    #endif
+
+    // MARK: - What it is
+
+    private var pitch: some View {
+        VStack(spacing: 28) {
+            VStack(spacing: 10) {
+                Group {
+                    if stage == .ready {
+                        Image(systemName: "checkmark.circle.fill")
+                            .scaledFont(size: 50, weight: .medium)
+                            .symbolRenderingMode(.hierarchical)
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    } else {
+                        AutomixGlyph(size: 54)
+                            .transition(.opacity)
+                    }
+                }
+                .foregroundStyle(.tint)
+                .frame(height: 60)
+                .accessibilityHidden(true)
+                Text(stage == .ready ? "Automix Is Ready" : "Automix Transitions")
+                    .font(.title.bold())
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .leading, spacing: 20) {
+                point("metronome", "Beat Detection", "Lands transitions on the beat.")
+                point("music.mic", "Vocal Detection", "Keeps two singers from overlapping.")
+                if ids.contains(.lyrics), !offersWordTiming {
+                    point("quote.bubble", "Word Timing", "Lights each word as it is sung.")
+                }
+                point("lock", "Private", "Your music is analyzed on this device and never leaves it.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if offersWordTiming {
+                Toggle(isOn: $wantsWordTiming.animation(.smooth(duration: 0.3))) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        (Text("Word Timing") + Text(verbatim: "  \(store.spec(.lyrics).sizeText)")
+                            .font(.footnote).foregroundStyle(.secondary))
+                            .font(.headline)
+                        Text("Lights each word as it is sung. Works the device harder.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .padding(14)
+                .background(.primary.opacity(0.05), in: .rect(cornerRadius: 14, style: .continuous))
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private func point(_ symbol: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            Image(systemName: symbol)
+                .scaledFont(size: 22)
+                .foregroundStyle(.tint)
+                .frame(width: 34)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - The download
+
+    private enum Stage: Equatable { case offer, downloading, paused, waitingForWifi, failed(String), ready }
+
+    /// The models are one download to the listener: where it stands is where
+    /// the one furthest from done stands.
+    private var stage: Stage {
+        let all = ids.map(store.status(of:))
+        if all.allSatisfy(\.isInstalled) { return .ready }
+        if all.contains(where: \.isBusy) { return .downloading }
+        for case .failed(let message) in all { return .failed(message) }
+        if all.contains(.blockedByWifi) { return .waitingForWifi }
+        if all.contains(where: { if case .paused = $0 { true } else { false } }) { return .paused }
+        return .offer
+    }
+
+    private var totalBytes: Int64 { ids.reduce(0) { $0 + store.spec($1).byteCount } }
+
+    private var arrivedBytes: Int64 {
+        ids.reduce(0) { sum, id in
+            let size = store.spec(id).byteCount
+            return switch store.status(of: id) {
+            case .installed, .verifying: sum + size
+            case .downloading(let part): sum + Int64(Double(size) * part)
+            case .paused(let bytes): sum + bytes
+            default: sum
+            }
         }
     }
 
     @ViewBuilder
-    private var footerActions: some View {
-        #if os(macOS)
-        HStack(spacing: 12) {
-            Text(AutomixModelsPolicy.isMetered && AutomixModelsPolicy.wifiOnly ? "Wi-Fi recommended" : "Wi-Fi or Ethernet")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            if !allInstalled && !anyBusy {
-                Button("Not Now") {
-                    onDecline()
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
+    private var progress: some View {
+        let total = AutomixModelStore.bytes(totalBytes)
+        VStack(spacing: 8) {
+            if stage == .downloading || stage == .paused {
+                ProgressView(value: Double(arrivedBytes), total: Double(max(totalBytes, 1)))
             }
-
-            if allInstalled {
-                Button("Done") {
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-            } else if anyBusy {
-                Button("Continue in Background") {
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-            } else {
-                Button("Download Models") {
-                    downloadAllMissing()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+            switch stage {
+            case .downloading, .paused:
+                Text("\(AutomixModelStore.bytes(arrivedBytes)) of \(total)").monospacedDigit()
+            case .offer:
+                Text("One download of \(total)")
+            case .waitingForWifi:
+                Text("Waiting for Wi-Fi") + Text(verbatim: " · \(total)")
+            case .failed(let message):
+                Text(message).foregroundStyle(.red)
+            case .ready:
+                EmptyView()
             }
         }
-        .padding(16)
-        #else
-        VStack(spacing: 10) {
-            if allInstalled {
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Done")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-            } else if anyBusy {
-                Button {
-                    dismiss()
-                } label: {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                        Text("Downloading in Background — Done")
-                            .font(.body.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-            } else {
-                Button {
-                    downloadAllMissing()
-                } label: {
-                    Text("Download Models")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-                Button {
-                    onDecline()
-                    dismiss()
-                } label: {
-                    Text("Not Now")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 2)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        #endif
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
     }
 
-    private func downloadAllMissing() {
-        for id in AutomixModelStore.ModelID.allCases {
+    @ViewBuilder
+    private var primaryButton: some View {
+        switch stage {
+        case .offer: action("Download") { download() }
+        case .paused: action("Resume") { download() }
+        case .failed: action("Try Again") { download() }
+        case .waitingForWifi: action("Download Now") { download(anyNetwork: true) }
+        case .downloading: action("Continue in Background") { dismiss() }
+        case .ready: action("Done") { dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryButton: some View {
+        switch stage {
+        case .ready:
+            EmptyView()
+        case .downloading:
+            Button("Cancel") { for id in ids { store.cancel(id) } }
+        default:
+            Button("Not Now") {
+                onDecline()
+                dismiss()
+            }
+            #if os(macOS)
+            .keyboardShortcut(.cancelAction)
+            #endif
+        }
+    }
+
+    private func action(_ title: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title)
+                #if os(iOS)
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity)
+                #endif
+        }
+    }
+
+    private func download(anyNetwork: Bool = false) {
+        if wantsWordTiming { wordTiming = true }
+        for id in ids {
             let status = store.status(of: id)
             if !status.isInstalled && !status.isBusy {
-                store.start(id, allowMetered: AutomixModelsPolicy.allowMetered)
-            }
-        }
-    }
-
-    /// Only status transitions are announced.
-    private func announce(
-        from old: [AutomixModelStore.ModelID: AutomixModelStore.Status],
-        to new: [AutomixModelStore.ModelID: AutomixModelStore.Status]
-    ) {
-        for id in AutomixModelStore.ModelID.allCases {
-            let spec = store.spec(id)
-            let was = old[id] ?? .notInstalled
-            let now = new[id] ?? .notInstalled
-            guard was != now else { continue }
-            switch now {
-            case .installed:
-                toast?.show(String(localized: "\(spec.displayName) installed"))
-            case .failed(let message):
-                toast?.show(message, kind: .failure)
-            default:
-                break
+                store.start(id, allowMetered: anyNetwork || AutomixModelsPolicy.allowMetered)
             }
         }
     }

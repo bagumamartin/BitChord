@@ -240,17 +240,30 @@ struct LyricsPane: View {
                 }
                 .transition(.opacity)
             } else if lines.isEmpty {
-                VStack(spacing: 14) {
-                    Text("No lyrics for this track.")
-                        .font(.title3)
-                        .foregroundStyle(.white.opacity(0.6))
+                VStack(spacing: 18) {
+                    VStack(spacing: 12) {
+                        Image(systemName: "quote.bubble")
+                            .scaledFont(size: 40)
+                            .foregroundStyle(.white.opacity(0.35))
+                            .accessibilityHidden(true)
+                        Text("No lyrics for this track")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
                     if let onChooseSource {
                         // Upstream's status row stays tappable when a track has
                         // no lyric: the sources that lost the race are still
                         // there, and "search again" can still answer.
-                        Button("Choose a Source…") { onChooseSource() }
-                            .buttonStyle(.bordered)
-                            .tint(.white)
+                        Button { onChooseSource() } label: {
+                            Text("Choose a Source…")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 36)
+                                .background(.white.opacity(0.14), in: .capsule)
+                                .contentShape(.capsule)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             } else {
