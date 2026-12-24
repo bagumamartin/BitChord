@@ -183,6 +183,37 @@ class GeniusTest {
     }
 
     @Test
+    fun `section labels are breaks and not words`() {
+        val lines = Genius.textToLyricLines("[Verse 1: Someone]\none\n\n[Chorus]\ntwo [x2]")
+        assertEquals(listOf("one", "", "two [x2]"), lines.map { it.text })
+    }
+
+    @Test
+    fun `a title inside another artist's title is a different song`() {
+        val girlOnFire = parsed(candidate("Girl on Fire", "Alicia Keys"), candidate("On Fire", "Lloyd Banks"))
+        assertEquals(null, Genius.bestMatch(girlOnFire, targetTitle = "On Fire", targetArtist = "Lydia Jazmine"))
+    }
+
+    @Test
+    fun `another song by the same artist is a different song`() {
+        assertEquals(null, Genius.bestMatch(parsed(candidate("Jimbe", "Lydia Jazmine")), "On Fire", "Lydia Jazmine"))
+    }
+
+    @Test
+    fun `a guest and a note in brackets do not hide the song`() {
+        val rows = parsed(candidate("On Fire (Remix)", "Lydia Jazmine (Ft. Someone)"), candidate("On Fire", "Lydia Jazmine & Someone"))
+        assertEquals("On Fire", Genius.bestMatch(rows, "On Fire", "Lydia Jazmine")?.get("title")?.jsonPrimitiveContent())
+        assertTrue(Genius.bestMatch(rows.take(1), "On Fire", "Lydia Jazmine") != null)
+    }
+
+    @Test
+    fun `without an artist only the very title will do`() {
+        val rows = parsed(candidate("Girl on Fire", "Alicia Keys"))
+        assertEquals(null, Genius.bestMatch(rows, "On Fire", ""))
+        assertTrue(Genius.bestMatch(rows, "Girl on Fire", "") != null)
+    }
+
+    @Test
     fun `an empty candidate set is a miss`() {
         assertEquals(null, Genius.bestMatch(emptyList(), "a", "b"))
     }
