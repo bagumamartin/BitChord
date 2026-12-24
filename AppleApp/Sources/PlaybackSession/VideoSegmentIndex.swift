@@ -127,7 +127,7 @@ struct VideoSegmentIndex: Equatable, Sendable {
             "#EXT-X-MAP:URI=\"\(url)\",BYTERANGE=\"\(initEnd)@0\"",
         ]
         for segment in segments {
-            lines.append(String(format: "#EXTINF:%.3f,", segment.seconds))
+            lines.append(String(format: "#EXTINF:%.6f,", segment.seconds))
             lines.append("#EXT-X-BYTERANGE:\(segment.size)@\(segment.offset)")
             lines.append(url)
         }

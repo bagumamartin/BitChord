@@ -96,8 +96,13 @@ extension PlaybackController {
     /// lyric drift steadily whenever playback was slower or faster than 1×. A
     /// beatmatched transition can still stretch the incoming by up to 5 %, which
     /// over one 250 ms poll is at most 12 ms before the next engine sample.
+    ///
+    /// The engine itself answers whenever it is the one playing: it knows what
+    /// has really left the speaker, where a report plus the time since runs on
+    /// through a pause's restart, a mix's queue and the output's own delay.
     func livePosition(at now: Date) -> Double {
         guard state == .playing else { return position }
+        if dolbyRenderer == nil, !CastManager.shared.isCasting { return engine.heardPositionSeconds() }
         let elapsed = now.timeIntervalSince(positionSampledAt)
         guard elapsed > 0 else { return position }
         // A late tick (main thread busy during a transition burst) used to
