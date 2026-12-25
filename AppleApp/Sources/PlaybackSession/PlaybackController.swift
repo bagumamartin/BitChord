@@ -866,7 +866,14 @@ final class PlaybackController {
         // (upstream runs PlaybackService on its own thread).
         let eng = engine
         let crossfade = Double(PlatformSettings.shared.getInt(key: "crossfade_seconds", default: 0))
-        let spatial = PlatformSettings.shared.getBoolean(key: "spatial_audio", default: false) && AudioRouteState.shared.permitsCustomSpatial
+        #if os(macOS)
+        let appleSpatial = UserDefaults.standard.bool(forKey: Self.appleSpatialAudioKey)
+        #else
+        let appleSpatial = false
+        #endif
+        let preferUSB = preferUsbDac
+        let spatial = PlatformSettings.shared.getBoolean(key: "spatial_audio", default: false)
+            && AudioRouteState.shared.permitsCustomSpatial && (!appleSpatial || preferUSB)
         let skip = PlatformSettings.shared.getBoolean(key: "skip_silence", default: false)
         let speed = PlatformSettings.shared.getFloat(key: "playback_speed", default: 1)
         let pitch = PlatformSettings.shared.getFloat(key: "pitch_semitones", default: 0)
@@ -887,9 +894,8 @@ final class PlaybackController {
                 // build while the first track could already be playing.
                 try eng.setOutputPcmMode(mode: Self.migrateOutputPcmMode())
                 try eng.setBitPerfectEnabled(enabled: startBitPerfect)
-                try eng.setPreferUsbDac(
-                    enabled: PlatformSettings.shared.getBoolean(key: "prefer_usb_dac", default: false)
-                )
+                try eng.setPreferUsbDac(enabled: preferUSB)
+                eng.setAppleSpatialAudio(enabled: appleSpatial)
                 eng.setAutomixPerformance(
                     mode: PlatformSettings.shared.getString(key: "automix_performance", default: "BALANCED")
                 )

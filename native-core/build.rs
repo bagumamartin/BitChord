@@ -96,6 +96,17 @@ fn main() {
             .compile("bitchord_apple_aac");
         println!("cargo:rustc-link-lib=framework=AudioToolbox");
     }
+    if target.ends_with("apple-darwin") {
+        println!("cargo:rerun-if-changed=src/apple_spatial_output.m");
+        cc::Build::new()
+            .file("src/apple_spatial_output.m")
+            .flag("-fobjc-arc")
+            .flag("-fvisibility=hidden")
+            .compile("bitchord_apple_spatial_output");
+        for framework in ["AVFoundation", "CoreMedia", "Foundation"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     let revision = std::process::Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()

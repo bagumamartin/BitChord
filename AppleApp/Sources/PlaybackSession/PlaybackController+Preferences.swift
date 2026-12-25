@@ -18,9 +18,33 @@ extension PlaybackController {
         applySpatialPreference(enabled: enabled)
     }
 
+    #if os(macOS)
+    nonisolated static let appleSpatialAudioKey = "apple_spatial_audio"
+
+    func updateAppleSpatialAudio(_ enabled: Bool) {
+        if let startup = engineStartupTask {
+            Task { [weak self] in
+                _ = try? await startup.value
+                guard let self else { return }
+                let requested = UserDefaults.standard.bool(forKey: Self.appleSpatialAudioKey)
+                self.engine.setAppleSpatialAudio(enabled: requested)
+                self.applySpatialPreference()
+            }
+        } else {
+            engine.setAppleSpatialAudio(enabled: enabled)
+            applySpatialPreference()
+        }
+    }
+    #endif
+
     func applySpatialPreference(enabled: Bool? = nil) {
         let requested = enabled ?? PlatformSettings.shared.getBoolean(key: "spatial_audio", default: false)
-        let effective = requested && dolbyRenderer == nil && AudioRouteState.shared.permitsCustomSpatial
+        #if os(macOS)
+        let appleSpatial = UserDefaults.standard.bool(forKey: Self.appleSpatialAudioKey) && !preferUsbDac
+        #else
+        let appleSpatial = false
+        #endif
+        let effective = requested && !appleSpatial && dolbyRenderer == nil && AudioRouteState.shared.permitsCustomSpatial
         try? engine.setSpatialEnabled(enabled: effective)
         if effective && soundMode == "ENHANCED" { headTracker.start(engine: engine) }
         else { headTracker.stop() }
@@ -275,6 +299,9 @@ extension PlaybackController {
         preferUsbDac = enabled
         PlatformSettings.shared.putBoolean(key: "prefer_usb_dac", value: enabled)
         try? engine.setPreferUsbDac(enabled: enabled)
+        #if os(macOS)
+        applySpatialPreference()
+        #endif
     }
 
     func updateLoudnessNormalization(_ enabled: Bool) {

@@ -12,6 +12,33 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[cfg(target_os = "macos")]
+mod apple_spatial;
+
+pub(super) enum OutputStream {
+    CoreAudio(cpal::Stream),
+    #[cfg(target_os = "macos")]
+    AppleSpatial(apple_spatial::SpatialStream),
+}
+
+impl OutputStream {
+    pub(super) fn play(&self) -> Result<(), cpal::Error> {
+        match self {
+            Self::CoreAudio(stream) => stream.play(),
+            // Start after the mixer has switched rings and the old stream has stopped.
+            #[cfg(target_os = "macos")]
+            Self::AppleSpatial(_) => Ok(()),
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn pause(&self) -> Result<(), cpal::Error> {
+        match self {
+            Self::CoreAudio(stream) => stream.pause(),
+        }
+    }
+}
+
 /// Output reconfiguration may overlap a user pause. Never restore a saved
 /// pause boolean: that would undo the newer intent. Holds nest independently.
 pub(super) struct OutputHold<'a>(&'a AtomicU32);
@@ -31,7 +58,7 @@ impl Drop for OutputHold<'_> {
 pub(super) struct OutputControl {
     pub(super) shutdown: Arc<AtomicBool>,
     pub(super) commands: crossbeam_channel::Sender<Command>,
-    pub(super) stream: Arc<Mutex<Option<cpal::Stream>>>,
+    pub(super) stream: Arc<Mutex<Option<OutputStream>>>,
     pub(super) rebuilding: Arc<AtomicBool>,
     /// A forced rebuild arrived while one was already running. The worker
     /// re-runs for it rather than dropping it — see `request_rebuild`.
@@ -60,6 +87,10 @@ pub(super) struct OutputControl {
     pub(super) active_bit_perfect_depth: Arc<AtomicU32>,
     pub(super) bit_perfect_reason: Arc<Mutex<String>>,
     pub(super) prefer_usb: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    pub(super) spatial_requested: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    pub(super) spatial_failed: Arc<AtomicBool>,
 }
 
 impl OutputControl {
@@ -191,6 +222,25 @@ impl OutputControl {
         } else {
             choose_format(&device, requested_rate, requested_channels, prefer_pcm16)?
         };
+        #[cfg(target_os = "macos")]
+        let spatial = self.spatial_requested.load(Ordering::Acquire)
+            && !self.spatial_failed.load(Ordering::Acquire)
+            && !self.prefer_usb.load(Ordering::Relaxed)
+            && requested_bp_depth == 0;
+        #[cfg(not(target_os = "macos"))]
+        let spatial = false;
+        if spatial {
+            selected.channels = 2;
+            selected.pcm16 = false;
+        }
+        let previous_spatial = {
+            let stream = self.stream.lock().unwrap();
+            match stream.as_ref() {
+                #[cfg(target_os = "macos")]
+                Some(OutputStream::AppleSpatial(_)) => true,
+                _ => false,
+            }
+        };
         let mut bitperfect_fallback_reason = None;
         if requested_bp_depth > 0 && selected.bit_perfect_depth == 0 {
             bitperfect_fallback_reason = Some(
@@ -211,6 +261,7 @@ impl OutputControl {
         let prev_pcm16 = self.active_pcm_mode.load(Ordering::Relaxed) == 0;
         let prev_bit_perfect_depth = self.active_bit_perfect_depth.load(Ordering::Relaxed);
         if !force
+            && spatial == previous_spatial
             && !device_changed
             && rate == prev_rate
             && channels as u32 == prev_ch
@@ -236,17 +287,48 @@ impl OutputControl {
         // The new stream starts against an empty ring and simply outputs
         // silence until it is switched in below; the old one keeps playing real
         // audio throughout.
-        let initial_stream = open_output_stream(
-            &device,
-            rate,
-            channels,
-            selected.pcm16,
-            selected.bit_perfect_depth,
-            consumer,
-            self,
-        );
+        let initial_stream = if spatial {
+            #[cfg(target_os = "macos")]
+            {
+                apple_spatial::SpatialStream::open(rate, consumer, self.clone())
+                    .map(OutputStream::AppleSpatial)
+            }
+            #[cfg(not(target_os = "macos"))]
+            unreachable!()
+        } else {
+            open_output_stream(
+                &device,
+                rate,
+                channels,
+                selected.pcm16,
+                selected.bit_perfect_depth,
+                consumer,
+                self,
+            )
+            .map(OutputStream::CoreAudio)
+        };
         let mut stream = match initial_stream {
             Ok(stream) => stream,
+            #[cfg(target_os = "macos")]
+            Err(error) if spatial => {
+                log::warn!("Apple Spatial Audio initialization failed: {error}");
+                self.spatial_failed.store(true, Ordering::Release);
+                selected =
+                    choose_format(&device, requested_rate, requested_channels, prefer_pcm16)?;
+                rate = selected.sample_rate;
+                channels = selected.channels;
+                let (fallback_producer, consumer) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
+                producer = fallback_producer;
+                OutputStream::CoreAudio(open_output_stream(
+                    &device,
+                    rate,
+                    channels,
+                    selected.pcm16,
+                    0,
+                    consumer,
+                    self,
+                )?)
+            }
             Err(_error) if selected.bit_perfect_depth > 0 => {
                 bitperfect_fallback_reason =
                     Some("The route rejected the source-depth integer stream".to_string());
@@ -260,7 +342,7 @@ impl OutputControl {
                 // Keep the exact source-rate request even when integer packing
                 // fails; this still switches the DAC clock without claiming
                 // bit-perfect delivery.
-                open_output_stream(
+                OutputStream::CoreAudio(open_output_stream(
                     &device,
                     selected.sample_rate,
                     selected.channels,
@@ -268,7 +350,7 @@ impl OutputControl {
                     0,
                     consumer,
                     self,
-                )?
+                )?)
             }
             Err(error) => return Err(error),
         };
@@ -288,8 +370,15 @@ impl OutputControl {
             channels = selected.channels;
             let (fallback_producer, consumer) = rtrb::RingBuffer::<f32>::new(cap);
             producer = fallback_producer;
-            stream =
-                open_output_stream(&device, rate, channels, selected.pcm16, 0, consumer, self)?;
+            stream = OutputStream::CoreAudio(open_output_stream(
+                &device,
+                rate,
+                channels,
+                selected.pcm16,
+                0,
+                consumer,
+                self,
+            )?);
         }
         stream
             .play()
@@ -361,6 +450,10 @@ impl OutputControl {
             output.replace(stream)
         };
         drop(previous);
+        #[cfg(target_os = "macos")]
+        if let Some(OutputStream::AppleSpatial(stream)) = self.stream.lock().unwrap().as_ref() {
+            stream.play();
+        }
         self.output_rate.store(rate, Ordering::Relaxed);
         self.output_channels
             .store(channels as u32, Ordering::Relaxed);

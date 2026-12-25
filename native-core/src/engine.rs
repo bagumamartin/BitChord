@@ -10,7 +10,7 @@ use crate::callback::{CallbackHolder, EngineCallback, SharedEvents};
 use crate::mixer::{Command, MixStateCell, TrackInfo};
 use crate::output::{
     acquire_output_exclusive, choose_format, is_lossless_pcm_codec, open_output_stream,
-    pick_output_device, release_output_exclusive, OutputControl, OutputHold,
+    pick_output_device, release_output_exclusive, OutputControl, OutputHold, OutputStream,
 };
 use crate::records::{
     AudioSourceFormatRec, AutomixTier, DecodedRegion, EngineError, LoadRequest,
@@ -48,7 +48,7 @@ pub struct PlayerEngine {
     pub(super) output_holds: Arc<AtomicU32>,
     pub(super) started: AtomicBool,
     pub(super) shutdown: Arc<AtomicBool>,
-    pub(super) stream: Arc<Mutex<Option<cpal::Stream>>>,
+    pub(super) stream: Arc<Mutex<Option<OutputStream>>>,
     pub(super) rebuilding: Arc<AtomicBool>,
     pub(super) output_rate: Arc<AtomicU32>,
     pub(super) output_channels: Arc<AtomicU32>,
@@ -88,6 +88,8 @@ pub struct PlayerEngine {
     /// `preferUsbDac`). Advisory on iOS, where the session owns the route;
     /// a real device choice on macOS.
     pub(super) prefer_usb: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    spatial_requested: Arc<AtomicBool>,
     /// Loudness-normalization master switch (upstream
     /// `loudnessNormalization`, on by default).
     pub(super) loudness_enabled: Arc<AtomicBool>,
@@ -154,6 +156,8 @@ impl PlayerEngine {
             skip_mix_enabled: AtomicBool::new(false),
             bit_perfect_reason: Arc::new(Mutex::new("Bit-perfect output is off".into())),
             prefer_usb: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "macos")]
+            spatial_requested: Arc::new(AtomicBool::new(false)),
             loudness_enabled: Arc::new(AtomicBool::new(false)),
             automix_tier: Arc::new(Mutex::new(AutomixTier::Balanced)),
             automix_phrase_bars: Arc::new(Mutex::new(0)),
@@ -307,6 +311,10 @@ impl PlayerEngine {
             active_bit_perfect_depth: self.active_bit_perfect_depth.clone(),
             bit_perfect_reason: self.bit_perfect_reason.clone(),
             prefer_usb: self.prefer_usb.clone(),
+            #[cfg(target_os = "macos")]
+            spatial_requested: self.spatial_requested.clone(),
+            #[cfg(target_os = "macos")]
+            spatial_failed: Arc::new(AtomicBool::new(false)),
         };
         let stream = open_output_stream(
             &device,
@@ -324,7 +332,13 @@ impl PlayerEngine {
             .store(if selected.pcm16 { 0 } else { 1 }, Ordering::Relaxed);
         self.active_bit_perfect_depth
             .store(selected.bit_perfect_depth, Ordering::Relaxed);
-        *self.stream.lock().unwrap() = Some(stream);
+        *self.stream.lock().unwrap() = Some(OutputStream::CoreAudio(stream));
+        #[cfg(target_os = "macos")]
+        if self.spatial_requested.load(Ordering::Acquire) {
+            if let Err(error) = control.rebuild(false) {
+                log::warn!("Initial Apple Spatial Audio output rebuild failed: {error}");
+            }
+        }
         *self.control.lock().unwrap() = Some(control);
         Ok(())
     }
@@ -848,6 +862,20 @@ impl PlayerEngine {
 
     pub fn set_spatial_enabled(&self, enabled: bool) -> Result<(), EngineError> {
         self.send(Command::SetSpatial(enabled))
+    }
+
+    /// Route mixed stereo through Apple's spatialization-capable renderer on macOS.
+    pub fn set_apple_spatial_audio(&self, enabled: bool) {
+        #[cfg(target_os = "macos")]
+        if self.spatial_requested.swap(enabled, Ordering::AcqRel) != enabled {
+            if let Some(control) = self.control.lock().unwrap().clone() {
+                control.spatial_failed.store(false, Ordering::Release);
+                // A preference change must be reconciled even if a rebuild is already running.
+                control.request_rebuild(true);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = enabled;
     }
 
     /// Head yaw, normalized −1..1 (iOS `HeadTracker` feeds this; macOS passes 0).
