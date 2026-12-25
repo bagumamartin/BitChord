@@ -33,6 +33,9 @@ struct SettingsView: View {
     @AppStorage("menu_bar_player") var menuBarPlayer = true
     @AppStorage("mac_single_click_play") var singleClickToPlay = true
     #endif
+    #if os(macOS)
+    @AppStorage(PlaybackController.appleSpatialAudioKey) var appleSpatialAudio = false
+    #endif
     @State var spatial = PlatformSettings.shared.getBoolean(key: "spatial_audio", default: false)
     @State var automix = PlatformSettings.shared.getBoolean(key: "smart_fade_enabled", default: true)
     @State var automixSequence = PlatformSettings.shared.getBoolean(key: "automix_smart_sequence", default: true)
