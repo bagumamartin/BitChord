@@ -56,6 +56,75 @@ object LyricsRepository {
     data class Result(val source: LyricsSource, val lines: List<LyricLineDto>)
 
     /**
+     * How much timing a lyric document already carries, ordered from least
+     * processing needed (complete syllable/word sync) down to plain text.
+     */
+    internal enum class TimingTier(val rank: Int) {
+        PLAIN(0),
+        LINE_SYNC(1),
+        PARTIAL_WORD_SYNC(2),
+        COMPLETE_WORD_SYNC(3),
+    }
+
+    internal data class TimingProfile(
+        val tier: TimingTier,
+        val wordCoverage: Double,
+        val timedLineCoverage: Double,
+    ) : Comparable<TimingProfile> {
+        override fun compareTo(other: TimingProfile): Int {
+            val tierDiff = tier.rank.compareTo(other.tier.rank)
+            if (tierDiff != 0) return tierDiff
+            val wordDiff = wordCoverage.compareTo(other.wordCoverage)
+            if (wordDiff != 0) return wordDiff
+            return timedLineCoverage.compareTo(other.timedLineCoverage)
+        }
+    }
+
+    private const val COMPLETE_WORD_SYNC_THRESHOLD = 0.85
+
+    /**
+     * Classifies how completely timed a lyric document is so we prefer
+     * already-processed word/syllable-synced scripts over partially timed or
+     * unprocessed ones, avoiding wasted on-device alignment.
+     */
+    internal fun timingProfile(lines: List<LyricLineDto>): TimingProfile {
+        val sung = lines.filter { !it.isGap && it.text.isNotBlank() }
+        if (sung.isEmpty()) return TimingProfile(TimingTier.PLAIN, 0.0, 0.0)
+        val multiWord = sung.filter(::isMultiWordLine)
+        val wordSyncedCount = if (multiWord.isNotEmpty()) {
+            multiWord.count { it.isWordSynced }
+        } else {
+            sung.count { it.isWordSynced }
+        }
+        val denom = if (multiWord.isNotEmpty()) multiWord.size else sung.size
+        val wordCoverage = wordSyncedCount.toDouble() / denom.toDouble()
+        val timedLines = sung.count(::hasAnyTiming)
+        val timedLineCoverage = timedLines.toDouble() / sung.size.toDouble()
+        val tier = when {
+            wordSyncedCount > 0 && wordCoverage >= COMPLETE_WORD_SYNC_THRESHOLD -> TimingTier.COMPLETE_WORD_SYNC
+            sung.any { it.isWordSynced } -> TimingTier.PARTIAL_WORD_SYNC
+            timedLines > 0 -> TimingTier.LINE_SYNC
+            else -> TimingTier.PLAIN
+        }
+        return TimingProfile(tier, wordCoverage, timedLineCoverage)
+    }
+
+    private fun isMultiWordLine(line: LyricLineDto): Boolean {
+        val tokens = line.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+        if (tokens >= 2) return true
+        // CJK and Thai lines have no spaces between words.
+        var unspaced = 0
+        for (ch in line.text) {
+            val code = ch.code
+            if (code in 0x3040..0x30FF || code in 0x3400..0x9FFF || code in 0xAC00..0xD7AF || code in 0x0E00..0x0E7F) {
+                unspaced++
+                if (unspaced >= 2) return true
+            }
+        }
+        return false
+    }
+
+    /**
      * [sources] is the listener's pick from Settings; anything not in it is not
      * contacted at all. An empty set means no lyrics, which is the same answer as
      * switching the feature off. [order] is tried first-to-last; a source missing
@@ -64,9 +133,14 @@ object LyricsRepository {
      *
      * [prioritizeSyllableSync] decides what happens once *something* has come
      * back: off, the first source's answer is taken as-is, word-synced or not. On,
-     * exact-video word sync wins immediately; a merely line-synced exact-video
-     * answer stays as the fallback while the search checks for word timings that
-     * agree with its text. Disagreeing title-matched lyrics cannot displace it.
+     * complete word/syllable sync wins immediately; partial word sync and line
+     * sync are ranked by coverage so we pick the script requiring the least
+     * local reprocessing while keeping exact-video text agreement intact.
+     *
+     * [fetchAllSources] queries every enabled source concurrently (used by the
+     * manual provider picker). When false (default automatic playback), catalog
+     * providers are queried in small staged waves and later waves are skipped
+     * once a complete word-synced (or accepted) match is found.
      */
     suspend fun lyrics(
         videoId: String,
@@ -78,6 +152,8 @@ object LyricsRepository {
         order: List<LyricsSource> = LyricsSource.entries,
         prioritizeSyllableSync: Boolean = true,
         isrc: String? = null,
+        fetchAllSources: Boolean = false,
+        metered: Boolean = false,
         /** Called from the provider job itself, including for lazily-started ones. */
         onSourceStarted: (suspend (LyricsSource) -> Unit)? = null,
         /**
@@ -99,6 +175,8 @@ object LyricsRepository {
         order = order,
         prioritizeSyllableSync = prioritizeSyllableSync,
         isrc = isrc,
+        fetchAllSources = fetchAllSources,
+        metered = metered,
         onSourceStarted = onSourceStarted,
         onSourceResult = onSourceResult,
         onSourceCancelled = onSourceCancelled,
@@ -117,6 +195,8 @@ object LyricsRepository {
         order: List<LyricsSource> = LyricsSource.entries,
         prioritizeSyllableSync: Boolean = true,
         isrc: String? = null,
+        fetchAllSources: Boolean = false,
+        metered: Boolean = false,
         onSourceStarted: (suspend (LyricsSource) -> Unit)? = null,
         onSourceResult: (suspend (LyricsSource, Result?) -> Unit)? = null,
         onSourceCancelled: (suspend (LyricsSource) -> Unit)? = null,
@@ -148,110 +228,207 @@ object LyricsRepository {
             DebugLog.d("lyrics: recording is $recording")
         }
 
-        val racing: List<Pair<LyricsSource, Deferred<Result?>>> = sequence.map { source ->
-            source to async(Dispatchers.Default) {
-                onSourceStarted?.invoke(source)
-                try {
-                    val fetched = if (fetcher != null) {
-                        fetcher(source)
-                    } else {
-                        fetch(
-                            source, videoId, searchTitle, searchArtist, durationMs, album,
-                            recording, hit,
-                        )
+        fun launchWave(wave: List<LyricsSource>): List<Pair<LyricsSource, Deferred<Result?>>> =
+            wave.map { source ->
+                source to async(if (fetcher != null) kotlin.coroutines.EmptyCoroutineContext else Dispatchers.Default) {
+                    onSourceStarted?.invoke(source)
+                    try {
+                        val fetched = if (fetcher != null) {
+                            fetcher(source)
+                        } else {
+                            fetch(
+                                source, videoId, searchTitle, searchArtist, durationMs, album,
+                                recording, hit,
+                            )
+                        }
+                        val found = fetched?.let { rawLines ->
+                            val lines = LyricsMatching.normalize(rawLines.withBackgroundVocals())
+                            lines.takeIf { LyricsMatching.hasPlausibleDuration(it, durationMs) }
+                                ?.let { Result(source, it) }
+                                ?: run {
+                                    DebugLog.d("${source.name} returned an implausible lyric timeline; ignoring it")
+                                    null
+                                }
+                        }
+                        onSourceResult?.invoke(source, found)
+                        found
+                    } catch (cancelled: CancellationException) {
+                        onSourceCancelled?.invoke(source)
+                        throw cancelled
+                    } catch (blocked: SimpMusicBlockedException) {
+                        DebugLog.d("${source.name} is blocked for third-party apps")
+                        onSourceBlocked?.invoke(source)
+                        null
+                    } catch (e: Exception) {
+                        DebugLog.d("${source.name} failed: ${e.message}")
+                        onSourceResult?.invoke(source, null)
+                        null
                     }
-                    val found = fetched?.let { rawLines ->
-                        val lines = LyricsMatching.normalize(rawLines.withBackgroundVocals())
-                        lines.takeIf { LyricsMatching.hasPlausibleDuration(it, durationMs) }
-                            ?.let { Result(source, it) }
-                            ?: run {
-                                DebugLog.d("${source.name} returned an implausible lyric timeline; ignoring it")
-                                null
+                }
+            }
+
+        // Partition sources into staged waves so normal playback never blasts
+        // all 17 providers simultaneously when the first 2–4 already return
+        // complete word/syllable-synced lyrics.
+        val waves: List<List<LyricsSource>> = if (fetchAllSources) {
+            listOf(sequence)
+        } else {
+            val exact = sequence.filter { it in VIDEO_ID_SOURCES }
+            val catalog = sequence.filterNot { it in VIDEO_ID_SOURCES }
+            val firstCatalogBatch = if (metered) 2 else 3
+            val laterBatch = if (metered) 2 else 4
+            val built = mutableListOf<List<LyricsSource>>()
+            val firstWave = exact + catalog.take(firstCatalogBatch)
+            if (firstWave.isNotEmpty()) built.add(firstWave)
+            val rest = catalog.drop(firstCatalogBatch)
+            if (rest.isNotEmpty()) built.addAll(rest.chunked(laterBatch))
+            built
+        }
+
+        var exactVideoBest: Pair<Result, TimingProfile>? = null
+        var exactVideoLineSynced: Pair<Result, TimingProfile>? = null
+        var exactVideoUnsynced: Result? = null
+        var bestCatalog: Pair<Result, TimingProfile>? = null
+        var catalogTimedFallback: Pair<Result, TimingProfile>? = null
+        var catalogUnsyncedFallback: Result? = null
+
+        for ((waveIndex, wave) in waves.withIndex()) {
+            val racing = launchWave(wave)
+            try {
+                if (!prioritizeSyllableSync && !fetchAllSources) {
+                    for ((_, job) in racing) {
+                        val found = job.awaitResult() ?: continue
+                        return@coroutineScope found
+                    }
+                    continue
+                }
+
+                // Cap wait on non-final waves (and on follow-up waves once a
+                // line-synced fallback is already in hand) so a single slow or
+                // hung provider in Wave 1 cannot stall lyrics display.
+                val hasFallback = exactVideoBest != null || bestCatalog != null
+                    || exactVideoLineSynced != null || catalogTimedFallback != null
+                val waveTimeoutMs: Long? = when {
+                    fetchAllSources -> null
+                    waveIndex == waves.lastIndex && !hasFallback -> null
+                    hasFallback -> 2_500L
+                    else -> 3_500L
+                }
+
+                val collectWave: suspend () -> Result? = {
+                    val exactJobs = racing.filter { (source, _) -> source in VIDEO_ID_SOURCES }
+                    val catalogJobs = racing.filterNot { (source, _) -> source in VIDEO_ID_SOURCES }
+                    var immediate: Result? = null
+
+                    for ((_, job) in exactJobs) {
+                        val found = job.awaitResult() ?: continue
+                        val profile = timingProfile(found.lines)
+                        if (profile.tier == TimingTier.COMPLETE_WORD_SYNC) {
+                            if (exactVideoBest == null || profile > exactVideoBest!!.second) {
+                                exactVideoBest = found to profile
                             }
+                            if (!fetchAllSources) {
+                                immediate = found
+                                break
+                            }
+                        } else if (profile.tier == TimingTier.PARTIAL_WORD_SYNC) {
+                            if (exactVideoBest == null || profile > exactVideoBest!!.second) {
+                                exactVideoBest = found to profile
+                            }
+                        } else if (profile.tier == TimingTier.LINE_SYNC) {
+                            if (exactVideoLineSynced == null || profile > exactVideoLineSynced!!.second) {
+                                exactVideoLineSynced = found to profile
+                            }
+                        } else if (exactVideoUnsynced == null) {
+                            exactVideoUnsynced = found
+                        }
                     }
-                    onSourceResult?.invoke(source, found)
-                    found
-                } catch (cancelled: CancellationException) {
-                    onSourceCancelled?.invoke(source)
-                    throw cancelled
-                } catch (blocked: SimpMusicBlockedException) {
-                    DebugLog.d("${source.name} is blocked for third-party apps")
-                    onSourceBlocked?.invoke(source)
-                    null
-                } catch (e: Exception) {
-                    DebugLog.d("${source.name} failed: ${e.message}")
-                    onSourceResult?.invoke(source, null)
-                    null
+
+                    if (immediate == null) {
+                        // Keep exact-video text as the reference while checking catalog
+                        // candidates for higher timing completeness.
+                        val exactText = exactVideoBest?.first ?: exactVideoUnsynced ?: exactVideoLineSynced?.first
+                        for ((_, job) in catalogJobs) {
+                            val found = job.awaitResult() ?: continue
+                            val profile = timingProfile(found.lines)
+                            val agrees = exactText == null || LyricsMatching.documentsAgree(exactText.lines, found.lines)
+                            if (profile.tier == TimingTier.COMPLETE_WORD_SYNC) {
+                                if (!agrees) {
+                                    DebugLog.d("ignoring title-matched timed lyrics: words disagree with exact-video lyrics")
+                                    continue
+                                }
+                                if (bestCatalog == null || profile > bestCatalog!!.second) {
+                                    bestCatalog = found to profile
+                                }
+                                if (!fetchAllSources) {
+                                    immediate = found
+                                    break
+                                }
+                            } else if (profile.tier == TimingTier.PARTIAL_WORD_SYNC) {
+                                if (!agrees) {
+                                    DebugLog.d("ignoring title-matched partial word lyrics: words disagree with exact-video lyrics")
+                                    continue
+                                }
+                                if (bestCatalog == null || profile > bestCatalog!!.second) {
+                                    bestCatalog = found to profile
+                                }
+                            } else if (profile.tier == TimingTier.LINE_SYNC) {
+                                if (agrees && (catalogTimedFallback == null || profile > catalogTimedFallback!!.second)) {
+                                    catalogTimedFallback = found to profile
+                                }
+                            } else if (catalogUnsyncedFallback == null) {
+                                catalogUnsyncedFallback = found
+                            }
+                        }
+                    }
+                    immediate
                 }
+
+                val winner = if (waveTimeoutMs != null) {
+                    withTimeoutOrNull(waveTimeoutMs) { collectWave() }
+                } else {
+                    collectWave()
+                }
+                if (winner != null) {
+                    return@coroutineScope winner
+                }
+            } finally {
+                // Cancel any unfinished jobs in this wave before returning or
+                // advancing so stale network work stops immediately.
+                racing.forEach { it.second.cancel() }
+            }
+
+            if (fetchAllSources) break
+
+            // On metered/cellular connections, stop after we already have a
+            // solid timed fallback (partial word sync or whole-line sync). On
+            // Wi-Fi, allow at most one follow-up wave once a timed fallback is
+            // already in hand so songs without syllable sync show promptly.
+            val hasTimedFallback = exactVideoBest != null || bestCatalog != null
+                || exactVideoLineSynced != null || catalogTimedFallback != null
+            if (hasTimedFallback && (metered || waveIndex >= 1)) {
+                break
             }
         }
 
-        try {
-            if (!prioritizeSyllableSync) {
-                for ((_, job) in racing) {
-                    val found = job.awaitResult() ?: continue
-                    return@coroutineScope found
-                }
-                return@coroutineScope null
-            }
-
-            val exactVideoSources = racing.filter { (source, _) -> source in VIDEO_ID_SOURCES }
-            val catalogSources = racing.filterNot { (source, _) -> source in VIDEO_ID_SOURCES }
-            var exactVideoLineSynced: Result? = null
-            var exactVideoUnsynced: Result? = null
-            for ((_, job) in exactVideoSources) {
-                val found = job.awaitResult() ?: continue
-                if (found.lines.any { it.isWordSynced }) return@coroutineScope found
-                if (found.lines.any(::hasAnyTiming)) {
-                    if (exactVideoLineSynced == null) exactVideoLineSynced = found
-                } else if (exactVideoUnsynced == null) {
-                    exactVideoUnsynced = found
-                }
-            }
-
-            // Keep exact-video timing as the fallback while looking for word
-            // timings. A title-matched upgrade must agree with the exact text,
-            // so a nearby recording cannot displace it merely by being word-synced.
-            val exactText = exactVideoUnsynced ?: exactVideoLineSynced
-            var catalogTimedFallback: Result? = null
-            var catalogUnsyncedFallback: Result? = null
-            for ((_, job) in catalogSources) {
-                val found = job.awaitResult() ?: continue
-                if (found.lines.any { it.isWordSynced }) {
-                    if (exactText != null && !LyricsMatching.documentsAgree(exactText.lines, found.lines)) {
-                        DebugLog.d("ignoring title-matched timed lyrics: words disagree with exact-video lyrics")
-                        continue
-                    }
-                    return@coroutineScope found
-                }
-                if (found.lines.any(::hasAnyTiming)) {
-                    if (catalogTimedFallback == null &&
-                        (exactText == null || LyricsMatching.documentsAgree(exactText.lines, found.lines))
-                    ) {
-                        catalogTimedFallback = found
-                    }
-                } else if (catalogUnsyncedFallback == null) {
-                    catalogUnsyncedFallback = found
-                }
-            }
-
-            // The song's own timed lyrics are sometimes a video's captions: verses
-            // cut into scraps that follow the screen rather than the singing. A
-            // catalogue's version of the same words, in whole lines, reads better
-            // and is timed better.
-            val whole = catalogTimedFallback
-            val scraps = exactVideoLineSynced
-            if (whole != null && scraps != null && LyricsMatching.isChopped(scraps.lines, beside = whole.lines)) {
-                DebugLog.d("${scraps.source.name} is chopped into captions; using ${whole.source.name}")
-                return@coroutineScope whole
-            }
-
-            exactVideoLineSynced ?: catalogTimedFallback ?: exactVideoUnsynced ?: catalogUnsyncedFallback
-        } finally {
-            // Whoever lost the race is no longer worth waiting on, and
-            // `coroutineScope` will not return while they are still running.
-            racing.forEach { it.second.cancel() }
+        // Choose the candidate requiring the least local reprocessing while
+        // respecting exact-video identity and preferring whole lines over
+        // chopped video captions.
+        val bestWord = when {
+            exactVideoBest != null && bestCatalog != null ->
+                if (bestCatalog!!.second > exactVideoBest!!.second) bestCatalog!!.first else exactVideoBest!!.first
+            else -> exactVideoBest?.first ?: bestCatalog?.first
         }
+        if (bestWord != null) return@coroutineScope bestWord
+
+        val whole = catalogTimedFallback?.first
+        val scraps = exactVideoLineSynced?.first
+        if (whole != null && scraps != null && LyricsMatching.isChopped(scraps.lines, beside = whole.lines)) {
+            DebugLog.d("${scraps.source.name} is chopped into captions; using ${whole.source.name}")
+            return@coroutineScope whole
+        }
+
+        scraps ?: whole ?: exactVideoUnsynced ?: catalogUnsyncedFallback
     }
 
     private suspend fun fetch(

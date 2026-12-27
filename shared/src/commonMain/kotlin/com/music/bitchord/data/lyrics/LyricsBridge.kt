@@ -1,8 +1,12 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.settings.AppSettings
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -10,14 +14,25 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 
 /**
- * Races every enabled lyrics source in the user's order.
+ * Races enabled lyrics sources in staged waves following the user's order.
  *
  * [fetch] keeps the existing Swift callback (lines only).
  * [fetchAttributed] also reports which source won, for "Lyrics by {source}".
  */
+@OptIn(ExperimentalAtomicApi::class)
 object LyricsBridge {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val currentJob = AtomicReference<Job?>(null)
+    private val aheadJob = AtomicReference<Job?>(null)
+
+    fun cancelCurrent() {
+        currentJob.exchange(null)?.cancel()
+    }
+
+    fun cancelAhead() {
+        aheadJob.exchange(null)?.cancel()
+    }
 
     fun interface LyricsCallback {
         fun onResult(lines: List<LyricLineDto>)
@@ -65,38 +80,122 @@ object LyricsBridge {
         callback: AttributedLyricsCallback,
         onSourceState: SourceStateCallback,
     ) {
-        scope.launch {
-            // The repository fires started and result from the provider job
-            // itself — concurrently, on Dispatchers.Default — so the dedupe
-            // books sit behind a mutex; each source is reported once per
-            // state, first answer wins.
-            val lock = Mutex()
-            val started = mutableSetOf<String>()
-            val settled = mutableSetOf<String>()
-            suspend fun report(source: LyricsSource, state: LyricsProviderState, lines: List<LyricLineDto> = emptyList()) {
-                val fresh = lock.withLock {
-                    when (state) {
-                        LyricsProviderState.FETCHING -> started.add(source.name)
-                        LyricsProviderState.FOUND, LyricsProviderState.NOT_FOUND, LyricsProviderState.BLOCKED -> settled.add(source.name)
-                        LyricsProviderState.NOT_FETCHED -> false
-                    }
+        val job = launchSourceStateLookup(
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            album = album,
+            videoId = videoId,
+            localPath = localPath,
+            excluded = excluded,
+            fetchAllSources = false,
+            callback = callback,
+            onSourceState = onSourceState,
+        )
+        currentJob.exchange(job)?.cancel()
+    }
+
+    /**
+     * Separate cancellable lane for next-track ahead lookups so skipping or
+     * changing the queue cancels stale prefetch coroutines without disturbing
+     * the current track's lookup.
+     */
+    fun fetchAheadWithSourceStates(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String?,
+        videoId: String?,
+        excluded: List<String>,
+        callback: AttributedLyricsCallback,
+        onSourceState: SourceStateCallback,
+    ) {
+        val job = launchSourceStateLookup(
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            album = album,
+            videoId = videoId,
+            localPath = null,
+            excluded = excluded,
+            fetchAllSources = false,
+            callback = callback,
+            onSourceState = onSourceState,
+        )
+        aheadJob.exchange(job)?.cancel()
+    }
+
+    /**
+     * Explicit picker lookup: queries every enabled source concurrently so the
+     * listener can compare and select any provider manually.
+     */
+    fun fetchAllSourceStates(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String?,
+        videoId: String?,
+        excluded: List<String>,
+        callback: AttributedLyricsCallback,
+        onSourceState: SourceStateCallback,
+    ) {
+        launchSourceStateLookup(
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            album = album,
+            videoId = videoId,
+            localPath = null,
+            excluded = excluded,
+            fetchAllSources = true,
+            callback = callback,
+            onSourceState = onSourceState,
+        )
+    }
+
+    private fun launchSourceStateLookup(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String?,
+        videoId: String?,
+        localPath: String?,
+        excluded: List<String>,
+        fetchAllSources: Boolean,
+        callback: AttributedLyricsCallback,
+        onSourceState: SourceStateCallback,
+    ): Job = scope.launch {
+        val lock = Mutex()
+        val started = mutableSetOf<String>()
+        val settled = mutableSetOf<String>()
+        suspend fun report(source: LyricsSource, state: LyricsProviderState, lines: List<LyricLineDto> = emptyList()) {
+            val fresh = lock.withLock {
+                when (state) {
+                    LyricsProviderState.FETCHING -> started.add(source.name)
+                    LyricsProviderState.FOUND, LyricsProviderState.NOT_FOUND, LyricsProviderState.BLOCKED -> settled.add(source.name)
+                    LyricsProviderState.NOT_FETCHED -> false
                 }
-                if (fresh) onSourceState.onSourceState(source.name, source.label, state, lines)
             }
-            val (source, lines) = runCatching {
-                lookup(
-                    title, artist, durationMs, album, videoId, localPath, excluded,
-                    onSourceStarted = { report(it, LyricsProviderState.FETCHING) },
-                    onSourceResult = { source, result ->
-                        if (result != null) report(source, LyricsProviderState.FOUND, result.lines)
-                        else report(source, LyricsProviderState.NOT_FOUND)
-                    },
-                    onSourceCancelled = { report(it, LyricsProviderState.NOT_FETCHED) },
-                    onSourceBlocked = { report(it, LyricsProviderState.BLOCKED) },
-                )
-            }.getOrElse { null to emptyList() }
-            callback.onResult(source?.name.orEmpty(), source?.label.orEmpty(), lines)
+            if (fresh) onSourceState.onSourceState(source.name, source.label, state, lines)
         }
+        val (source, lines) = try {
+            lookup(
+                title, artist, durationMs, album, videoId, localPath, excluded,
+                fetchAllSources = fetchAllSources,
+                onSourceStarted = { report(it, LyricsProviderState.FETCHING) },
+                onSourceResult = { source, result ->
+                    if (result != null) report(source, LyricsProviderState.FOUND, result.lines)
+                    else report(source, LyricsProviderState.NOT_FOUND)
+                },
+                onSourceCancelled = { report(it, LyricsProviderState.NOT_FETCHED) },
+                onSourceBlocked = { report(it, LyricsProviderState.BLOCKED) },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null to emptyList()
+        }
+        callback.onResult(source?.name.orEmpty(), source?.label.orEmpty(), lines)
     }
 
     /**
@@ -181,6 +280,7 @@ object LyricsBridge {
         videoId: String?,
         localPath: String?,
         excluded: List<String> = emptyList(),
+        fetchAllSources: Boolean = false,
         onSourceStarted: (suspend (LyricsSource) -> Unit)? = null,
         onSourceResult: (suspend (LyricsSource, LyricsRepository.Result?) -> Unit)? = null,
         onSourceCancelled: (suspend (LyricsSource) -> Unit)? = null,
@@ -192,6 +292,7 @@ object LyricsBridge {
         if (!AppSettings.syncedLyrics.value) return null to emptyList()
         val sources = AppSettings.lyricsSourcesSet().filterTo(mutableSetOf()) { it.name !in excluded }
         if (sources.isEmpty()) return null to emptyList()
+        val metered = AppSettings.meteredConnection.value == true
         // An unknown duration is not a reason to give up. Upstream defers and
         // re-runs when the length arrives rather than answering "no lyrics" for
         // the whole track — a length-dependent provider matching worse is a
@@ -206,6 +307,8 @@ object LyricsBridge {
             sources = sources,
             order = AppSettings.lyricsSourceOrderList(),
             prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
+            fetchAllSources = fetchAllSources,
+            metered = metered,
             onSourceStarted = onSourceStarted,
             onSourceResult = onSourceResult,
             onSourceCancelled = onSourceCancelled,
@@ -231,6 +334,8 @@ object LyricsBridge {
                     sources = sources,
                     order = AppSettings.lyricsSourceOrderList(),
                     prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
+                    fetchAllSources = fetchAllSources,
+                    metered = metered,
                 )
                 if (secondPass != null && secondPass.lines.isNotEmpty()) {
                     return secondPass.source to secondPass.lines

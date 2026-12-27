@@ -45,7 +45,11 @@ object StreamResolver {
         val key = "$generation|$videoId|$maxKbps|$codecPreference"
         recent.snapshot()[key]?.takeIf { it.at.elapsedNow() < 20.seconds }?.let { return it.stream }
         botCheckedUntil.load()?.takeIf { it.hasNotPassedNow() }?.let { throw BotCheckException() }
-        failed.snapshot()[videoId]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
+        val failureKey = if (maxKbps == Int.MAX_VALUE) videoId else "$videoId|$maxKbps"
+        failed.snapshot()[failureKey]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
+        if (maxKbps < Int.MAX_VALUE) {
+            failed.snapshot()[videoId]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
+        }
         val candidate = scope.async(start = CoroutineStart.LAZY) {
             Innertube.checkSession(generation)
             var sustainedAttempts = 0
@@ -56,11 +60,11 @@ object StreamResolver {
                     throw e
                 } catch (e: Throwable) {
                     if (isBotChecked(videoId, e)) throw BotCheckException(signedIn = Innertube.cookie != null)
-                    remember(videoId, e)
+                    remember(failureKey, e)
                     throw e
                 } ?: run {
                     if (isBotChecked(videoId, null)) throw BotCheckException(signedIn = Innertube.cookie != null)
-                    throw IllegalStateException("No playable stream for $videoId").also { remember(videoId, it) }
+                    throw IllegalStateException("No playable stream for $videoId").also { remember(failureKey, it) }
                 }
                 Innertube.checkSession(generation)
                 // A client that serves the opening megabyte but refuses the
@@ -79,7 +83,7 @@ object StreamResolver {
                     val exhausted = IllegalStateException(
                         "Every client refused sustained media ranges for $videoId (HTTP $refusal)"
                     )
-                    remember(videoId, exhausted)
+                    remember(failureKey, exhausted)
                     throw exhausted
                 }
             }
@@ -236,7 +240,13 @@ object StreamResolver {
             if (resolved.stream.url == url) keyVideoId(key) else null
         }.toSet()
         recent.update { map -> map.entries.removeAll { it.value.stream.url == url } }
-        if (videoIds.isNotEmpty()) failed.update { map -> videoIds.forEach { map.remove(it) } }
+        if (videoIds.isNotEmpty()) {
+            failed.update { map ->
+                map.entries.removeAll { entry ->
+                    videoIds.any { id -> entry.key == id || entry.key.startsWith("$id|") }
+                }
+            }
+        }
     }
 
     private fun cancelFlights(videoId: String) {
@@ -260,7 +270,9 @@ object StreamResolver {
         // keep vetoing it until the failure-memory TTL expires. Refused profiles
         // stay set aside: forgetting them was what sent recovery back to the same
         // client that had just failed.
-        failed.update { it.remove(videoId) }
+        failed.update { map ->
+            map.entries.removeAll { it.key == videoId || it.key.startsWith("$videoId|") }
+        }
     }
 
     fun onPlaybackRefused(url: String, responseCode: Int) {
@@ -285,7 +297,9 @@ object StreamResolver {
         // the new session is ready. Cancellation also releases all of its waiters.
         cancelFlights(videoId)
         recent.update { map -> map.entries.removeAll { keyVideoId(it.key) == videoId } }
-        failed.update { it.remove(videoId) }
+        failed.update { map ->
+            map.entries.removeAll { it.key == videoId || it.key.startsWith("$videoId|") }
+        }
         rebuild(videoId)
         DebugLog.w("$videoId: every client refused; rebuilt the extraction session")
     }

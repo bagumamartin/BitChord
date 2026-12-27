@@ -793,13 +793,28 @@ object SourceResolver {
         for (match in ordered.take(STREAM_ATTEMPTS)) {
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
             val opened = attempt(source) { source.stream(trackId, request) } ?: continue
+            val candidate = opened.copy(
+                durationSec = TrackMatcher.secondsOf(match.durationText),
+                sourceConfigId = source.configId,
+            )
+            // Reject candidates whose already-declared format violates the
+            // bitrate ceiling, route capabilities, or decoder support BEFORE
+            // spending network bytes and native CPU on media verification.
+            val declared = candidate.format
+            val ceiling = request.kbpsCeiling
+            if (declared.kbps != null && ceiling != null && ceiling < Int.MAX_VALUE && declared.kbps > ceiling) {
+                DebugLog.d("${source.displayName} declared ${declared.summary} above ${ceiling}kbps cap; skipping probe")
+                continue
+            }
+            if (!allowLossless && declared.isLossless == true) {
+                DebugLog.d("${source.displayName} declared lossless for '${match.title}' on a route that cannot carry it; skipping probe")
+                continue
+            }
+            if (rejectUnsupportedNativeStream(source, candidate, match.title)) continue
             // The row this URL came from knows how long the recording is; the URL
             // itself doesn't. Carried along so a caller swapping this into a track
             // already playing can check it.
-            val stream = StreamVerification.verify(opened.copy(
-                durationSec = TrackMatcher.secondsOf(match.durationText),
-                sourceConfigId = source.configId,
-            )) ?: continue
+            val stream = StreamVerification.verify(candidate) ?: continue
             val served = stream.format
             if (!satisfiesRequest(request, stream)) {
                 DebugLog.d("${source.displayName} returned ${served.summary} above or without the requested ${request.kbpsCeiling}kbps cap")

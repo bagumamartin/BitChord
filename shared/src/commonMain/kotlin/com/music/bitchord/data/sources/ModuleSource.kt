@@ -10,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -159,21 +161,55 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
     ): List<Song> {
         val found = entries()
         if (found.isEmpty()) return emptyList()
-        val results = coroutineScope {
-            found
-                .filter { it.download.isNotBlank() }
-                .map { entry ->
-                    async {
-                        runCatching { ModuleEngine.search(entry, query, request?.tier) }
-                            .onFailure { if (it !is CancellationException) {
+        val executable = found.filter { it.download.isNotBlank() }
+        if (executable.isEmpty()) return emptyList()
+        val rows = coroutineScope {
+            val jobs = executable.map { entry ->
+                async {
+                    runCatching { ModuleEngine.search(entry, query, request?.tier) }
+                        .onFailure {
+                            if (it !is CancellationException) {
                                 DebugLog.d("${entry.name}: search failed (${it.message})")
-                            } }
-                            .getOrDefault(emptyList())
+                            }
+                        }
+                        .getOrDefault(emptyList())
+                }
+            }
+            if (waitForAll) {
+                jobs.awaitAll().flatten()
+            } else {
+                // Honor `waitForAll == false`: stop waiting on straggling
+                // modules once we have usable rows or the fast window expires.
+                val collected = mutableListOf<ModuleRow>()
+                val pending = jobs.toMutableList()
+                withTimeoutOrNull(FAST_SEARCH_WINDOW_MS) {
+                    while (pending.isNotEmpty()) {
+                        val (finished, chunk) = select {
+                            for (job in pending) {
+                                job.onAwait { job to it }
+                            }
+                        }
+                        pending.remove(finished)
+                        if (chunk.isNotEmpty()) {
+                            collected.addAll(chunk)
+                            // Let any other already-completed fast module join
+                            // without waiting on slow backends.
+                            val iterator = pending.iterator()
+                            while (iterator.hasNext()) {
+                                val peer = iterator.next()
+                                if (peer.isCompleted) {
+                                    collected.addAll(peer.await())
+                                    iterator.remove()
+                                }
+                            }
+                            break
+                        }
                     }
                 }
-                .awaitAll()
+                pending.forEach { it.cancel() }
+                collected
+            }
         }
-        val rows = results.flatten()
         if (rows.isEmpty()) return emptyList()
         return rows
             .sortedByDescending { it.rank(request) }
@@ -269,6 +305,7 @@ class ModuleSource(override val config: SourceConfig) : MusicSource, ConfigBacke
 
     private companion object {
         val INDEX_TTL = 30.minutes
+        const val FAST_SEARCH_WINDOW_MS = 2_500L
     }
 }
 

@@ -4,6 +4,7 @@ import com.music.bitchord.data.DebugLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
@@ -95,17 +96,24 @@ internal class SharedCalls<T>(
             }
         }
         return entry.work.await().also { result ->
-            // By identity, so a retry that has already replaced this entry is not
-            // thrown away along with the failure it replaced. `HashMap` has no
-            // two-argument `remove`, so the identity check is explicit — removing
-            // blind would drop a *newer* entry that a retry had already installed
-            // for this key, and with it a call that is still in flight.
-            if (result.isFailure && entries[key] === entry) entries.remove(key)
+            // By identity, under the lock, so concurrent retries cannot race
+            // HashMap mutation or drop a newer in-flight entry for this key.
+            if (result.isFailure) {
+                lock.withLock {
+                    if (entries[key] === entry) entries.remove(key)
+                }
+            }
         }
     }
 
     /** Everything held, dropped — the configuration it was all about is gone. */
-    fun clear() = entries.clear()
+    fun clear() {
+        if (lock.tryLock()) {
+            try { entries.clear() } finally { lock.unlock() }
+        } else {
+            scope.launch { lock.withLock { entries.clear() } }
+        }
+    }
 
     /**
      * Drops answers that have already completed, while preserving work still in
@@ -117,24 +125,36 @@ internal class SharedCalls<T>(
      * joins running work and starts fresh for everything else.
      */
     fun clearCompleted() {
-        entries.entries.removeAll { !it.value.work.isActive }
+        if (lock.tryLock()) {
+            try { entries.entries.removeAll { !it.value.work.isActive } } finally { lock.unlock() }
+        } else {
+            scope.launch { lock.withLock { entries.entries.removeAll { !it.value.work.isActive } } }
+        }
     }
 
     /** For diagnostics: how many answers are being held. */
     internal fun size(): Int = entries.size
 
     /**
-     * Drops the entries nearest expiry.
-     *
-     * Only reached when the map is full, which is bounded work — the capacity
-     * check is a backstop against an unbounded key space (a search typed per
-     * keystroke would otherwise be one entry each), not a routine cost.
+     * Drops the oldest completed entries nearest expiry (never evicting active
+     * in-flight calls while completed entries exist).
      */
     private fun prune() {
-        entries.entries.sortedBy { it.value.startedAt.elapsedNow() }
-            .take(entries.size / 4)
-            .forEach { entries.remove(it.key) }
-        if (entries.size >= MAX_ENTRIES) entries.clear()
+        val expired = entries.entries
+            .filter { !it.value.work.isActive && it.value.startedAt.elapsedNow() >= ttl }
+            .map { it.key }
+        expired.forEach { entries.remove(it) }
+        if (entries.size < MAX_ENTRIES) return
+
+        val oldest = entries.entries
+            .filter { !it.value.work.isActive }
+            .sortedByDescending { it.value.startedAt.elapsedNow() }
+            .take((entries.size / 4).coerceAtLeast(1))
+            .map { it.key }
+        oldest.forEach { entries.remove(it) }
+        if (entries.size >= MAX_ENTRIES) {
+            entries.entries.removeAll { !it.value.work.isActive }
+        }
     }
 
     private companion object {
