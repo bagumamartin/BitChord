@@ -35,7 +35,7 @@ enum VideoAudioDownloader {
                 .split(separator: "/").last.flatMap { Int64($0) }
             if let total {
                 guard total >= Int64(first.count), Int64(first.count) == min(total, chunk) else { throw URLError(.badServerResponse) }
-                try await VideoRangeDelivery.stream(from: Int64(first.count), to: total, chunkBytes: chunk, parallel: 2,
+                try await VideoRangeDelivery.stream(from: Int64(first.count), to: total, chunkBytes: chunk, parallel: 4,
                     fetch: { start, end in
                         let (bytes, http) = try await request(start, end)
                         guard http.statusCode == 206 else { throw URLError(.badServerResponse) }

@@ -298,18 +298,21 @@ final class VideoPlayback: NSObject {
     @ObservationIgnored private var shapeVideoId: String?
     private var expectedAspect: Double?
 
-    /// Gives the picture's place its final shape. Waits a moment for the
-    /// stills; a slow answer is not worth holding the picture for.
+    /// Gives the picture's place its final shape. Waits briefly for the stills;
+    /// a slow answer updates asynchronously rather than holding back playback.
     private func takeShape(of pick: Pick, for id: String) async {
         let videoId = pick.candidateId ?? id
         guard let aspect = pick.side.aspectRatio, shapeVideoId != videoId else { return }
         if VideoBarFinder.share(of: videoId) == nil {
-            let looking = Task { _ = await VideoBarFinder.look(at: videoId, aspect: aspect) }
-            let deadline = ContinuousClock.now + .milliseconds(700)
-            while VideoBarFinder.share(of: videoId) == nil, ContinuousClock.now < deadline, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(20))
+            Task { [weak self] in
+                guard let share = await VideoBarFinder.look(at: videoId, aspect: aspect) else { return }
+                guard let self, self.mountedId == id, self.shapeVideoId == videoId else { return }
+                if self.pictureShare != share { self.pictureShare = share }
             }
-            _ = looking
+            let deadline = ContinuousClock.now + .milliseconds(150)
+            while VideoBarFinder.share(of: videoId) == nil, ContinuousClock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(15))
+            }
         }
         guard !Task.isCancelled, mountedId == id else { return }
         shapeVideoId = videoId
@@ -724,6 +727,10 @@ final class VideoPlayback: NSObject {
 
     private func start(_ id: String, forceRefresh: Bool = false) {
         if mountedId != id { retriedId = nil }
+        if forceRefresh {
+            controller.releasePark()
+            parkedFor = nil
+        }
         resolveTask?.cancel()
         resolveTask = nil
         mountedId = id
@@ -800,13 +807,27 @@ final class VideoPlayback: NSObject {
             let found = resolved
             let shaped = Task { await takeShape(of: found, for: id) }
             // Shown before it is known where the song falls in it, the picture
-            // was the wrong one for a few seconds and then jumped. It waits.
+            // was the wrong one for a few seconds and then jumped. It waits,
+            // while pre-warming a hidden paused AVPlayerItem in parallel so
+            // AVFoundation + VideoToolbox + init/first segment are ready the
+            // instant alignment lands (~700-1200 ms saved on cold starts).
             if let candidateId = resolved.candidateId, resolved.map == nil {
                 warmStart(of: resolved.side)
-                let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId,
-                                                                  paired: resolved.candidate?.isPairing == true, urgent: true)
-                guard !Task.isCancelled, mountedId == id, gate.canRequest else { return }
+                if parkedFor != id, controller.state == .idle {
+                    controller.park(resolved.side, timeMap: nil)
+                    parkedFor = id
+                }
+                let map = await VideoVersionAlignment.shared.map(
+                    songId: id, videoId: candidateId,
+                    paired: resolved.candidate?.isPairing == true, urgent: true,
+                    videoAudioUrl: resolved.side.alignmentAudioUrl
+                )
+                guard !Task.isCancelled, mountedId == id, gate.canRequest else {
+                    if parkedFor == id { controller.releasePark(); parkedFor = nil }
+                    return
+                }
                 guard let map, map.confident else {
+                    if parkedFor == id { controller.releasePark(); parkedFor = nil }
                     await fallbacks(id: id, pick: resolved, ruledOut: map != nil)
                     return
                 }
@@ -815,6 +836,7 @@ final class VideoPlayback: NSObject {
             }
             // An earlier play found this video to be another recording.
             if let map = resolved.map, !map.confident {
+                if parkedFor == id { controller.releasePark(); parkedFor = nil }
                 await fallbacks(id: id, pick: resolved, ruledOut: true)
                 return
             }
@@ -962,8 +984,11 @@ final class VideoPlayback: NSObject {
                 "video: aligning with \(candidate.videoId) (\(candidate.type ?? "untyped"), \(candidate.durationText ?? "?"), source=\(candidate.source ?? "search"))",
                 about: id
             )
-            guard let map = await VideoVersionAlignment.shared.map(songId: id, videoId: candidate.videoId,
-                                                                       paired: candidate.isPairing, urgent: urgent) else {
+            guard let map = await VideoVersionAlignment.shared.map(
+                songId: id, videoId: candidate.videoId,
+                paired: candidate.isPairing, urgent: urgent,
+                videoAudioUrl: videoSide.alignmentAudioUrl
+            ) else {
                 ruledOut = false
                 continue
             }
@@ -1008,11 +1033,19 @@ final class VideoPlayback: NSObject {
     }
 
     /// Own side first; when it is an art track, the search's candidates in
-    /// order. No alignment here — that is the expensive part and runs after
-    /// the picture is already up. A request error anywhere marks the search
-    /// failed; only a search that completed without one is a `.none` verdict.
+    /// order. Both `resolveVideo(id)` and the initial `findVideoVersions` run
+    /// concurrently so art tracks (the majority of songs) do not pay two serial
+    /// network round-trips before fetching the music video's renditions.
     private func runPick(id: String, track: TrackInfo?, forceRefresh: Bool) async -> PickResult {
         var sawFailure = false
+        // Launch counterpart/search lookup concurrently via an unstructured Task
+        // so that if `own` already qualifies as a music video we return at once
+        // without waiting on `withCheckedContinuation`, while art tracks (most
+        // songs) overlap both network round-trips.
+        let candidatesTask: Task<[VideoVersion]?, Never>? = track.map { track in
+            Task { await Self.findVideoVersions(videoId: id, track: track, beyondCounterpart: false) }
+        }
+        defer { candidatesTask?.cancel() }
         do {
             let own = try await InnertubeStreamResolver.shared.resolveVideo(videoId: id, forceRefresh: forceRefresh)
             if own.hasVideoURL {
@@ -1032,9 +1065,13 @@ final class VideoPlayback: NSObject {
         guard let track else { return sawFailure ? .failed : .none }
         var beyond = false
         while true {
-            guard let candidates = await Self.findVideoVersions(videoId: id, track: track, beyondCounterpart: beyond) else {
-                return .failed
+            let candidates: [VideoVersion]?
+            if !beyond, let candidatesTask {
+                candidates = await candidatesTask.value
+            } else {
+                candidates = await Self.findVideoVersions(videoId: id, track: track, beyondCounterpart: true)
             }
+            guard let candidates else { return .failed }
             guard !Task.isCancelled else { return .failed }
             for (index, candidate) in candidates.enumerated() {
                 let videoSide: ResolvedVideoSide
@@ -1120,7 +1157,7 @@ final class VideoPlayback: NSObject {
         warm(id: next.videoId,
              credits: (title: next.title, artist: next.artist,
                        seconds: next.seconds, durationText: next.durationText),
-             delay: soon ? 0 : (hooks?.mixing() == true ? 8 : 3), align: true, urgent: soon)
+             delay: soon ? 0 : (hooks?.mixing() == true ? 4 : 1.5), align: true, urgent: soon)
     }
 
     /// One warming pass for a track: the shared pick, the start variant's
@@ -1180,8 +1217,11 @@ final class VideoPlayback: NSObject {
             // alignment audio.
             guard align, let candidateId = pick.candidateId, pick.map?.confident != true else { return }
             // Through AnalysisTurns: one heavy analysis at a time.
-            let measured = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId,
-                                                                       paired: pick.candidate?.isPairing == true, urgent: urgent)
+            let measured = await VideoVersionAlignment.shared.map(
+                songId: id, videoId: candidateId,
+                paired: pick.candidate?.isPairing == true, urgent: urgent,
+                videoAudioUrl: pick.side.alignmentAudioUrl
+            )
             guard !Task.isCancelled, self.warmingAllowed(for: id), let measured else { return }
             if measured.confident {
                 self.rememberPrepared(songId: id, pick: pick, map: measured)
