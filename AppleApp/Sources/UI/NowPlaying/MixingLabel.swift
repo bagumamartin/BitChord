@@ -18,7 +18,7 @@ struct MixingLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(paused: !pulse.clockRunning)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !pulse.clockRunning)) { timeline in
             Text("Mixing")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.85))

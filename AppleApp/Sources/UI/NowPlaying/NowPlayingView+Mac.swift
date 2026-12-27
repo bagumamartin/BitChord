@@ -96,7 +96,7 @@ extension NowPlayingView {
                         fallbackURL: controller.canvasFallbackURL,
                         isPlaying: controller.isPlaying,
                         blurRadius: canvasBackdropBlur,
-                        enabled: canvasBackdropEnabled
+                        enabled: canvasBackdropEnabled && !VideoPlayback.shared.showsVideo && !VideoPlayback.shared.holdsDeck
                     )
                     .transition(.opacity)
                 } else {

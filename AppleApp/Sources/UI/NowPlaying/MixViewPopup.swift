@@ -615,7 +615,7 @@ private struct MixPlayhead: View {
     let progress: (Date) -> Double
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             Canvas { context, size in
                 let p = min(max(progress(timeline.date), 0), 1)
                 let x = size.width * (MixViewMetrics.boxStart + (MixViewMetrics.boxEnd - MixViewMetrics.boxStart) * p)
@@ -651,7 +651,7 @@ private struct DeckCanvas: View, Animatable {
     private var loading: Bool { deck.wave == .loading }
 
     var body: some View {
-        TimelineView(.animation(paused: !loading)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !loading)) { timeline in
             Canvas { context, size in
                 drawDeck(&context, size: size, sweep: loading ? Self.sweepPhase(at: timeline.date) : 0)
             }
@@ -824,7 +824,7 @@ private struct MixSkeletonBlock: View {
     var cornerRadius: CGFloat = 4
 
     var body: some View {
-        TimelineView(.animation(paused: !active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { timeline in
             Canvas { context, size in
                 let sweep = (timeline.date.timeIntervalSinceReferenceDate / MixViewMetrics.skeletonSweepSeconds)
                     .truncatingRemainder(dividingBy: 1)

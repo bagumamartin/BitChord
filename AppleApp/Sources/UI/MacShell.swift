@@ -53,31 +53,40 @@ struct MacWindowControls: ToolbarContent {
 /// its root page.
 struct MacPillInset: ViewModifier {
     @State private var windowWidth: CGFloat = 0
+    @Environment(\.macInspectorSelection) private var inspector
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        GeometryReader { proxy in
-            // Only a window that is actually narrow gets the icon bar over the
-            // pill. Keying it off a collapsed sidebar too put an iPhone-style
-            // tab bar on top of the pill in a full-width window, and the
-            // window's width reads 0 until AppKit reports it, which flashed
-            // the bar on every page's first frame. A collapsed sidebar is one
-            // click on the toolbar's sidebar button away.
-            let compact = windowWidth > 0 && windowWidth < 900
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: compact ? 8 : 0) {
-                    if compact {
-                        MacCompactNavigationBar()
-                    }
-                    PlaybackPill()
-                        .frame(maxWidth: compact ? 620 : 940)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 12)
-                        .frame(maxWidth: .infinity)
+        let inspectorOpen = inspector.wrappedValue != nil
+        // Only a window that is actually narrow gets the icon bar over the
+        // pill. Keying it off a collapsed sidebar too put an iPhone-style
+        // tab bar on top of the pill in a full-width window, and the
+        // window's width reads 0 until AppKit reports it, which flashed
+        // the bar on every page's first frame. A collapsed sidebar is one
+        // click on the toolbar's sidebar button away.
+        let compact = windowWidth > 0 && windowWidth < 900
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: compact ? 8 : 0) {
+                if compact {
+                    MacCompactNavigationBar()
                 }
-                .frame(height: compact ? 112 : 88, alignment: .bottom)
+                PlaybackPill()
+                    .frame(maxWidth: compact ? 620 : 940)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
             }
-            .background(WindowWidthReader { windowWidth = $0 }.frame(width: 0, height: 0))
+            .frame(height: compact ? 112 : 88, alignment: .bottom)
+            // Glide the floating pill clear of the trailing Queue/Lyrics drawer
+            // so the pill stays centered in the open canvas and its toggles
+            // remain unobstructed without reflowing the browse content above.
+            .padding(.trailing, inspectorOpen ? MacInspectorDrawer.width : 0)
+            .animation(
+                reduceMotion ? nil : MacInspectorDrawer.slideAnimation(opening: inspectorOpen),
+                value: inspectorOpen
+            )
         }
+        .background(WindowWidthReader { windowWidth = $0 }.frame(width: 0, height: 0))
     }
 }
 
@@ -337,6 +346,101 @@ struct MacTransportKeys: ViewModifier {
 
 // MARK: - Inspector
 
+/// GPU-composited trailing drawer for Queue and Lyrics on macOS.
+///
+/// Mounts off-screen on frame 0 so cold pane construction completes before the
+/// spring slide begins, keeps the pane alive during dismissal so it glides out
+/// cleanly, and releases its view tree once off-screen. Switching directly
+/// between Queue and Lyrics swaps only the inner content while keeping the
+/// backdrop and drawer frame stationary.
+struct MacInspectorDrawer: View {
+    static let width: CGFloat = 340
+
+    static func slideAnimation(opening: Bool) -> Animation {
+        opening
+            ? .spring(response: 0.28, dampingFraction: 0.90)
+            : .spring(response: 0.24, dampingFraction: 0.94)
+    }
+
+    let selection: MacInspectorKind?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var renderedKind: MacInspectorKind?
+    @State private var shown = false
+    @State private var transitionTask: Task<Void, Never>?
+
+    var body: some View {
+        Group {
+            if let kind = renderedKind {
+                HStack(spacing: 0) {
+                    Divider()
+                    MacInspectorPane(kind: kind)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(width: Self.width)
+                .frame(maxHeight: .infinity)
+                .shadow(color: .black.opacity(shown ? 0.26 : 0), radius: 16, x: -4, y: 0)
+                .offset(x: shown ? 0 : Self.width + 16)
+                .allowsHitTesting(shown)
+                .accessibilityHidden(!shown)
+            }
+        }
+        .onAppear {
+            if let selection {
+                renderedKind = selection
+                shown = true
+            }
+        }
+        .onChange(of: selection) { _, next in
+            transitionTask?.cancel()
+            transitionTask = nil
+            if let next {
+                let wasMounted = renderedKind != nil
+                renderedKind = next
+                if shown {
+                    // Already open: inner pane crossfades without moving the drawer.
+                    return
+                }
+                if reduceMotion {
+                    shown = true
+                } else if wasMounted {
+                    withAnimation(Self.slideAnimation(opening: true)) {
+                        shown = true
+                    }
+                } else {
+                    // Let the freshly mounted pane finish its initial layout
+                    // off-screen before starting the spring so frame 1 never
+                    // hitches mid-slide.
+                    transitionTask = Task { @MainActor in
+                        await Task.yield()
+                        guard !Task.isCancelled, selection != nil else { return }
+                        withAnimation(Self.slideAnimation(opening: true)) {
+                            shown = true
+                        }
+                    }
+                }
+            } else {
+                if reduceMotion {
+                    shown = false
+                    renderedKind = nil
+                } else {
+                    withAnimation(Self.slideAnimation(opening: false)) {
+                        shown = false
+                    }
+                    transitionTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(320))
+                        guard !Task.isCancelled, selection == nil else { return }
+                        renderedKind = nil
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            transitionTask?.cancel()
+            transitionTask = nil
+        }
+    }
+}
+
 /// What the inspector shows: the same panes the player uses, so a permanent
 /// queue panel and the player's queue column can never disagree.
 struct MacInspectorPane: View {
@@ -344,14 +448,17 @@ struct MacInspectorPane: View {
     @Environment(PlaybackController.self) private var controller
 
     var body: some View {
-        Group {
+        ZStack {
             switch kind {
             case .lyrics:
                 MacLyricsInspector()
+                    .transition(.opacity)
             case .queue:
                 UpNextPane()
+                    .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.14), value: kind)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             // The panes are drawn for the player's dark backdrop and its white

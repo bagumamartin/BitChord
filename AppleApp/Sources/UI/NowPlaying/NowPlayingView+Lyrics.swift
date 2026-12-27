@@ -118,35 +118,21 @@ extension NowPlayingView {
     }
 
     private var lyricStripButton: some View {
-        Button {
-            Haptics.play(.expand)
-            pane = pane == .lyrics ? .main : .lyrics
-        } label: {
-            LyricStripView(
-                lines: controller.displayedLyrics,
-                clock: lyricsClock,
-                offsetMs: lyricsOffsetMs,
-                loading: controller.lyricsLoading,
-                unavailable: controller.lyricsUnavailable,
-                hasTrack: controller.current != nil
-            )
-            // Full width, hugging the leading edge like the title and artist
-            // above it. .leading follows the layout direction, so a
-            // right-to-left lyric right-aligns itself.
-            .environment(
-                \.layoutDirection,
-                currentLyricIsRightToLeft ? .rightToLeft : .leftToRight
-            )
-            .padding(.horizontal, 24)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(currentLyric == nil)
-        .accessibilityLabel(
-            currentLyric.map { "Now singing: \($0)" }
-                ?? (controller.lyricsLoading ? "Looking for lyrics" : "No lyrics")
+        // Driven purely by LyricStripView's own LyricsFocusTicker so the compact
+        // preview only re-evaluates on actual lyric line changes (every 3-8 s)
+        // instead of observing `controller.positionSecond` every second.
+        LyricStripView(
+            lines: controller.displayedLyrics,
+            clock: lyricsClock,
+            offsetMs: lyricsOffsetMs,
+            loading: controller.lyricsLoading,
+            unavailable: controller.lyricsUnavailable,
+            hasTrack: controller.current != nil,
+            onTap: {
+                Haptics.play(.expand)
+                pane = pane == .lyrics ? .main : .lyrics
+            }
         )
-        .accessibilityHint("Opens the lyrics")
     }
 
     /// The line at the playhead, from the same set the lyrics pane shows and on

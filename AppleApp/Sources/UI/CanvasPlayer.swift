@@ -556,10 +556,14 @@ final class CanvasVideoView: PlatformCanvasView {
     }
 
     private func startFrameTimer() {
-        guard frameTimer == nil else { return }
-        frameTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        guard frameTimer == nil, configuration?.sampleFrames == true else { return }
+        // Sampling is throttled to once every 3 s; checking at 1 Hz with
+        // generous tolerance avoids 4×/s main-actor wakeups while playing.
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.sampleFrameIfNeeded() }
         }
+        timer.tolerance = 0.25
+        frameTimer = timer
     }
 
     private func sampleFrameIfNeeded() {

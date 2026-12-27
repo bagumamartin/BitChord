@@ -430,9 +430,11 @@ struct RootView: View {
                 .accessibilityHidden(appModel.nowPlayingPresented)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 320)
         } detail: {
-            HStack(spacing: 0) {
+            ZStack(alignment: .trailing) {
                 // One stack for every row, bound to the window's history, so
                 // back and forward cover a page opened on any of them.
+                // Kept outside the inspector animation so opening Queue or
+                // Lyrics never forces Home/Library shelves to reflow.
                 NavigationStack(path: Binding(
                     get: { navigator.path },
                     set: { navigator.path = $0 }
@@ -447,18 +449,14 @@ struct RootView: View {
                         }
                 }
                 .environment(\.inBrowseStack, true)
-                // Lyrics and the queue sit beside the library as a plain
-                // column. The system inspector vends toolbar items of its own,
-                // and the window's toolbar fix-up answering them looped until
-                // AppKit killed the app.
-                if let kind = macInspector {
-                    Divider()
-                    MacInspectorPane(kind: kind)
-                        .frame(width: 340)
-                        .transition(.move(edge: .trailing))
-                }
+
+                // Lyrics and the queue glide over the trailing edge as a
+                // GPU-composited drawer (matching Music on macOS) without
+                // resizing the browse stack or tripping AppKit's system
+                // inspector toolbar loop.
+                MacInspectorDrawer(selection: macInspector)
             }
-            .animation(.easeInOut(duration: 0.2), value: macInspector)
+            .clipped()
             .environment(\.macInspectorSelection, $macInspector)
             // Nothing to draw under a player that fills the window.
             .opacity(MacPlayerMorph.shared.open ? 0 : 1)

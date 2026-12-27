@@ -1008,7 +1008,7 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
             .contentShape(.rect)
             .onTapGesture { appModel.nowPlayingPresented = true }
 
-            if controller.duration > 0 {
+            if controller.duration > 0, !(appModel.nowPlayingPresented && MacPlayerMorph.shared.open) {
                 VStack(spacing: 3) {
                     if scrubbing {
                         HStack {

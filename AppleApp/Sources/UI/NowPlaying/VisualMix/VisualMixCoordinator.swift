@@ -59,7 +59,14 @@ final class VisualMixCoordinator {
         covers = covers.filter { ids.contains($0.key) }
         guard covers.count < 2 else { return }
         preparing?.cancel()
-        let pixels = min(1400, Int((side * PlatformScale.current).rounded()))
+        // Device-appropriate cover texture ceiling: iPhone cards never need
+        // Mac/iPad-sized GPU textures.
+        #if os(iOS)
+        let cap = UIDevice.current.userInterfaceIdiom == .phone ? 720 : 1024
+        #else
+        let cap = 1024
+        #endif
+        let pixels = min(cap, Int((side * PlatformScale.current).rounded()))
         preparing = Task { [weak self] in
             guard let renderer = await Task.detached(priority: .utility, operation: { VisualMixRenderer.shared }).value,
                   renderer.isReady else { return }

@@ -1671,7 +1671,7 @@ struct DetailView: View {
 
     private func loadCanvas(_ page: DetailPageModel) async {
         guard kind(of: page) == .album,
-              PlatformSettings.shared.getBoolean(key: "animated_canvas", default: true) else {
+              NetworkQuality.shared.canvasAllowed else {
             canvasURL = nil
             canvasFallbackURL = nil
             return

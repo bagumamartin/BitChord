@@ -67,9 +67,21 @@ extension SettingsView {
             Toggle("Show Queue History", isOn: $showQueueHistory)
         }
 
+        rows.group("Power & Efficiency", footer: "Auto reduces transition visuals, skips speculative upgrades and defers heavy analysis when Low Power Mode is on, the device warms up, or battery is below 20%.")
+        rows.row("Battery Saver", "power", "battery", "heat", "efficient", "cpu", "energy") {
+            SettingsPicker("Battery Saver", selection: $batterySaverMode) {
+                Text("Auto").tag(BatterySaverMode.auto.rawValue)
+                Text("On").tag(BatterySaverMode.on.rawValue)
+                Text("Off").tag(BatterySaverMode.off.rawValue)
+            }
+        }
+
         rows.group("Videos")
         rows.row("Show Music Videos", "clip", "picture", "mv") {
             Toggle("Show Music Videos", isOn: $showMusicVideos.animation())
+        }
+        rows.row("Preload Videos for Instant Toggle", "warm", "preload", "video", "instant", "data", when: !showMusicVideos) {
+            SettingsToggle("Preload Videos for Instant Toggle", detail: "Prepares video metadata on Wi-Fi while the player is open so toggling Video on starts faster", isOn: $preloadVideosForToggle)
         }
         rows.row("Stream Videos over Cellular", "hotspot", "mobile data", when: showMusicVideos) {
             Toggle(MeteredNetwork.videos, isOn: $videoOverCellular)
@@ -132,7 +144,7 @@ extension SettingsView {
             }
         }
 
-        rows.group("Song Analysis", footer: "Higher performance finds beats sooner and uses more battery.")
+        rows.group("Song Analysis", footer: "Higher performance finds beats sooner and uses more battery. Cached Only uses saved analyses or smooth crossfades while the screen is off.")
         rows.row("Analysis Performance", "automix performance", "cpu", "threads", "efficient", "balanced", "battery", when: automix) {
             SettingsPicker("Performance", selection: $automixPerf) {
                 Text("Efficient").tag("EFFICIENT")
@@ -140,6 +152,14 @@ extension SettingsView {
                 Text("High").tag("PERFORMANCE")
             }
         }
+        #if os(iOS)
+        rows.row("Background Analysis", "background automix", "locked", "battery", "cpu", "cached", when: automix) {
+            SettingsPicker("Background Analysis", selection: $backgroundAnalysisMode) {
+                Text("Cached Only").tag(BackgroundAnalysisMode.cachedOnly.rawValue)
+                Text("Paced").tag(BackgroundAnalysisMode.paced.rawValue)
+            }
+        }
+        #endif
         rows.row("Automix Models", "beat", "downbeat", "vocal", "core ml", "download models", when: automix) {
             SettingsLink("Automix Models", value: automixModelsValue) { AutomixModelsPage() }
         }
