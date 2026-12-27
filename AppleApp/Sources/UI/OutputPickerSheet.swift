@@ -220,6 +220,10 @@ private extension View {
 
 /// Opens the list from the player's toolbar.
 struct OutputPickerButton: View {
+    /// The window's own scheme, when the button sits on a surface that is
+    /// always dark and the list should not be.
+    var sheetScheme: ColorScheme?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var presented = false
 
     private var symbol: String {
@@ -235,13 +239,12 @@ struct OutputPickerButton: View {
             Label("Play On", systemImage: symbol)
                 .labelStyle(.iconOnly)
                 .foregroundStyle(CastManager.shared.isCasting ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                #if os(macOS)
-                .font(.system(size: 18, weight: .bold))
-                #endif
         }
         .help("Choose where the music plays")
         #if os(macOS)
-        .popover(isPresented: $presented, arrowEdge: .bottom) { OutputPickerSheet() }
+        .popover(isPresented: $presented, arrowEdge: .bottom) {
+            OutputPickerSheet().environment(\.colorScheme, sheetScheme ?? colorScheme)
+        }
         #else
         .sheet(isPresented: $presented) { OutputPickerSheet() }
         #endif
