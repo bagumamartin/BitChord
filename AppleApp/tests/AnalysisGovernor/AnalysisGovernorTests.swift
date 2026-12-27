@@ -28,6 +28,7 @@ enum AnalysisGovernorTests {
         try testSummaryLine()
         try testNextTrackAnalysedNotUrgent()
         try testBackgroundIsPaced()
+        try testBatterySaverAndBackgroundModes()
         try testAdaptsDuringPlayback()
         print("analysis governor tests passed")
     }
@@ -240,6 +241,33 @@ enum AnalysisGovernorTests {
                        "background is one paced thread, got: \(budget.summaryLine)")
         }
         try expect(!AnalysisResourcePolicy.budget(for: snapshot()).isPaced, "the foreground is not paced")
+    }
+
+    /// Battery Saver and Background Analysis user preferences gate uncached
+    /// background analysis cleanly without breaking foreground defaults.
+    private static func testBatterySaverAndBackgroundModes() throws {
+        let defaults = UserDefaults.standard
+        let oldSaver = defaults.string(forKey: BatterySaverMode.key)
+        let oldBg = defaults.string(forKey: BackgroundAnalysisMode.key)
+        defer {
+            if let oldSaver { defaults.set(oldSaver, forKey: BatterySaverMode.key) }
+            else { defaults.removeObject(forKey: BatterySaverMode.key) }
+            if let oldBg { defaults.set(oldBg, forKey: BackgroundAnalysisMode.key) }
+            else { defaults.removeObject(forKey: BackgroundAnalysisMode.key) }
+        }
+        defaults.set(BatterySaverMode.on.rawValue, forKey: BatterySaverMode.key)
+        try expect(AnalysisResourceGovernor.shared.isBatterySaverActive, "Battery Saver On must be active")
+        try expect(!AnalysisResourceGovernor.shared.allowsUncachedAnalysis, "Battery Saver On defers uncached analysis")
+        defaults.set(BatterySaverMode.off.rawValue, forKey: BatterySaverMode.key)
+        try expect(!AnalysisResourceGovernor.shared.isBatterySaverActive, "Battery Saver Off must not be active")
+        defaults.set(BackgroundAnalysisMode.cachedOnly.rawValue, forKey: BackgroundAnalysisMode.key)
+        AnalysisResourceGovernor.shared.noteInBackground(true)
+        AnalysisResourceGovernor.shared.reevaluate()
+        try expect(!AnalysisResourceGovernor.shared.allowsUncachedAnalysis, "Cached Only blocks uncached background analysis")
+        defaults.set(BackgroundAnalysisMode.paced.rawValue, forKey: BackgroundAnalysisMode.key)
+        try expect(AnalysisResourceGovernor.shared.allowsUncachedAnalysis, "Paced allows uncached background analysis when thermal/power allows")
+        AnalysisResourceGovernor.shared.noteInBackground(false)
+        AnalysisResourceGovernor.shared.reevaluate()
     }
 
     /// The live governor under what playback really does: a buffer level that

@@ -13,9 +13,9 @@ enum MemoryRelief {
     nonisolated(unsafe) private static var pending: DispatchWorkItem?
     nonisolated(unsafe) private static var later: DispatchWorkItem?
     nonisolated(unsafe) private static var last = Date.distantPast
-    /// A song start ends half a dozen pieces of work over half a minute, and a
-    /// pass costs a noticeable moment of processor time.
-    private static let spacing: TimeInterval = 45
+    /// Debounce spacing between heap relief passes; short enough to reclaim
+    /// model workspaces promptly after transitions without thrashing.
+    private static let spacing: TimeInterval = 15
 
     /// Tidies the shared module's heap; set once at launch.
     nonisolated(unsafe) static var tidyShared: (@Sendable () -> Void)?

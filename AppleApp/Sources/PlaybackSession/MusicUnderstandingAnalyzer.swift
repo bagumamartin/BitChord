@@ -32,20 +32,53 @@ enum MusicUnderstandingAnalyzer {
     ///
     /// iOS only: macOS allows background GPU work, so the flag is never set
     /// there.
-    private static var gpuSuspended = false
+    private static var gpuSuspended: Bool = {
+#if canImport(UIKit)
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                UIApplication.shared.applicationState != .active
+            }
+        }
+        return false
+#else
+        return false
+#endif
+    }()
+    private static var sceneBackgrounded: Bool = {
+#if canImport(UIKit)
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                UIApplication.shared.applicationState == .background
+            }
+        }
+        return false
+#else
+        return false
+#endif
+    }()
     private static let gpuSuspendLock = NSLock()
+
+    /// Call from the scene's `.inactive` transition so GPU/MPS sessions stop
+    /// before iOS suspends graphics execution at screen lock, without marking
+    /// the whole app backgrounded for brief overlays like Control Center.
+    static func noteInactive() {
+#if canImport(UIKit)
+        setFlags(gpuSuspended: true, backgrounded: nil)
+        Task { await MusicAnalysisQueue.shared.cancelAll() }
+#endif
+    }
 
     /// Call from the scene's `.background` transition.
     static func noteBackground() {
 #if canImport(UIKit)
-        setGpuSuspended(true)
+        setFlags(gpuSuspended: true, backgrounded: true)
         Task { await MusicAnalysisQueue.shared.cancelAll() }
 #endif
     }
 
     /// Call from the scene's `.active` transition.
     static func noteForeground() {
-        setGpuSuspended(false)
+        setFlags(gpuSuspended: false, backgrounded: false)
     }
 
     private static func isGpuSuspended() -> Bool {
@@ -54,18 +87,27 @@ enum MusicUnderstandingAnalyzer {
         return gpuSuspended
     }
 
-    /// True while the scene is backgrounded on iOS. The Core ML beat backend
-    /// reuses this: `.cpuAndNeuralEngine` never touches the GPU, but background
-    /// analysis stays on rten rather than betting on that distinction.
-    static var isBackgrounded: Bool { isGpuSuspended() }
+    /// True ONLY while the scene is actually backgrounded on iOS (not merely
+    /// `.inactive` for Control Center or system alerts). Used to defer
+    /// background-only work and keep Core ML out of background execution.
+    static var isBackgrounded: Bool {
+        gpuSuspendLock.lock()
+        defer { gpuSuspendLock.unlock() }
+        return sceneBackgrounded
+    }
 
     /// Synchronous so it can be called from async contexts without tripping
     /// Swift 6's scoped-locking rule (`lock()`/`unlock()` must not appear
     /// lexically inside an async function).
     private static func setGpuSuspended(_ value: Bool) {
+        setFlags(gpuSuspended: value, backgrounded: nil)
+    }
+
+    private static func setFlags(gpuSuspended gpu: Bool, backgrounded bg: Bool?) {
         gpuSuspendLock.lock()
         defer { gpuSuspendLock.unlock() }
-        gpuSuspended = value
+        gpuSuspended = gpu
+        if let bg { sceneBackgrounded = bg }
     }
 
     /// True when the current OS can run Music Understanding analysis.

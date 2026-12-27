@@ -48,8 +48,24 @@ enum LyricFitter {
             return outcome
         }
         if Task.isCancelled { return nil }
+        // For partially word-synced documents that already have line times,
+        // hear ONLY the contiguous 26 s window spans covering untimed lines,
+        // align only the lines inside each heard span, and leave already
+        // word-synced provider lines untouched (never feeding zero-filled
+        // windows or running `anotherSong` on a partial hearing).
+        if let runs = untimedWindowRuns(in: lines, durationSeconds: durationSeconds),
+           let partial = await fitPartial(
+               lines, letters: letters, runs: runs, song: song,
+               durationSeconds: durationSeconds, soon: soon, decode: decode
+           ) {
+            var outcome = partial
+            outcome.note += String(format: ", in %.1f s", Date().timeIntervalSince(began))
+            return outcome
+        }
+        if Task.isCancelled { return nil }
         guard let hearing = await LyricListener.shared.hear(
-            letters.columns, song: song, durationSeconds: durationSeconds, from: start, soon: soon, decode: decode,
+            letters.columns, song: song, durationSeconds: durationSeconds, from: start, soon: soon,
+            decode: decode,
             soFar: { hearing, seconds in
                 guard soon, let some = whole(letters, within: seconds),
                       let fit = await trusted(some, in: hearing, from: seconds.lowerBound), !Task.isCancelled else { return }
@@ -84,7 +100,7 @@ enum LyricFitter {
         guard letters.letters.count >= 12 else { return false }
         guard letters.lines.allSatisfy({ $0.startMs >= 0 }) else { return true }
         guard let hearing = await LyricListener.shared.hear(
-            letters.columns, song: song, window: 0, durationSeconds: durationSeconds, soon: true, decode: decode
+            letters.columns, song: song, window: 0, durationSeconds: durationSeconds, soon: false, decode: decode
         ), let some = whole(letters, within: 0..<min(LyricListener.step, Int(durationSeconds.rounded(.up)))) else { return false }
         // Timed for another recording: only the whole song tells where its
         // lines go.
@@ -138,6 +154,106 @@ enum LyricFitter {
             lines: moved ? lines.map { line in copy(line, by: shift, background: line.background.map { copy($0, by: shift, background: nil) }) } : lines,
             coverage: .init(timed: 0, total: 0),
             note: "the provider's words checked" + (moved ? ", moved \(shift) ms" : "")
+        )
+    }
+
+    /// For a partially word-synced lyric with reliable line timestamps, returns
+    /// sorted contiguous 26 s window ranges covering untimed lines (with
+    /// 1-window padding for anchor context). Returns nil when the whole song
+    /// should be heard instead.
+    private static func untimedWindowRuns(in lines: [LyricLineDto], durationSeconds: Double) -> [Range<Int>]? {
+        let hasProviderWords = lines.contains { !$0.isGap && !$0.words.isEmpty }
+        guard hasProviderWords else { return nil }
+        let seconds = Int(durationSeconds.rounded(.up))
+        let count = (seconds + LyricListener.step - 1) / LyricListener.step
+        guard count >= 3 else { return nil }
+        var windows = Set<Int>()
+        for (index, line) in lines.enumerated() where LyricsAudioAligner.needsWords(line) {
+            guard line.timeMs > 0 || index == 0 else { return nil }
+            let startSec = max(0, Int(line.timeMs / 1000))
+            let endSec: Int
+            if let nextStart = lines.dropFirst(index + 1).first(where: { $0.timeMs > 0 })?.timeMs {
+                endSec = max(startSec, Int(nextStart / 1000))
+            } else {
+                endSec = min(seconds, startSec + 15)
+            }
+            let firstWin = max(0, startSec / LyricListener.step - 1)
+            let lastWin = min(count - 1, endSec / LyricListener.step + 1)
+            for w in firstWin...lastWin { windows.insert(w) }
+        }
+        guard !windows.isEmpty, windows.count < count else { return nil }
+        let sorted = windows.sorted()
+        var runs: [Range<Int>] = []
+        var runStart = sorted[0]
+        var runEnd = sorted[0] + 1
+        for w in sorted.dropFirst() {
+            if w == runEnd {
+                runEnd = w + 1
+            } else {
+                runs.append(runStart..<runEnd)
+                runStart = w
+                runEnd = w + 1
+            }
+        }
+        runs.append(runStart..<runEnd)
+        return runs
+    }
+
+    /// Fits only the untimed lines inside each contiguous heard window run,
+    /// leaving every already word-synced provider line untouched.
+    private static func fitPartial(
+        _ lines: [LyricLineDto],
+        letters: LyricLetters,
+        runs: [Range<Int>],
+        song: String?,
+        durationSeconds: Double,
+        soon: Bool,
+        decode: @escaping LyricsAudioAligner.Decode
+    ) async -> Outcome? {
+        let seconds = Int(durationSeconds.rounded(.up))
+        var out = lines
+        var timedIndices = Set<Int>()
+        var heardAnyRun = false
+        for run in runs {
+            if Task.isCancelled { return nil }
+            let secRange = (run.lowerBound * LyricListener.step)..<min(seconds, run.upperBound * LyricListener.step)
+            guard let some = whole(letters, within: secRange) else { continue }
+            guard let hearing = await LyricListener.shared.hear(
+                some.columns, song: song, windows: run, durationSeconds: durationSeconds, soon: soon, decode: decode
+            ) else { return nil }
+            heardAnyRun = true
+            guard let fit = await place(some, in: hearing, from: secRange.lowerBound), fit.guided else { continue }
+            let (words, sure) = heard(some, by: fit)
+            for (slot, line) in some.lines.enumerated() where sure[slot] {
+                let targetLine = out[line.index]
+                let made = zip(line.words, words[slot]).map {
+                    LyricWordDto(startMs: $1.startMs, endMs: $1.endMs, text: $0)
+                }
+                guard let first = made.first, let last = made.last else { continue }
+                if line.background {
+                    if let bg = targetLine.background, bg.words.isEmpty {
+                        let updatedBg = LyricLineDto(
+                            timeMs: max(1, first.startMs), text: bg.text, words: made,
+                            sungUntilMs: KotlinLong(value: last.endMs), background: nil, alignment: bg.alignment
+                        )
+                        out[line.index] = copy(targetLine, by: 0, background: updatedBg)
+                    }
+                } else if targetLine.words.isEmpty {
+                    out[line.index] = LyricLineDto(
+                        timeMs: max(1, first.startMs), text: targetLine.text, words: made,
+                        sungUntilMs: KotlinLong(value: last.endMs), background: targetLine.background, alignment: targetLine.alignment
+                    )
+                    timedIndices.insert(line.index)
+                }
+            }
+        }
+        guard heardAnyRun else { return nil }
+        let total = lines.filter(LyricsAudioAligner.needsWords).count
+        let timedCount = timedIndices.count
+        return Outcome(
+            lines: inOrder(out),
+            coverage: .init(timed: timedCount, total: total),
+            note: String(format: "%d of %d untimed lines fitted (partial windows)", timedCount, total)
         )
     }
 
