@@ -204,6 +204,22 @@ object PlayerBridge {
     /** How long a cached side is reused; a signed URL lives for hours. */
     internal var videoCacheWindow = 60.minutes
 
+    /** Synchronous lookup of a low-bitrate ready audio URL captured from an earlier player response. */
+    fun cachedAlignmentAudioUrl(videoId: String): String? =
+        UpstreamPlaybackExtractor.cachedAlignmentAudioUrl(videoId)
+
+    /** Seeds the video-side cache from an already-fetched VISIONOS player response. */
+    internal suspend fun seedVideoSide(videoId: String, generation: Long, side: VideoSide) {
+        val key = "$generation|$videoId"
+        videoLock.withLock {
+            if (videoCache[key]?.takeIf { it.first.elapsedNow() < videoCacheWindow } != null) return
+            if (videoCache.size >= 32) {
+                videoCache.entries.maxByOrNull { it.value.first.elapsedNow() }?.key?.let { videoCache.remove(it) }
+            }
+            videoCache[key] = TimeSource.Monotonic.markNow() to side
+        }
+    }
+
     private suspend fun coalescedVideoSide(videoId: String, generation: Long, forceRefresh: Boolean): VideoSide? {
         val key = "$generation|$videoId"
         val flight = videoLock.withLock {
@@ -265,6 +281,7 @@ object PlayerBridge {
         val profileId: String,
         val musicVideoType: String? = null,
         val renditions: List<VideoRenditionPayload> = emptyList(),
+        val alignmentAudioUrl: String? = null,
     )
 
     private fun VideoSide?.toPayload() = VideoSidePayload(
@@ -284,6 +301,7 @@ object PlayerBridge {
         renditions = this?.renditions?.map {
             VideoRenditionPayload(it.url, it.width, it.height, it.itag, it.codecs, it.bitrate)
         } ?: emptyList(),
+        alignmentAudioUrl = this?.alignmentAudioUrl,
     )
 
     @Serializable

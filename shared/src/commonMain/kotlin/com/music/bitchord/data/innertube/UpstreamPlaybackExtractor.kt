@@ -69,6 +69,7 @@ internal data class VideoSide(
     val profileId: String,
     val musicVideoType: String?,
     val renditions: List<VideoRendition> = emptyList(),
+    val alignmentAudioUrl: String? = null,
 )
 
 /** Same maintained extraction stack as Android upstream, on the shared Darwin transport. */
@@ -384,6 +385,55 @@ internal object UpstreamPlaybackExtractor {
     private val EXCLUSION_WINDOW = 10.minutes
     private val DEMOTION_WINDOW = 30.minutes
     private const val DEMOTION_THRESHOLD = 3
+    private val ALIGNMENT_AUDIO_TTL = 30.minutes
+    private val alignmentAudioCache = AtomicReference<Map<String, Pair<TimeMark, String>>>(emptyMap())
+
+    /**
+     * Picks the best low-bitrate ready audio-only URL from an already-fetched
+     * `adaptiveFormats` array (<= 64 kbps preferred, else lowest bitrate) so
+     * video-timeline alignment avoids a redundant `/youtubei/v1/player` RTT.
+     */
+    internal fun lowBitrateAudioUrl(formats: List<JsonElement>): String? {
+        var bestUnderCap: Pair<Int, String>? = null
+        var lowestAny: Pair<Int, String>? = null
+        for (element in formats) {
+            val format = element as? kotlinx.serialization.json.JsonObject ?: continue
+            val mime = format["mimeType"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!mime.startsWith("audio/", ignoreCase = true)) continue
+            val url = format["url"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!isReadyMediaUrl(url)) continue
+            val bps = format["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
+            if (bps in 1..64_000) {
+                if (bestUnderCap == null || bps > bestUnderCap.first) bestUnderCap = bps to url
+            }
+            if (bps > 0 && (lowestAny == null || bps < lowestAny.first)) lowestAny = bps to url
+        }
+        return bestUnderCap?.second ?: lowestAny?.second
+    }
+
+    internal fun rememberAlignmentAudio(
+        videoId: String,
+        formats: List<JsonElement>,
+        generation: Long = Innertube.sessionGeneration,
+    ): String? {
+        val url = lowBitrateAudioUrl(formats) ?: return null
+        val key = "$generation|$videoId"
+        val now = TimeSource.Monotonic.markNow()
+        while (true) {
+            val old = alignmentAudioCache.load()
+            val next = (if (old.size >= 64) old.filterValues { it.first.elapsedNow() < ALIGNMENT_AUDIO_TTL } else old) +
+                (key to (now to url))
+            if (alignmentAudioCache.compareAndSet(old, next)) return url
+        }
+    }
+
+    internal fun cachedAlignmentAudioUrl(
+        videoId: String,
+        generation: Long = Innertube.sessionGeneration,
+    ): String? =
+        alignmentAudioCache.load()["$generation|$videoId"]
+            ?.takeIf { it.first.elapsedNow() < ALIGNMENT_AUDIO_TTL }
+            ?.second
 
     /** Internal seam for resolver tests and the diagnostic profile lookup. */
     internal fun rememberIssued(url: String, videoId: String, profile: String, generation: Long = Innertube.sessionGeneration) {
@@ -561,6 +611,21 @@ internal object UpstreamPlaybackExtractor {
             throw VideoSideRefused("$status ${playability["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()}")
         }
         val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray ?: return null
+        val alignmentAudio = rememberAlignmentAudio(videoId, formats, session.generation)
+        val chosen = parseDirectVideoSide(root, alignmentAudioUrl = alignmentAudio)
+        if (chosen == null) {
+            DebugLog.d("$videoId: no direct AVC/MP4 video side; trying maintained extraction")
+        } else {
+            DebugLog.d("$videoId: video side itag=${chosen.itag} ${chosen.width}x${chosen.height} ${(chosen.bitrate ?: 0) / 1000}kbps, ${chosen.renditions.size} renditions")
+        }
+        return chosen
+    }
+
+    internal fun parseDirectVideoSide(
+        root: kotlinx.serialization.json.JsonObject,
+        alignmentAudioUrl: String? = null,
+    ): VideoSide? {
+        val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray ?: return null
         val musicVideoType = root["videoDetails"]?.jsonObject?.get("musicVideoType")?.jsonPrimitive?.contentOrNull
         val heights = mutableSetOf<Int>()
         for (element in formats) {
@@ -571,31 +636,24 @@ internal object UpstreamPlaybackExtractor {
             if (height != null && height > 0) heights += height
         }
         val renditions = avcRenditions(formats)
-        val best = renditions.maxByOrNull { it.bitrate ?: 0 }
-        val chosen = best?.let { b ->
-            VideoSide(
-                url = b.url,
-                width = b.width,
-                height = b.height,
-                itag = b.itag,
-                mimeType = "video/mp4" + (b.codecs?.let { "; codecs=\"$it\"" } ?: ""),
-                codecs = b.codecs,
-                bitrate = b.bitrate,
-                headers = emptyMap(),
-                availableVideoHeights = heights.sorted(),
-                urlHasNParameter = false,
-                clientName = VIDEO_CLIENT.clientName,
-                profileId = VIDEO_PROFILE,
-                musicVideoType = musicVideoType,
-                renditions = renditions,
-            )
-        }
-        if (chosen == null) {
-            DebugLog.d("$videoId: no direct AVC/MP4 video side; trying maintained extraction")
-        } else {
-            DebugLog.d("$videoId: video side itag=${chosen.itag} ${chosen.width}x${chosen.height} ${(chosen.bitrate ?: 0) / 1000}kbps, ${renditions.size} renditions")
-        }
-        return chosen
+        val best = renditions.maxByOrNull { it.bitrate ?: 0 } ?: return null
+        return VideoSide(
+            url = best.url,
+            width = best.width,
+            height = best.height,
+            itag = best.itag,
+            mimeType = "video/mp4" + (best.codecs?.let { "; codecs=\"$it\"" } ?: ""),
+            codecs = best.codecs,
+            bitrate = best.bitrate,
+            headers = emptyMap(),
+            availableVideoHeights = heights.sorted(),
+            urlHasNParameter = false,
+            clientName = VIDEO_CLIENT.clientName,
+            profileId = VIDEO_PROFILE,
+            musicVideoType = musicVideoType,
+            renditions = renditions,
+            alignmentAudioUrl = alignmentAudioUrl,
+        )
     }
 
     /**

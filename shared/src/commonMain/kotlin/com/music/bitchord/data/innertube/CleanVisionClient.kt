@@ -128,6 +128,17 @@ internal object CleanVisionClient {
         val format = StreamResolver.rankForPlayback(response, maxKbps, signatureBroken = false, codecPreference = codecPreference).firstOrNull {
             it.mimeType.startsWith("audio/") && it.url != null && UpstreamPlaybackExtractor.isReadyMediaUrl(it.url)
         } ?: return Outcome.Declined("formats:no_ready_audio_url")
+        // Reuse this already-fetched VISIONOS player response to warm both the
+        // low-bitrate alignment audio URL and the track's own AVC video side,
+        // saving up to two redundant /player round-trips when video is opened.
+        val adaptive = (response["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? kotlinx.serialization.json.JsonArray
+        if (adaptive != null) {
+            val generation = Innertube.sessionGeneration
+            val alignUrl = UpstreamPlaybackExtractor.rememberAlignmentAudio(videoId, adaptive, generation)
+            UpstreamPlaybackExtractor.parseDirectVideoSide(response, alignmentAudioUrl = alignUrl)?.let { side ->
+                PlayerBridge.seedVideoSide(videoId, generation, side)
+            }
+        }
         val audioConfig = (response["playerConfig"] as? JsonObject)?.get("audioConfig") as? JsonObject
         val details = response["videoDetails"] as? JsonObject
         return Outcome.Served(

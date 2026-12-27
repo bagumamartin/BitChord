@@ -43,7 +43,7 @@ object StreamResolver {
     ): ResolvedStream? {
         val generation = Innertube.sessionGeneration
         val key = "$generation|$videoId|$maxKbps|$codecPreference"
-        recent.snapshot()[key]?.takeIf { it.at.elapsedNow() < 20.seconds }?.let { return it.stream }
+        recent.snapshot()[key]?.takeIf { it.at.elapsedNow() < RECENT_TTL }?.let { return it.stream }
         botCheckedUntil.load()?.takeIf { it.hasNotPassedNow() }?.let { throw BotCheckException() }
         val failureKey = if (maxKbps == Int.MAX_VALUE) videoId else "$videoId|$maxKbps"
         failed.snapshot()[failureKey]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
@@ -216,6 +216,7 @@ object StreamResolver {
     private class Failed(val cause: Throwable, val at: TimeMark)
     private val failed = CowMap<String, Failed>()
     private val FAILURE_MEMORY = 30.seconds
+    private val RECENT_TTL = 10.minutes
     private val REBUILD_SPACING = 60.seconds
     private val rebuiltAt = AtomicReference<TimeMark?>(null)
     private fun remember(videoId: String, cause: Throwable) {
