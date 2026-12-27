@@ -12,6 +12,11 @@ final class MacAudioRoutes: NSObject, @unchecked Sendable {
     /// before it becomes the default, so a connection spans two callbacks.
     private var appearedAt: [AudioDeviceID: Date]
     private static let connectionWindow: TimeInterval = 15
+    /// The output just moved away from. macOS can move to the speakers before
+    /// it reports the headphones gone, so a disconnection can span two
+    /// callbacks as well.
+    private var left: (device: AudioDeviceID, at: Date)?
+    private static let disconnectionWindow: TimeInterval = 3
     private var listener: AudioObjectPropertyListenerBlock?
     private let changed: () -> Void
     private let disconnected: (() -> Void)?
@@ -41,17 +46,29 @@ final class MacAudioRoutes: NSObject, @unchecked Sendable {
     private func routeChanged() {
         noteDevices()
         let current = Self.current()
-        guard current.device != previousDevice else { return }
+        guard current.device != previousDevice else {
+            if let left, !Self.isAlive(left.device) {
+                self.left = nil
+                if Date().timeIntervalSince(left.at) < Self.disconnectionWindow { disconnected?() }
+            }
+            return
+        }
         let old = previousDevice
         previousDevice = current.device
         // Choosing another still-connected output is an ordinary route change.
         // Only a device that disappeared invalidates the listener's play intent.
-        if old != 0, Self.integer(old, kAudioDevicePropertyDeviceIsAlive) != 1 { disconnected?() }
+        left = nil
+        if old != 0 {
+            if Self.isAlive(old) { left = (old, Date()) } else { disconnected?() }
+        }
         // Only a device that has just appeared is a connection. Choosing an
         // already connected speaker from the menu must not start playback.
         if current.kind == "Bluetooth", let appeared = appearedAt[current.device],
            Date().timeIntervalSince(appeared) < Self.connectionWindow { bluetoothConnected?() }
         changed()
+    }
+    private static func isAlive(_ device: AudioDeviceID) -> Bool {
+        integer(device, kAudioDevicePropertyDeviceIsAlive) == 1
     }
     private func noteDevices() {
         let present = Set(Self.devices())

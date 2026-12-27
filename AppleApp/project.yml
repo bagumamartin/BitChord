@@ -93,6 +93,7 @@ targets:
       - sdk: JavaScriptCore.framework
       - sdk: AVKit.framework
       - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
       - sdk: CoreMotion.framework
       - sdk: MusicUnderstanding.framework
         weak: true
