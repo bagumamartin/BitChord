@@ -292591,6 +292591,130 @@
           }
         }
       }
+    },
+    "Other apps keep their sound while BitChord plays. iOS may then hide BitChord's controls on the Lock Screen and in Control Center.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andere Apps behalten ihren Ton, während BitChord spielt. iOS blendet dann möglicherweise die Steuerung von BitChord auf dem Sperrbildschirm und im Kontrollzentrum aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las demás apps conservan su sonido mientras suena BitChord. En ese caso, iOS puede ocultar los controles de BitChord en la pantalla de bloqueo y en el centro de control."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "هنگام پخش BitChord، صدای برنامه‌های دیگر قطع نمی‌شود. در این حالت ممکن است iOS کنترل‌های BitChord را در صفحه قفل و مرکز کنترل پنهان کند."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les autres apps gardent leur son pendant la lecture de BitChord. iOS peut alors masquer les commandes de BitChord sur l’écran verrouillé et dans le centre de contrôle."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "יישומים אחרים ממשיכים להשמיע צליל בזמן ש-BitChord מנגן. במצב זה iOS עשויה להסתיר את פקדי BitChord במסך הנעילה ובמרכז הבקרה."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord चलते समय दूसरे ऐप्स की आवाज़ चालू रहती है। तब iOS लॉक स्क्रीन और कंट्रोल सेंटर में BitChord के कंट्रोल छिपा सकता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aplikasi lain tetap bersuara saat BitChord memutar musik. iOS mungkin menyembunyikan kontrol BitChord di Layar Terkunci dan Pusat Kontrol."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le altre app mantengono il loro audio mentre BitChord è in riproduzione. In tal caso iOS può nascondere i controlli di BitChord nella schermata di blocco e nel Centro di Controllo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChordの再生中も、ほかのアプリの音は止まりません。その場合、ロック画面とコントロールセンターにBitChordの操作ボタンが表示されないことがあります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord가 재생되는 동안에도 다른 앱의 소리가 유지됩니다. 이 경우 iOS가 잠금 화면과 제어 센터에서 BitChord의 제어 버튼을 숨길 수 있습니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inne aplikacje zachowują dźwięk podczas odtwarzania w BitChord. iOS może wtedy ukryć sterowanie BitChord na ekranie blokady i w centrum sterowania."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os outros apps mantêm o som enquanto o BitChord toca. Nesse caso, o iOS pode ocultar os controles do BitChord na Tela Bloqueada e na Central de Controle."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звук других приложений не прерывается, пока играет BitChord. При этом iOS может скрывать элементы управления BitChord на экране блокировки и в Пункте управления."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andra appar behåller sitt ljud medan BitChord spelar. iOS kan då dölja BitChords reglage på låsskärmen och i Kontrollcenter."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แอปอื่นยังคงมีเสียงขณะ BitChord เล่นเพลง ในกรณีนี้ iOS อาจซ่อนตัวควบคุมของ BitChord บนหน้าจอล็อคและในศูนย์ควบคุม"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord çalarken diğer uygulamaların sesi kesilmez. Bu durumda iOS, Kilit Ekranı’nda ve Denetim Merkezi’nde BitChord denetimlerini gizleyebilir."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Các ứng dụng khác vẫn phát âm thanh khi BitChord đang phát. Khi đó, iOS có thể ẩn các nút điều khiển của BitChord trên Màn hình khóa và trong Trung tâm điều khiển."
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 播放時，其他 App 的聲音不會中斷。此時 iOS 可能會在鎖定畫面和控制中心隱藏 BitChord 的控制項。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 播放时，其他 App 的声音不会中断。此时 iOS 可能会在锁定屏幕和控制中心隐藏 BitChord 的控件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BitChord 播放時，其他 App 的聲音不會中斷。此時 iOS 可能會在鎖定畫面和控制中心隱藏 BitChord 的控制項。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
