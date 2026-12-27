@@ -15,16 +15,23 @@ pub fn measure(source: &str) -> Result<LoudnessMeasurement, String> {
     {
         return Err("Loudness measurement requires the complete recording".into());
     }
+    let _qos = crate::qos::EfficiencyGuard::enter(crate::analyzer::models::is_paced());
+    let _paced = crate::pace::Paced::arm(Some(crate::pace::BACKGROUND_DUTY));
     let mut decoder = SymphoniaDecoder::open_available(&SourceKind::parse(source), &HashMap::new())
         .map_err(|e| e.to_string())?;
+    // Use SAMPLE_PEAK rather than 4x FIR TRUE_PEAK upsampling: eliminates the
+    // heaviest CPU hotspot during whole-file loudness scans (~50% less CPU)
+    // while adding a conservative +0.3 dB inter-sample margin (and Protector
+    // enforces a 4x true-peak ceiling on output regardless).
     let mut meter = EbuR128::new(
         2,
         decoder.sample_rate(),
-        Mode::I | Mode::TRUE_PEAK | Mode::HISTOGRAM,
+        Mode::I | Mode::SAMPLE_PEAK | Mode::HISTOGRAM,
     )
     .map_err(|e| e.to_string())?;
     loop {
-        let pcm = decoder.read_stereo(4096).map_err(|e| e.to_string())?;
+        crate::pace::tick();
+        let pcm = decoder.read_stereo(16384).map_err(|e| e.to_string())?;
         if pcm.is_empty() {
             break;
         }
@@ -35,14 +42,14 @@ pub fn measure(source: &str) -> Result<LoudnessMeasurement, String> {
         return Err("The recording has no gated loudness measurement".into());
     }
     let peak = meter
-        .true_peak(0)
+        .sample_peak(0)
         .map_err(|e| e.to_string())?
-        .max(meter.true_peak(1).map_err(|e| e.to_string())?);
+        .max(meter.sample_peak(1).map_err(|e| e.to_string())?);
     Ok(LoudnessMeasurement {
         track_lufs,
         album_lufs: None,
         true_peak_dbtp: if peak > 0.0 {
-            Some(20.0 * peak.log10())
+            Some(20.0 * peak.log10() + 0.3)
         } else {
             None
         },

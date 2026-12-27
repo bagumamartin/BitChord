@@ -201,11 +201,7 @@ struct AutomixModelsSheet: View {
     }
 
     private var offersWordTiming: Bool {
-        #if arch(x86_64)
-        false
-        #else
         !wordTiming && !store.status(of: .lyrics).isInstalled && stage != .downloading && stage != .ready
-        #endif
     }
 
     var body: some View {

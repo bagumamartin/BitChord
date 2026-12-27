@@ -92,9 +92,18 @@ actor AnalysisTurns {
 
     /// True when the job holds the turn and has to give it back.
     private func acquire(_ id: UUID) async -> Bool {
-        if hurried.remove(id) != nil { return false }
+        let isHurried = hurried.remove(id) != nil
         guard busy else { busy = true; return true }
-        return await withCheckedContinuation { waiting.append((id, $0)) }
+        return await withCheckedContinuation { continuation in
+            // Hurried (user-facing) jobs jump to the front of the queue so they
+            // start the moment the single active turn finishes, instead of
+            // running in parallel and stacking 200%+ CPU / 1 GB+ ML buffers.
+            if isHurried {
+                waiting.insert((id, continuation), at: 0)
+            } else {
+                waiting.append((id, continuation))
+            }
+        }
     }
 
     private func release() {
@@ -106,11 +115,12 @@ actor AnalysisTurns {
         if held { release() }
     }
 
-    /// Lets a job run now, beside whatever has the turn. For a short one that
-    /// the listener is waiting on; the queue ahead of it can be most of a minute.
+    /// Prioritizes a user-facing job to the front of the turn queue so it runs
+    /// immediately next without overlapping the active heavy ML/CPU job.
     func hurry(_ id: UUID) {
         if let index = waiting.firstIndex(where: { $0.id == id }) {
-            waiting.remove(at: index).turn.resume(returning: false)
+            let item = waiting.remove(at: index)
+            waiting.insert(item, at: 0)
         } else {
             // A job given up before it asked leaves its name behind.
             if hurried.count > 32 { hurried.removeAll() }

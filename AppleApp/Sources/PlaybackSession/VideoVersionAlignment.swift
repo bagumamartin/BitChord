@@ -138,7 +138,7 @@ actor VideoVersionAlignment {
             ), about: songId)
             let started = Date()
             let analysisWork = Task.detached(priority: urgent ? .userInitiated : .utility) {
-                await VideoAlignmentWorker.shared.align(song: songPath, video: videoAudio.path, turn: turn)
+                await VideoAlignmentWorker.shared.align(song: songPath, video: videoAudio.path, turn: turn, urgent: urgent)
             }
             let outcome = await withTaskCancellationHandler {
                 await analysisWork.value
@@ -220,8 +220,28 @@ actor VideoVersionAlignment {
             do { try FileManager.default.copyItem(atPath: cached, toPath: destination.path); return }
             catch { /* Cache eviction can race the copy; fetch normally. */ }
         }
-        let stream = try await InnertubeStreamResolver.shared.resolve(videoId: videoId,
-            codecPreference: PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO"))
+        // Audio-timeline alignment only needs low-rate onset/chroma features
+        // (11 kHz mono): prefer a <=64 kbps audio stream (~4x smaller/faster
+        // download with zero effect on video picture quality) and fall back to
+        // an uncapped audio stream if the video has no low-bitrate rendition.
+        let codecPref = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
+        let stream = try await {
+            do {
+                return try await InnertubeStreamResolver.shared.resolve(
+                    videoId: videoId,
+                    maxKbps: 64,
+                    codecPreference: codecPref
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return try await InnertubeStreamResolver.shared.resolve(
+                    videoId: videoId,
+                    maxKbps: Int(Int32.max),
+                    codecPreference: codecPref
+                )
+            }
+        }()
         guard let url = URL(string: stream.url) else { throw URLError(.badURL) }
         let started = Date()
         try await VideoAudioDownloader.download(source: url, headers: stream.headers, to: destination)
@@ -238,8 +258,14 @@ private actor VideoAlignmentWorker {
         case unreadable
         case measured(PictureMapRec?)
     }
-    func align(song: String, video: String, turn: UUID) async -> Outcome {
+    func align(song: String, video: String, turn: UUID, urgent: Bool) async -> Outcome {
         guard !Task.isCancelled else { return .unreadable }
+        // Urgent alignment (~0.4 s, ~15 MB pure Rust onset math, no ML models)
+        // runs immediately so the listener never waits 15-20 s behind an
+        // in-flight Automix plan before the music video appears.
+        if urgent {
+            do { return .measured(try mapPicture(songPath: song, videoPath: video)) } catch { return .unreadable }
+        }
         return await AnalysisTurns.take(id: turn) {
             guard !Task.isCancelled else { return .unreadable }
             do { return .measured(try mapPicture(songPath: song, videoPath: video)) } catch { return .unreadable }

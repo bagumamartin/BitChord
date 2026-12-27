@@ -27,6 +27,8 @@ extension PlaybackController {
         // map whenever a new lookup begins.
         lyricsProviderStates = [:]
         lyricsProviderResults = [:]
+        lyricsAllSourcesLoaded = false
+        deferredForegroundLyricsAlignment = false
         lyricsProviderChoice = Self.storedProviderChoice(for: entry.id)
         // Cleared rather than set: a new track has not been looked up yet, and a
         // stale "there are none" from the previous one would say so about this
@@ -52,7 +54,16 @@ extension PlaybackController {
             return
         }
         if showPreparedLyrics(for: entry, generation: requestGeneration) { return }
-        openLyrics(for: entry)
+        // In the background on iOS (screen off / another app in front), defer
+        // network lyrics lookups until the listener returns to the app. Local
+        // embedded tags remain free to read.
+        if MusicUnderstandingAnalyzer.isBackgrounded, localPath == nil {
+            lyricsLoading = false
+            return
+        }
+        // Do not speculatively decode or run Core ML (`openLyrics`) before
+        // fetched lyrics arrive — the track may already have complete
+        // syllable/word timings or no lyrics at all.
         let asked = Date()
         lyricsLoading = true
         // Compare provider timelines with the decoded audio that is playing.
@@ -174,8 +185,9 @@ extension PlaybackController {
     }
 
     /// Times the words in the background against the song itself. The fetched
-    /// text stays the authority. With the word timing model, a lyric that came
-    /// with word times is checked too: providers often time another edition.
+    /// text stays the authority. Already word/syllable-aligned lyrics are used
+    /// directly without decoding or reprocessing audio unless the listener
+    /// explicitly asks to re-align.
     func alignFetchedLyricsIfNeeded(
         _ lines: [LyricLineDto],
         for entry: QueueEntry,
@@ -183,14 +195,48 @@ extension PlaybackController {
         allowPermissionRequest: Bool = false,
         useCache: Bool = true
     ) {
+        // Respect Word Timing off across every alignment backend (Core ML,
+        // Apple SpeechTranscriber, and SFSpeechRecognizer). Only an explicit
+        // manual retry (`allowPermissionRequest`) runs when switched off.
+        guard LyricModelFile.wanted || allowPermissionRequest else {
+            lyricsAlignmentState = .idle
+            return
+        }
+        let trackDuration = duration > 0 ? duration : entry.durationSeconds
+        let missingWords = lines.contains(where: LyricsAudioAligner.needsWords)
+        // If the provider already supplied complete word/syllable timings, do
+        // not decode audio or re-run the model — display and cache directly.
+        if !missingWords && !allowPermissionRequest {
+            lyricsAlignmentState = .complete
+            if trackDuration > 0 {
+                let cacheKey = LyricsAlignmentCache.key(
+                    trackId: entry.id, provider: lyricsSourceLabel, durationSeconds: trackDuration, lines: lines
+                )
+                LyricsAlignmentCache.insert(lines, for: cacheKey)
+                LyricsAlignmentCache.finish(
+                    .init(label: lyricsSourceLabel, seconds: trackDuration, coverage: .init(timed: 0, total: 0), lines: lines),
+                    for: entry.id, settings: Self.lyricsSettings(for: entry.id)
+                )
+            }
+            return
+        }
+        // Defer automatic local alignment while backgrounded or under Battery
+        // Saver so playback stays cool and light.
+        if !allowPermissionRequest,
+           (MusicUnderstandingAnalyzer.isBackgrounded || AnalysisResourceGovernor.shared.isBatterySaverActive) {
+            if MusicUnderstandingAnalyzer.isBackgrounded {
+                deferredForegroundLyricsAlignment = true
+            }
+            lyricsAlignmentState = .idle
+            return
+        }
         guard lines.contains(where: {
-            LyricsAudioAligner.needsWords($0) || (LyricModelFile.compiled != nil && !$0.isGap)
+            LyricsAudioAligner.needsWords($0) || (allowPermissionRequest && LyricModelFile.compiled != nil && !$0.isGap)
         }),
               let source = loadedSourcePath,
               !source.isEmpty
         else { lyricsAlignmentState = .idle; return }
 
-        let trackDuration = duration > 0 ? duration : entry.durationSeconds
         guard trackDuration > 0 else { lyricsAlignmentState = .audioUnavailable; return }
         let cacheKey = LyricsAlignmentCache.key(
             trackId: entry.id, provider: lyricsSourceLabel, durationSeconds: trackDuration, lines: lines
@@ -211,6 +257,21 @@ extension PlaybackController {
         lyricsAligning = true
         lyricsAlignmentState = .analyzing
         lyricsAlignmentTask = Task { @MainActor [weak self] in
+            if !allowPermissionRequest {
+                // Wait briefly so rapid skips never load Core ML (~700 MB) for
+                // tracks the listener immediately skips past, and never stack
+                // on top of an active Automix transition or music video load.
+                try? await Task.sleep(for: .seconds(3))
+                while let self, !Task.isCancelled,
+                      self.smartMixInProgress || VideoPlayback.shared.isLoading {
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      self.current?.id == entry.id,
+                      self.lyricsRequestGeneration == requestGeneration
+                else { return }
+            }
             let coverage = await LyricsAudioAligner.align(
                 lines: lines,
                 song: entry.id,

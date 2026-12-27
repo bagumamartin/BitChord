@@ -836,31 +836,31 @@ impl MixerState {
     /// mixer loop pass, playing or paused; never blocks on the lock (a read
     /// in flight costs one skipped pass) and allocates only when the pair of
     /// sources changed.
-    pub(super) fn publish_mix_state(&self) {
+    pub(super) fn publish_mix_state(&self) -> bool {
         let mut cell = match self.mix_cell.inner.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::WouldBlock) => return false,
         };
         let Some(transition) = self.transition.as_ref() else {
             cell.active = false;
-            return;
+            return true;
         };
         // A same-track source swap is not a queue advance: the mix view and
         // the scrubber's blend clock have nothing to show for it. Arming is
         // not running either — the blend has not started sounding yet.
         if transition.swap || transition.phase != Phase::Fading {
             cell.active = false;
-            return;
+            return true;
         }
         let Some((progress, span_seconds)) = self.blend_progress() else {
             cell.active = false;
-            return;
+            return true;
         };
         let (Some(outgoing), Some(incoming)) = (self.current.as_ref(), self.incoming.as_ref())
         else {
             cell.active = false;
-            return;
+            return true;
         };
         let buffered_s =
             self.buffered_frames.load(Ordering::Relaxed) as f64 / self.device_rate.max(1) as f64;
@@ -887,5 +887,6 @@ impl MixerState {
         if cell.incoming_source != incoming.info.source {
             cell.incoming_source = incoming.info.source.clone();
         }
+        true
     }
 }

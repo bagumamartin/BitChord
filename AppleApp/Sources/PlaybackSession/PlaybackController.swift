@@ -154,7 +154,12 @@ final class PlaybackController {
 
     let engine = PlayerEngine()
 
-    var state: PlaybackState = .stopped { didSet { marks.follow(current?.id, state) } }
+    var state: PlaybackState = .stopped {
+        didSet {
+            marks.follow(current?.id, state)
+            if state != oldValue { reschedulePositionTimer() }
+        }
+    }
     var current: QueueEntry? { didSet { marks.follow(current?.id, state) } }
     /// Which row or card is the song in the player. Lists read this rather than
     /// `current`, which would redraw every one of them on each change.
@@ -367,7 +372,13 @@ final class PlaybackController {
     @ObservationIgnored var autoplayRefresh = AutoplayRefreshState()
     @ObservationIgnored var queueEditRevision: UInt64 = 0
     /// Open views that show the engine's moving figures.
-    @ObservationIgnored var liveStatsReaders = 0
+    @ObservationIgnored var liveStatsReaders = 0 {
+        didSet {
+            if (oldValue > 0) != (liveStatsReaders > 0) {
+                reschedulePositionTimer()
+            }
+        }
+    }
     @ObservationIgnored private var listeningTicks = 0
     @ObservationIgnored private var listeningTickId: String?
     /// Multi-selection state for the queue UI. Owned here so scrolling never
@@ -487,7 +498,13 @@ final class PlaybackController {
     /// Marker on the progress bar while a planned Automix window is known.
     var smartTransitionWindow: TransitionWindow?
     /// True during a real Automix (not a plain equal-power fallback).
-    var smartMixInProgress = false
+    var smartMixInProgress = false {
+        didSet {
+            if smartMixInProgress != oldValue {
+                reschedulePositionTimer()
+            }
+        }
+    }
     /// The running blend, or the next planned one, for the mix view. Kept up
     /// to date only while the view asks for it (`setMixViewWanted`).
     var mixView: MixTransitionView?
@@ -678,6 +695,29 @@ final class PlaybackController {
     /// Invalidates an in-flight audio-session reactivation when another
     /// transport command arrives before it finishes.
     var resumeGeneration: UInt64 = 0
+    /// In-flight track resolution/buffering task; cancelled immediately on a
+    /// subsequent skip/back so abandoned streams never keep downloading.
+    @ObservationIgnored var loadTrackTask: Task<Void, Never>?
+    /// Coalesces rapid consecutive Next/Previous taps (within 0.70 s) so
+    /// intermediate skipped tracks never trigger network resolution, buffering,
+    /// lyrics, Canvas, Autoplay, or Automix work.
+    @ObservationIgnored var pendingSkipCommitTask: Task<Void, Never>?
+    /// Holds non-critical post-load enrichment (Canvas, quality upgrades,
+    /// next-track prefetch/Automix, Smart Sequencing) during rapid track
+    /// browsing so rejected songs do not trigger heavy background pipelines.
+    @ObservationIgnored var postLoadEnrichmentTask: Task<Void, Never>?
+    @ObservationIgnored var canvasLookupTask: Task<Void, Never>?
+    @ObservationIgnored var canvasRetryTask: Task<Void, Never>?
+    /// Monotonic uptime of the last manual Next/Previous track change.
+    @ObservationIgnored var lastManualSkipAt: TimeInterval = -.infinity
+    /// Records whether a skip requested a forced Autoplay refresh that was
+    /// deferred until the listener settles on a track.
+    @ObservationIgnored var pendingSkippedAutoplayRefresh = false
+    /// Coalesces rapid consecutive seek / Lock Screen scrub events so the
+    /// audio ring and decoder are not flushed on every scrub tick.
+    @ObservationIgnored var pendingSeekTask: Task<Void, Never>?
+    @ObservationIgnored var pendingSeekQueueSyncTask: Task<Void, Never>?
+    @ObservationIgnored var lastEngineSeekAt: TimeInterval = -.infinity
 #if os(iOS)
     @ObservationIgnored var playbackStartTask: Task<Void, Never>?
 #endif
@@ -940,78 +980,199 @@ final class PlaybackController {
                 throw error
             }
         }
-        defer { positionTimer?.tolerance = 0.03 }
-        positionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                for event in drainTechnicalEvents() { self.debugLog.record(event) }
-                #if os(macOS)
-                // Runs before the casting guard so DAC volume also leaves when
-                // a cast session starts mid-bit-perfect.
-                self.updateDacVolumeActivity()
-                #endif
-                // A receiver keeps its own clock; the engine here is stopped.
-                guard !CastManager.shared.isCasting else { return }
-                self.pollStreamRecovery()
-                if self.racingLossless && !QualityUpgrade.isRacing(self.current?.id) {
-                    self.racingLossless = false
-                }
-                guard self.state == .playing else { return }
-                // Load/handoff snapshots precede the first rendered chunk. Refresh
-                // engine evidence as playback changes; do not display that stale snapshot.
-                if self.dolbyRenderer == nil {
-                    let latest = self.engine.nerdStats()
-                    // Buffer depth and gain move on every tick, and whoever
-                    // shows the quality would redraw with them.
-                    if self.liveStatsReaders > 0 ? self.nerd != latest : !latest.soundsLike(self.nerd) {
-                        self.nerd = latest
-                        self.republishPresenceIfQualityChanged()
-                    }
-                }
-                self.position = self.playbackPosition
-                self.positionSampledAt = Date()
-                self.nowPlaying.follow(position: self.position, rate: self.playbackRate)
-                if let sample = self.pendingPlaybackLatency,
-                   sample.entryID == self.current?.id,
-                   let resolvedAt = sample.resolvedAt,
-                   let firstBufferAt = sample.firstBufferAt,
-                   self.position > sample.initialPosition + 0.01 {
-                    let audibleAt = ProcessInfo.processInfo.systemUptime
-                    let summary = String(
-                        format: "latency: tap→resolved %.0fms, →first buffer %.0fms, →first audible %.0fms (%@, %@)",
-                        (resolvedAt - sample.startedAt) * 1_000,
-                        (firstBufferAt - sample.startedAt) * 1_000,
-                        (audibleAt - sample.startedAt) * 1_000,
-                        sample.cacheState as NSString,
-                        sample.client as NSString
-                    )
-                    PlaybackDebugLog.shared.record(summary, about: sample.entryID)
-                    self.pendingPlaybackLatency = nil
-                }
-                // The periodic output-health NSLog that used to sit here is
-                // gone: every figure it carried — buffered frames, silent
-                // callbacks, rebuilds, xruns and the output peak — is on the
-                // Audio Pipeline sheet, live and without a console. It was the
-                // loudest thing in the log, five lines a second after every
-                // load, and it answered its question.
-                self.tickSleep()
-                self.tickScrobble()
-                self.tickHistory()
-                self.listeningTicks += 1
-                if self.listeningTicks >= 4 || self.current?.id != self.listeningTickId {
-                    self.listeningTicks = 0
-                    self.listeningTickId = self.current?.id
-                    self.tickListening()
-                }
-                self.bestPartPositionDidUpdate()
-                self.feedAnalysisGovernor()
-                if Date().timeIntervalSince(self.lastPersistAt) >= 4 {
-                    self.lastPersistAt = Date()
-                    // Every change of the queue saves itself; only the place in
-                    // the song moves on its own.
-                    self.persistPosition()
-                }
+        reschedulePositionTimer()
+    }
+
+    /// True while the app is backgrounded on iOS. Controls timer cadence and
+    /// foreground-only work.
+    @ObservationIgnored private var isSceneBackgrounded = false
+    /// Records work deferred while backgrounded so returning to the foreground
+    /// resumes it promptly instead of stranding the current track.
+    @ObservationIgnored var deferredForegroundLyricsAlignment = false
+    @ObservationIgnored var deferredForegroundAutomix = false
+    /// Tracks whether the manual lyrics provider picker already fetched all
+    /// providers for the current `lyricsRequestGeneration`.
+    @ObservationIgnored var lyricsAllSourcesLoaded = false
+
+    /// Cancels every in-flight track-scoped network, decoding, lyrics, Canvas,
+    /// quality-upgrade, region, and Automix preparation task so rapid skipping
+    /// or backing never stacks concurrent pipelines.
+    func cancelInFlightTrackWork(keepPendingSkip: Bool = false) {
+        if !keepPendingSkip {
+            pendingSkipCommitTask?.cancel()
+            pendingSkipCommitTask = nil
+        }
+        pendingSeekTask?.cancel()
+        pendingSeekTask = nil
+        pendingSeekQueueSyncTask?.cancel()
+        pendingSeekQueueSyncTask = nil
+        loadTrackTask?.cancel()
+        loadTrackTask = nil
+        postLoadEnrichmentTask?.cancel()
+        postLoadEnrichmentTask = nil
+        canvasLookupTask?.cancel()
+        canvasLookupTask = nil
+        canvasRetryTask?.cancel()
+        canvasRetryTask = nil
+        qualityUpgradeTask?.cancel()
+        qualityUpgradeTask = nil
+        upgradeFor = nil
+        racingLossless = false
+        nextPreparationTask?.cancel()
+        nextPreparationTask = nil
+        urlPrefetchTask?.cancel()
+        urlPrefetchTask = nil
+        urlPrefetchFingerprint = nil
+        sequencingTask?.cancel()
+        sequencingTask = nil
+        durationRepairTask?.cancel()
+        durationRepairTask = nil
+        lyricsAlignmentTask?.cancel()
+        lyricsAlignmentTask = nil
+        lyricsAligning = false
+        lyricsAheadTask?.cancel()
+        lyricsAheadTask = nil
+        LyricsBridge.shared.cancelCurrent()
+        LyricsBridge.shared.cancelAhead()
+        for task in regionTasks.values { task.cancel() }
+        regionTasks.removeAll()
+    }
+
+    func handleBackgroundTransition() {
+        #if os(iOS)
+        isSceneBackgrounded = true
+        #endif
+        urlPrefetchTask?.cancel()
+        urlPrefetchTask = nil
+        urlPrefetchFingerprint = nil
+        lyricsAheadTask?.cancel()
+        lyricsAheadTask = nil
+        reschedulePositionTimer()
+    }
+
+    func handleForegroundTransition() {
+        #if os(iOS)
+        isSceneBackgrounded = false
+        #endif
+        reschedulePositionTimer()
+        if let entry = current {
+            // If playback moved to a new track while the screen was off, fetch
+            // its lyrics now that the listener is back in the app.
+            if !attemptedLyrics, !lyricsLoading {
+                fetchLyrics(for: entry)
+            } else if deferredForegroundLyricsAlignment {
+                deferredForegroundLyricsAlignment = false
+                alignFetchedLyricsIfNeeded(lyrics, for: entry, requestGeneration: lyricsRequestGeneration)
             }
+        }
+        if deferredForegroundAutomix {
+            deferredForegroundAutomix = false
+            syncEngineQueueNext()
+        }
+        if state == .playing {
+            scheduleLoudnessMeasurement()
+        }
+    }
+
+    /// Adapts the main-actor timer cadence to playback and visibility:
+    /// - Foreground playing during active Automix or open Pipeline live stats:
+    ///   4 Hz (0.25 s) for responsive blend progress and meters.
+    /// - Steady foreground playing: 1 Hz (1.0 s) — scrubbers and timestamps
+    ///   update on whole seconds while Core Animation lyrics and AVPlayer video
+    ///   extrapolate smoothly from `livePosition(at:)`, cutting main-thread
+    ///   wakeups, UniFFI calls, and CoreAudio HAL queries by 4×.
+    /// - Background playing (iOS) / buffering / pending recovery: 1 Hz (0.25 s tolerance).
+    /// - Paused / stopped: stopped (0 Hz) — zero background/idle timer wakeups.
+    func reschedulePositionTimer() {
+        guard started else { return }
+        let needsTimer = state == .playing
+            || state == .buffering
+            || deferredNetworkRecovery != nil
+        guard needsTimer else {
+            positionTimer?.invalidate()
+            positionTimer = nil
+            return
+        }
+        let needsFastTick = state == .playing
+            && !isSceneBackgrounded
+            && (smartMixInProgress || liveStatsReaders > 0)
+        let interval: TimeInterval = needsFastTick ? 0.25 : 1.0
+        if let existing = positionTimer, abs(existing.timeInterval - interval) < 0.01 {
+            return
+        }
+        positionTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.onPositionTimerTick(interval: interval)
+            }
+        }
+        timer.tolerance = isSceneBackgrounded ? 0.25 : (interval >= 1.0 ? 0.05 : 0.03)
+        positionTimer = timer
+    }
+
+    private func onPositionTimerTick(interval: TimeInterval) {
+        for event in drainTechnicalEvents() { debugLog.record(event) }
+        #if os(macOS)
+        // Runs before the casting guard so DAC volume also leaves when
+        // a cast session starts mid-bit-perfect.
+        updateDacVolumeActivity()
+        #endif
+        // A receiver keeps its own clock; the engine here is stopped.
+        guard !CastManager.shared.isCasting else { return }
+        pollStreamRecovery()
+        if racingLossless && !QualityUpgrade.isRacing(current?.id) {
+            racingLossless = false
+        }
+        guard state == .playing else { return }
+        // In iOS background, skip frequent UniFFI stats reads and UI-only
+        // updates; keep playback clock, scrobble, sleep, and history accurate.
+        if !isSceneBackgrounded, dolbyRenderer == nil {
+            let latest = engine.nerdStats()
+            // Buffer depth and gain move on every tick, and whoever
+            // shows the quality would redraw with them.
+            if liveStatsReaders > 0 ? nerd != latest : !latest.soundsLike(nerd) {
+                nerd = latest
+                republishPresenceIfQualityChanged()
+            }
+        }
+        position = playbackPosition
+        positionSampledAt = Date()
+        nowPlaying.follow(position: position, rate: playbackRate)
+        if let sample = pendingPlaybackLatency,
+           sample.entryID == current?.id,
+           let resolvedAt = sample.resolvedAt,
+           let firstBufferAt = sample.firstBufferAt,
+           position > sample.initialPosition + 0.01 {
+            let audibleAt = ProcessInfo.processInfo.systemUptime
+            let summary = String(
+                format: "latency: tap→resolved %.0fms, →first buffer %.0fms, →first audible %.0fms (%@, %@)",
+                (resolvedAt - sample.startedAt) * 1_000,
+                (firstBufferAt - sample.startedAt) * 1_000,
+                (audibleAt - sample.startedAt) * 1_000,
+                sample.cacheState as NSString,
+                sample.client as NSString
+            )
+            PlaybackDebugLog.shared.record(summary, about: sample.entryID)
+            pendingPlaybackLatency = nil
+        }
+        tickSleep()
+        tickScrobble()
+        tickHistory()
+        listeningTicks += interval >= 1.0 ? 4 : 1
+        if listeningTicks >= 4 || current?.id != listeningTickId {
+            listeningTicks = 0
+            listeningTickId = current?.id
+            tickListening()
+        }
+        if !isSceneBackgrounded {
+            bestPartPositionDidUpdate()
+            feedAnalysisGovernor()
+        }
+        if Date().timeIntervalSince(lastPersistAt) >= 4 {
+            lastPersistAt = Date()
+            // Every change of the queue saves itself; only the place in
+            // the song moves on its own.
+            persistPosition()
         }
     }
 
@@ -1244,6 +1405,8 @@ final class PlaybackController {
 
     /// When [position] was last read from the engine. See [livePosition].
     @ObservationIgnored var positionSampledAt = Date.distantPast
+    @ObservationIgnored var persistSessionTask: Task<Void, Never>?
+    @ObservationIgnored var lastPersistedContext: String?
     /// The engine advances source time at this rate between position polls.
     var playbackRate = 1.0
     /// Independent pitch shift in semitones, −12…+12. 0 = neutral.
@@ -1276,7 +1439,7 @@ final class PlaybackController {
     /// source already returned, so tapping it applies them from memory instead
     /// of asking again. Keyed by source name.
     var lyricsProviderStates: [String: LyricsSourceState] = [:]
-    var lyricsProviderResults: [String: [LyricLineDto]] = [:]
+    @ObservationIgnored var lyricsProviderResults: [String: [LyricLineDto]] = [:]
     /// The provider the listener chose for this track, remembered across
     /// fetches and across devices (iCloud key-value store). When the race's
     /// winner and the choice both have lines, the choice wins.

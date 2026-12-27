@@ -82,6 +82,15 @@ extension PlaybackController {
             let gate = loadSubmissionGate
             let usesDolby = dolbyRenderer != nil
             // Reflect intent immediately so a second tap cancels this resume.
+            // Reset stream-recovery progress tracking so resuming after a long
+            // pause (>12 s while the timer was stopped) never trips a false
+            // stall reload on the first tick.
+            _ = streamRecovery.observe(
+                position: playbackPosition,
+                now: ProcessInfo.processInfo.systemUptime,
+                playing: false,
+                bufferedFrames: 0
+            )
             state = .playing
             pauseCause = .none
             let engine = self.engine
@@ -213,12 +222,20 @@ extension PlaybackController {
         dolbyRenderer?.pause()
         positionSampledAt = Date()
         state = .paused
+        _ = streamRecovery.observe(
+            position: position,
+            now: ProcessInfo.processInfo.systemUptime,
+            playing: false,
+            bufferedFrames: 0
+        )
         VideoPlayback.shared.transportClockChanged()
         #if os(macOS)
+        updateDacVolumeActivity()
         Task { await HeadphoneRouting.shared.releaseWhenIdle() }
         #endif
         try? engine.pause()
         if loading {
+            cancelInFlightTrackWork()
             playGeneration &+= 1
             dolbyRenderer?.stop()
             dolbyRenderer = nil
@@ -284,19 +301,152 @@ extension PlaybackController {
         } else {
             return
         }
-        // The upcoming track is armed while its predecessor plays
-        // (syncEngineQueueNext), so a skip promotes it instantly instead of
-        // re-resolving it over the network. Falls through to a full load
-        // when nothing is armed.
-        if trySkipToArmed(target) {
-            if userInitiated {
-                maybeAutoplay(force: true)
-            } else {
-                maybeAutoplay(lowWaterRefill: true)
-            }
+        if userInitiated {
+            navigateManually(to: target, allowArmedSkip: true, refreshAutoplay: true)
             return
         }
-        loadCurrent(target, refreshAutoplay: userInitiated)
+        // The upcoming track is armed while its predecessor plays
+        // (syncEngineQueueNext), so an automatic advance promotes it instantly
+        // instead of re-resolving it over the network.
+        if trySkipToArmed(target) {
+            maybeAutoplay(lowWaterRefill: true)
+            return
+        }
+        loadCurrent(target, refreshAutoplay: false, preserveAudioOutput: true)
+    }
+
+    /// Handles manual Next / Previous track changes with burst coalescing:
+    /// - First tap after calm playback executes immediately (0 ms delay).
+    /// - Consecutive rapid taps within 0.70 s update the UI selection at once,
+    ///   cancel all in-flight network/decode/lyrics/Canvas/Automix work, and
+    ///   debounce the actual stream load by 250 ms so intermediate skipped
+    ///   tracks consume zero CPU, memory, or network data.
+    private func navigateManually(to target: Int, allowArmedSkip: Bool, refreshAutoplay: Bool) {
+        guard queue.indices.contains(target) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let isBurst = (now - lastManualSkipAt) < 0.70 || pendingSkipCommitTask != nil
+        lastManualSkipAt = now
+        let inBackground = MusicUnderstandingAnalyzer.isBackgrounded
+
+        if !isBurst {
+            if allowArmedSkip {
+                pendingSkippedAutoplayRefresh = refreshAutoplay
+                if trySkipToArmed(target) { return }
+                pendingSkippedAutoplayRefresh = false
+            }
+            // In iOS background (Lock Screen / AirPods / CarPlay), keep
+            // RemoteIO running silently across the load so iOS never suspends
+            // the app while resolving the skipped track.
+            loadCurrent(target, refreshAutoplay: refreshAutoplay, preserveAudioOutput: inBackground)
+            return
+        }
+
+        // Sustained rapid skipping/backing: flip visible selection immediately
+        // and cancel all stale heavy work, then commit only the track the
+        // listener settles on after 250 ms.
+        cancelInFlightTrackWork()
+        playGeneration &+= 1
+        let generation = playGeneration
+        resumeGeneration &+= 1
+        dolbyRenderer?.stop()
+        dolbyRenderer = nil
+        let stoppingEngine = engine
+        if inBackground {
+            // Keep iOS RemoteIO alive silently across the 250 ms coalesce
+            // window while clearing active/incoming/pending voices.
+            loadSubmissionGate.advance(to: generation) { try? stoppingEngine.clearVoices() }
+        } else {
+            try? engine.pause()
+            loadSubmissionGate.advance(to: generation) { try? stoppingEngine.stop() }
+        }
+
+        let entry = queue[target]
+        // Gate VideoPlayback BEFORE updating `current` so intermediate skipped
+        // tracks never trigger video searches, AVPlayer creation, or Rust
+        // `map_picture` alignments during rapid skipping/backing.
+        VideoPlayback.shared.beginSourceResolution(entry.videoId)
+        VideoPlayback.shared.endOutgoingDeck()
+        playingIndex = target
+        current = entry
+        historyVideoID = youtubeVideoID(for: entry)
+        position = 0
+        duration = entry.durationSeconds
+        lastError = nil
+        state = .buffering
+        loadingGeneration = generation
+        engineLoadedId = nil
+        loadedSourcePath = nil
+        loadedSourceHeaders = [:]
+        sourceHeadersByPath.removeAll(keepingCapacity: true)
+        smartMixInProgress = false
+        smartTransitionWindow = nil
+        pendingAutomixPlan = nil
+        deferredForegroundAutomix = false
+        mixFadeUntil = nil
+        automixCueSeconds = nil
+        lyrics = []
+        lyricsSourceLabel = nil
+        lyricsLoading = false
+        attemptedLyrics = false
+        canvasURL = nil
+        canvasFallbackURL = nil
+        canvasSquareURL = nil
+        canvasBackdropURL = nil
+        canvasSource = nil
+        // Publish title/artist to Lock Screen immediately without fetching
+        // throwaway thumbnail artwork for intermediate skipped tracks.
+        nowPlaying.update(
+            id: entry.id, title: entry.title, artist: entry.artist,
+            duration: entry.durationSeconds, artworkData: entry.artworkData,
+            thumbnailUrl: nil, isPlaying: false, position: 0,
+            isExplicit: entry.isExplicit
+        )
+        nowPlaying.updateCommands(
+            canNext: playingIndex + 1 < queue.count || repeatMode == .all,
+            canPrevious: true,
+            canSeek: false
+        )
+
+        #if os(iOS)
+        // Hold a short background assertion while coalescing Lock Screen skips
+        // so iOS cannot suspend the app during the 250 ms settle window.
+        final class SkipBurstTaskBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var id: UIBackgroundTaskIdentifier = .invalid
+            func set(_ next: UIBackgroundTaskIdentifier) {
+                lock.lock(); id = next; lock.unlock()
+            }
+            func end() {
+                lock.lock(); let current = id; id = .invalid; lock.unlock()
+                guard current != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(current)
+            }
+        }
+        let burstBgBox = SkipBurstTaskBox()
+        if inBackground {
+            burstBgBox.set(UIApplication.shared.beginBackgroundTask(withName: "BitChord.SkipBurst") {
+                burstBgBox.end()
+            })
+        }
+        #endif
+
+        pendingSkipCommitTask = Task { @MainActor [weak self] in
+            #if os(iOS)
+            defer { burstBgBox.end() }
+            #endif
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.playGeneration == generation else { return }
+            self.pendingSkipCommitTask = nil
+            self.loadCurrent(
+                target,
+                refreshAutoplay: refreshAutoplay,
+                preserveAudioOutput: MusicUnderstandingAnalyzer.isBackgrounded
+            )
+        }
     }
 
     /// Promotes the engine's armed successor when it is the requested queue
@@ -337,8 +487,10 @@ extension PlaybackController {
             loadCurrent(target, refreshAutoplay: false)
             return true
         }
-        // Promoting an armed successor is a new selection too. Invalidate
-        // outgoing loads/upgrades just as the full load path does.
+        // Promoting an armed successor is a new selection too. Cancel stale
+        // per-track tasks and invalidate outgoing loads/upgrades just as the
+        // full load path does.
+        cancelInFlightTrackWork()
         playGeneration &+= 1
         resumeGeneration &+= 1
         loadSubmissionGate.invalidate(to: playGeneration)
@@ -357,16 +509,16 @@ extension PlaybackController {
 
     func previous() {
         noteLocalIntent()
-        if position > Self.backRestartsAfter {
+        if position > Self.backRestartsAfter && pendingSkipCommitTask == nil {
             seek(to: 0)
             return
         }
         if playingIndex > 0 {
-            loadCurrent(playingIndex - 1)
+            navigateManually(to: playingIndex - 1, allowArmedSkip: false, refreshAutoplay: false)
         } else if prependPreviousContextEntry() {
-            loadCurrent(0)
+            navigateManually(to: 0, allowArmedSkip: false, refreshAutoplay: false)
         } else if repeatMode == .all, queue.count > 1 {
-            loadCurrent(queue.count - 1)
+            navigateManually(to: queue.count - 1, allowArmedSkip: false, refreshAutoplay: false)
         } else {
             seek(to: 0)
         }
@@ -433,15 +585,63 @@ extension PlaybackController {
             PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(position))
             PlaybackTrackerBridge.shared.onPlaying(videoId: id)
         }
-        if let dolbyRenderer { dolbyRenderer.seek(seconds) } else { engine.seek(seconds: seconds) }
-        nowPlaying.update(position: seconds)
+        // Update visible playhead and Lock Screen position immediately, and
+        // reset stream-recovery progress so seeking never trips a false stall.
         position = seconds
         positionSampledAt = Date()
-        bestPartPositionDidUpdate()
-        VideoPlayback.shared.transportClockChanged()
-        // Seeking can abandon the mixer's armed incoming voice. Re-arm the
-        // already-local loop so the next EOS does not fall back to a cold load.
-        if repeatMode == .one { syncEngineQueueNext() }
+        nowPlaying.update(position: seconds)
+        _ = streamRecovery.observe(
+            position: seconds,
+            now: ProcessInfo.processInfo.systemUptime,
+            playing: false,
+            bufferedFrames: 0
+        )
+
+        let generation = playGeneration
+        let now = ProcessInfo.processInfo.systemUptime
+        let commitSeek: (Double) -> Void = { [weak self] targetSeconds in
+            guard let self, self.playGeneration == generation,
+                  self.engineLoadedId == self.current?.id, self.engineLoadedId != nil else { return }
+            self.lastEngineSeekAt = ProcessInfo.processInfo.systemUptime
+            if let dolbyRenderer = self.dolbyRenderer {
+                dolbyRenderer.seek(targetSeconds)
+            } else {
+                self.engine.seek(seconds: targetSeconds)
+            }
+            if !MusicUnderstandingAnalyzer.isBackgrounded || VideoPlayback.shared.pictureInPictureActive {
+                self.bestPartPositionDidUpdate()
+                VideoPlayback.shared.transportClockChanged()
+            }
+            // Seeking can abandon the mixer's armed incoming voice. Debounce
+            // re-arming the repeat-one loop so scrubbing never restarts
+            // preparation on every drag tick.
+            if self.repeatMode == .one {
+                self.pendingSeekQueueSyncTask?.cancel()
+                self.pendingSeekQueueSyncTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                    guard let self, !Task.isCancelled, self.playGeneration == generation,
+                          self.repeatMode == .one else { return }
+                    self.pendingSeekQueueSyncTask = nil
+                    self.syncEngineQueueNext()
+                }
+            }
+        }
+
+        // First seek dispatches immediately (0 ms feel). Rapid consecutive
+        // seeks within 80 ms (e.g., Lock Screen scrubber drags) coalesce so
+        // the audio ring and decoder aren't flushed repeatedly.
+        pendingSeekTask?.cancel()
+        if (now - lastEngineSeekAt) >= 0.08 {
+            pendingSeekTask = nil
+            commitSeek(seconds)
+        } else {
+            pendingSeekTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.pendingSeekTask = nil
+                commitSeek(seconds)
+            }
+        }
     }
 
     func removeFromQueue(at offsets: IndexSet) {

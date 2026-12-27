@@ -124,6 +124,7 @@ pub fn map(song: &[f32], video: &[f32]) -> Option<PictureMap> {
     let song_half = halved(song);
     let video_half = halved(video);
     let peaks: Vec<Vec<Peak>> = starts.iter().map(|&start| {
+        crate::pace::tick();
         peaks_of(&song_half[start / 2..(start + WINDOW) / 2], &video_half, start / 2)
             .into_iter()
             .map(|coarse| {

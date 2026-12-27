@@ -18,12 +18,47 @@ import kotlin.concurrent.Volatile
  */
 actual object PlatformSettings {
     private val defaults = NSUserDefaults.standardUserDefaults
+    /**
+     * Dedicated suite for non-UI runtime caches (video candidate caches, home
+     * feed snapshots, scrobble retry queue, search history, playback context).
+     * Keeping these off `standardUserDefaults` prevents routine cache writes
+     * from broadcasting `NSUserDefaultsDidChangeNotification` to all SwiftUI
+     * `@AppStorage` views during playback and track transitions.
+     */
+    private val runtimeDefaults = NSUserDefaults(suiteName = "app.bitchord.BitChord.runtime") ?: defaults
 
-    actual fun getString(key: String, default: String): String =
-        defaults.stringForKey(key) ?: default
+    private fun isRuntimeCacheKey(key: String): Boolean =
+        key.startsWith("video_version_bridge_cache")
+            || key.startsWith("home_top_picks")
+            || key.startsWith("scrobble_retry")
+            || key == "last_playback_context"
+            || key == "search_history"
+
+    private fun storeFor(key: String): NSUserDefaults =
+        if (isRuntimeCacheKey(key)) runtimeDefaults else defaults
+
+    actual fun getString(key: String, default: String): String {
+        val store = storeFor(key)
+        val value = store.stringForKey(key)
+        if (value != null) return value
+        if (store !== defaults) {
+            val legacy = defaults.stringForKey(key)
+            if (legacy != null) {
+                store.setObject(legacy, forKey = key)
+                defaults.removeObjectForKey(key)
+                return legacy
+            }
+        }
+        return default
+    }
 
     actual fun putString(key: String, value: String) {
-        defaults.setObject(value, forKey = key)
+        val store = storeFor(key)
+        if (store.stringForKey(key) == value) return
+        store.setObject(value, forKey = key)
+        if (store !== defaults && defaults.objectForKey(key) != null) {
+            defaults.removeObjectForKey(key)
+        }
     }
 
     actual fun getInt(key: String, default: Int): Int =

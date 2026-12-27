@@ -228,17 +228,20 @@ pub fn run_mixer(
         mix_cell,
     };
 
+    let mut idle_published = false;
     loop {
         if shutdown.load(Ordering::Relaxed) {
             return;
         }
 
         // Drain commands.
+        let mut handled_command = false;
         while let Ok(cmd) = commands.try_recv() {
             if shutdown.load(Ordering::Acquire) {
                 return;
             }
             handle_command(&mut state, cmd, &mut ring);
+            handled_command = true;
         }
 
         if let Some(counter) = &state.underrun_counter {
@@ -253,23 +256,68 @@ pub fn run_mixer(
             }
         }
         if state.playing {
+            idle_published = false;
             render_available(&mut state, &mut ring);
             state.publish_heard();
             state.publish_mix_state();
-            if state.flush_ring.load(Ordering::Acquire)
-                || state.bail_flush.load(Ordering::Acquire)
-                || state.buffered_frames.load(Ordering::Relaxed)
-                    >= state.device_rate as u64 * state.queue_target_ms / 1000
-            {
-                std::thread::sleep(Duration::from_millis(4));
+            let flushing = state.flush_ring.load(Ordering::Acquire)
+                || state.bail_flush.load(Ordering::Acquire);
+            let target_frames = state.device_rate as u64 * state.queue_target_ms / 1000;
+            let buffered = state.buffered_frames.load(Ordering::Relaxed);
+            let wait = if flushing {
+                Some(Duration::from_millis(4))
+            } else if buffered >= target_frames {
+                // Sleep until a comfortable portion of the buffer has drained,
+                // waking immediately on any command via `recv_timeout`. Cuts
+                // mixer thread wakeups from ~250/s to ~15–25/s while keeping
+                // generous underrun headroom.
+                let rate = (state.device_rate as u64).max(1);
+                let buffered_ms = buffered.saturating_mul(1000) / rate;
+                let low_water_ms = (state.queue_target_ms / 2).clamp(60, 140);
+                let max_wait = if state.transition.is_some() { 16 } else { 40 };
+                let wait_ms = (buffered_ms.saturating_sub(low_water_ms) / 2).clamp(8, max_wait);
+                Some(Duration::from_millis(wait_ms))
+            } else {
+                None
+            };
+            if let Some(duration) = wait {
+                match commands.recv_timeout(duration) {
+                    Ok(cmd) => {
+                        if shutdown.load(Ordering::Acquire) {
+                            return;
+                        }
+                        handle_command(&mut state, cmd, &mut ring);
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+                }
             }
         } else {
-            // Idle: still service commands promptly, low CPU. The blend
-            // reading is published here too — a paused blend is still
-            // running, and the mix view reads it while paused.
-            state.publish_mix_state();
-            state.publish_heard();
-            std::thread::sleep(Duration::from_millis(20));
+            // Idle: publish once on pause/command, then block on the command
+            // channel instead of polling at 50 Hz. Instant wakeup on any
+            // command or engine drop; periodic 250 ms fallback only guards an
+            // explicit `shutdown` flag toggle.
+            if !idle_published || handled_command {
+                let published = state.publish_mix_state();
+                state.publish_heard();
+                idle_published = published;
+            }
+            let idle_wait = if idle_published {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_millis(16)
+            };
+            match commands.recv_timeout(idle_wait) {
+                Ok(cmd) => {
+                    if shutdown.load(Ordering::Acquire) {
+                        return;
+                    }
+                    handle_command(&mut state, cmd, &mut ring);
+                    idle_published = false;
+                }
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 }

@@ -220,7 +220,7 @@ object AppSettings {
     }
 
     private val _audioQualityCellular = MutableStateFlow(
-        AudioQuality.fromName(settings.getString("audio_quality_cellular", "LOSSLESS")),
+        AudioQuality.fromName(settings.getString("audio_quality_cellular", "HIGH")),
     )
     val audioQualityCellular: StateFlow<AudioQuality> = _audioQualityCellular.asStateFlow()
     fun setAudioQualityCellular(value: String) {

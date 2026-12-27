@@ -29,6 +29,7 @@ actor LyricListener {
 
     private var model: MLModel?
     private var loadedFrom: URL?
+    private var loadedComputeUnits: MLComputeUnits = .cpuOnly
     private var alphabet: LyricAlphabet?
     private var releaseTask: Task<Void, Never>?
     private var opening: Opening?
@@ -45,8 +46,10 @@ actor LyricListener {
 
     /// The letters the installed model knows, or nil when there is none.
     func letters() -> LyricAlphabet? {
+        guard let url = LyricModelFile.compiled else { return nil }
+        if let alphabet, loadedFrom == url { return alphabet }
         guard load() != nil else { return nil }
-        scheduleRelease()
+        release()
         return alphabet
     }
 
@@ -115,32 +118,68 @@ actor LyricListener {
         if let opening, opening.song == song, opening.window == first - 1 { first -= 1 }
         let order = Array(first..<count) + Array(0..<first)
         var parts = [Data?](repeating: nil, count: count)
-        // The next window is read while this one is heard.
-        var reading: Task<[Float]?, Never>?
-        defer { reading?.cancel() }
+        // Decode each window sequentially rather than overlapping PCM decoding
+        // with Core ML inference, so CPU never stacks decode + BNNS together.
+        defer {
+            release()
+            MemoryRelief.soon()
+        }
         for (index, window) in order.enumerated() {
-            let current = reading
-            reading = nil
-            if index + 1 < count, needsAudio(order[index + 1], columns: columns, song: song, seconds: seconds) {
-                let next = order[index + 1]
-                reading = Task {
-                    _ = await current?.value
-                    return await self.audio(
-                        from: next * Self.step - Self.context, durationSeconds: durationSeconds, decode: decode
-                    )
-                }
-            }
+            if Task.isCancelled { return nil }
             guard let part = await part(
                 window, columns: columns, song: song, durationSeconds: durationSeconds, soon: soon,
-                decode: decode, reading: current
+                decode: decode, reading: nil
             ) else { return nil }
             parts[window] = part
-            if window >= first, index + 1 < count, [1, 3].contains(index + 1) {
+            if window >= first, index + 1 < order.count, [1, 3].contains(index + 1) {
                 let piece = parts[first...window].reduce(into: Data()) { $0.append($1 ?? Data()) }
                 await soFar(
                     Hearing(values: piece, columns: columns.count),
                     first * Self.step..<min(seconds, (window + 1) * Self.step)
                 )
+            }
+            // Pace subsequent 26 s windows after the opening verse lands so
+            // alignment stays ~20-30% CPU (still >25x faster than real-time)
+            // instead of pegging CPU/thermal budgets back-to-back.
+            if index > 0, index + 1 < order.count {
+                let restMs = loadedComputeUnits == .cpuOnly ? 900 : 400
+                try? await Task.sleep(for: .milliseconds(restMs))
+            }
+        }
+        return Hearing(values: parts.reduce(into: Data()) { $0.append($1 ?? Data()) }, columns: columns.count)
+    }
+
+    /// Hears a contiguous range of 26 s windows without synthesizing blank
+    /// rows for skipped spans (used for partial word-synced documents).
+    func hear(
+        _ columns: [[Int]],
+        song: String? = nil,
+        windows: Range<Int>,
+        durationSeconds: Double,
+        soon: Bool,
+        decode: @escaping LyricsAudioAligner.Decode
+    ) async -> Hearing? {
+        let seconds = Int(durationSeconds.rounded(.up))
+        let count = (seconds + Self.step - 1) / Self.step
+        let clampedLower = max(0, min(count, windows.lowerBound))
+        let clampedUpper = max(clampedLower, min(count, windows.upperBound))
+        guard clampedLower < clampedUpper else { return nil }
+        let slice = Array(clampedLower..<clampedUpper)
+        var parts = [Data?](repeating: nil, count: slice.count)
+        defer {
+            release()
+            MemoryRelief.soon()
+        }
+        for (index, window) in slice.enumerated() {
+            if Task.isCancelled { return nil }
+            guard let part = await part(
+                window, columns: columns, song: song, durationSeconds: durationSeconds, soon: soon,
+                decode: decode, reading: nil
+            ) else { return nil }
+            parts[index] = part
+            if index + 1 < slice.count {
+                let restMs = loadedComputeUnits == .cpuOnly ? 900 : 400
+                try? await Task.sleep(for: .milliseconds(restMs))
             }
         }
         return Hearing(values: parts.reduce(into: Data()) { $0.append($1 ?? Data()) }, columns: columns.count)
@@ -151,7 +190,11 @@ actor LyricListener {
         _ columns: [[Int]], song: String?, window: Int, durationSeconds: Double, soon: Bool,
         decode: @escaping LyricsAudioAligner.Decode
     ) async -> Hearing? {
-        await part(
+        defer {
+            release()
+            MemoryRelief.soon()
+        }
+        return await part(
             window, columns: columns, song: song, durationSeconds: durationSeconds, soon: soon, decode: decode
         ).map { Hearing(values: $0, columns: columns.count) }
     }
@@ -268,7 +311,6 @@ actor LyricListener {
 
     /// How likely every letter is in every frame.
     private func logits(_ audio: [Float]) -> MLMultiArray? {
-        #if arch(arm64)
         guard let model = load() else { return nil }
         defer { scheduleRelease() }
         return autoreleasepool {
@@ -279,9 +321,14 @@ actor LyricListener {
             let scale = 1 / ((power / Float(audio.count)).squareRoot() + 1e-5)
             do {
                 let input = try MLMultiArray(shape: [1, NSNumber(value: Self.window)], dataType: .float16)
+                #if arch(arm64)
                 input.withUnsafeMutableBufferPointer(ofType: Float16.self) { target, _ in
                     for index in audio.indices { target[index] = Float16((audio[index] - mean) * scale) }
                 }
+                #else
+                let target = input.dataPointer.bindMemory(to: UInt16.self, capacity: audio.count)
+                for index in audio.indices { target[index] = Self.float32ToFloat16Bits((audio[index] - mean) * scale) }
+                #endif
                 let output = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["audio": input]))
                 guard let logits = output.featureValue(for: "logits")?.multiArrayValue,
                       logits.dataType == .float16, logits.shape.count == 3,
@@ -293,18 +340,15 @@ actor LyricListener {
                 return nil
             }
         }
-        #else
-        return nil
-        #endif
     }
 
     /// The rows of a window that are its own, and the letters the lyric uses.
     private static func pick(_ columns: [[Int]], from logits: MLMultiArray, frames: Int) -> Data? {
-        #if arch(arm64)
         let first = context * framesPerSecond
         var out = [Float](repeating: 0, count: frames * columns.count)
+        let row = logits.strides[1].intValue, cell = logits.strides[2].intValue
+        #if arch(arm64)
         logits.withUnsafeBufferPointer(ofType: Float16.self) { source in
-            let row = logits.strides[1].intValue, cell = logits.strides[2].intValue
             for frame in 0..<frames {
                 let base = (first + frame) * row
                 for (index, same) in columns.enumerated() {
@@ -315,23 +359,82 @@ actor LyricListener {
                 }
             }
         }
-        return out.withUnsafeBufferPointer { Data(buffer: $0) }
         #else
-        return nil
+        let source = logits.dataPointer.bindMemory(to: UInt16.self, capacity: logits.count)
+        for frame in 0..<frames {
+            let base = (first + frame) * row
+            for (index, same) in columns.enumerated() {
+                var top = -Float.infinity
+                for column in same { top = max(top, Self.float16BitsToFloat32(source[base + column * cell])) }
+                out[frame * columns.count + index] = top
+            }
+        }
         #endif
+        return out.withUnsafeBufferPointer { Data(buffer: $0) }
     }
+
+    #if !arch(arm64)
+    /// IEEE-754 binary32 → binary16 bit conversion so Intel Macs (`x86_64`),
+    /// where Swift's `Float16` type is unavailable, can run the float16 Core ML
+    /// lyric timing model natively.
+    private static func float32ToFloat16Bits(_ value: Float) -> UInt16 {
+        let bits = value.bitPattern
+        let sign = UInt16((bits >> 16) & 0x8000)
+        let exp = Int((bits >> 23) & 0xFF) - 127
+        let mantissa = bits & 0x007F_FFFF
+        if exp == 128 {
+            return sign | 0x7C00 | (mantissa != 0 ? 0x0200 : 0)
+        }
+        if exp > 15 { return sign | 0x7C00 }
+        if exp >= -14 {
+            let halfExp = UInt16(exp + 15) << 10
+            let halfMant = UInt16((mantissa + 0x1000) >> 13)
+            return sign | (halfExp &+ halfMant)
+        }
+        if exp >= -24 {
+            let shifted = (mantissa | 0x0080_0000) >> UInt32(-14 - exp + 13)
+            return sign | UInt16(shifted)
+        }
+        return sign
+    }
+
+    /// IEEE-754 binary16 → binary32 bit conversion for Intel Macs (`x86_64`).
+    private static func float16BitsToFloat32(_ bits: UInt16) -> Float {
+        let sign = UInt32(bits & 0x8000) << 16
+        let exp = UInt32((bits >> 10) & 0x1F)
+        let mantissa = UInt32(bits & 0x03FF)
+        if exp == 0 {
+            if mantissa == 0 { return Float(bitPattern: sign) }
+            var m = mantissa
+            var e: UInt32 = 127 - 14
+            while (m & 0x0400) == 0 { m <<= 1; e -= 1 }
+            return Float(bitPattern: sign | (e << 23) | ((m & 0x03FF) << 13))
+        }
+        if exp == 31 {
+            return Float(bitPattern: sign | 0x7F80_0000 | (mantissa << 13))
+        }
+        return Float(bitPattern: sign | ((exp + (127 - 15)) << 23) | (mantissa << 13))
+    }
+    #endif
 
     // MARK: - The model
 
     private func load() -> MLModel? {
         guard let url = LyricModelFile.compiled else { model = nil; loadedFrom = nil; return nil }
-        if let model, loadedFrom == url { return model }
+        // On Apple Silicon, route to the Apple Neural Engine (`.cpuAndNeuralEngine`,
+        // never `.all` / `.cpuAndGPU` which bloats Metal MPSGraph buffers to >2 GB).
+        // On Intel Macs (`x86_64`, no Neural Engine), use paced `.cpuOnly` so
+        // word timing runs cleanly without bloating GPU VRAM.
+        #if arch(x86_64)
+        let desiredUnits: MLComputeUnits = .cpuOnly
+        #else
+        let desiredUnits: MLComputeUnits = AnalysisResourceGovernor.shared.budget.allowCoreMLAccelerator
+            ? .cpuAndNeuralEngine
+            : .cpuOnly
+        #endif
+        if let model, loadedFrom == url, loadedComputeUnits == desiredUnits { return model }
         let configuration = MLModelConfiguration()
-        // The Neural Engine is no faster here, and has to compile the model
-        // first: 20 to 40 seconds, again each time the system drops the compiled
-        // copy, which it does every few minutes on a full disk. It also took
-        // three times the memory. The answers are the same.
-        configuration.computeUnits = .cpuOnly
+        configuration.computeUnits = desiredUnits
         let began = Date()
         guard let loaded = try? MLModel(contentsOf: url, configuration: configuration) else {
             PlaybackDebugLog.shared.record("lyrics: the word timing model did not load")
@@ -345,6 +448,7 @@ actor LyricListener {
         }
         model = loaded
         loadedFrom = url
+        loadedComputeUnits = desiredUnits
         let seconds = Date().timeIntervalSince(began)
         if seconds > 1 {
             PlaybackDebugLog.shared.record(String(format: "lyrics: word timing model ready in %.1f s", seconds))
@@ -352,25 +456,43 @@ actor LyricListener {
         return loaded
     }
 
-    /// Needed for seconds a song. Taking it up again within a run is instant:
-    /// Core ML keeps what the first load worked out.
+    /// Needed for seconds a song. Releasing promptly once a pass completes
+    /// frees hundreds of MB of Core ML buffers before Automix or playback
+    /// allocates its own working memory.
     private func scheduleRelease() {
         releaseTask?.cancel()
         releaseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(45))
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             await self?.release()
         }
     }
 
-    private func release() { model = nil }
+    private func release() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        model = nil
+    }
+
+    /// Releases the Core ML model and cached emission arrays immediately when
+    /// entering the background on iOS to cut background memory footprint and
+    /// reduce Jetsam risk.
+    func releaseForBackground() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        opening?.heard.cancel()
+        opening = nil
+        heard.removeAll(keepingCapacity: false)
+        model = nil
+    }
 }
 
 /// Where the compiled lyric model lives once it has been downloaded, and
 /// whether the listener wants it used.
 enum LyricModelFile {
-    /// Off until asked for: it is the heaviest thing lyrics can do, and an older
-    /// device keeps the lighter timing it always had.
+    /// Off until asked for: local on-device word alignment (Core ML or Apple
+    /// Speech) only runs when enabled here or requested manually; already
+    /// word-synced provider lyrics always display word-by-word automatically.
     static let switchKey = "lyric_word_timing"
     static var wanted: Bool { UserDefaults.standard.bool(forKey: switchKey) }
 

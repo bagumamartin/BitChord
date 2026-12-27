@@ -398,9 +398,32 @@ extension PlaybackController {
         LastPlayed.savePosition(position, of: queue[playingIndex].id)
     }
 
+    /// Coalesces rapid session-persistence writes during track skipping and
+    /// playback transitions so `UserDefaults.standard` is not rewritten
+    /// multiple times per second while the listener skips through a queue.
+    func schedulePersistSession() {
+        persistSessionTask?.cancel()
+        persistSessionTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(1500))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.persistSessionTask = nil
+            self.persistSession()
+        }
+    }
+
     func persistSession() {
+        persistSessionTask?.cancel()
+        persistSessionTask = nil
         guard !queue.isEmpty, queue.indices.contains(playingIndex) else { return }
-        PlatformSettings.shared.putString(key: "last_playback_context", value: playbackContext ?? "")
+        let context = playbackContext ?? ""
+        if lastPersistedContext != context {
+            lastPersistedContext = context
+            PlatformSettings.shared.putString(key: "last_playback_context", value: context)
+        }
         var tracks = queue
         if duration > 0, tracks.indices.contains(playingIndex) {
             tracks[playingIndex].durationText = QueueEntry.formatDuration(duration)

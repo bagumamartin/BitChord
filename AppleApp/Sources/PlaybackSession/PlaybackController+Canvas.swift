@@ -32,6 +32,10 @@ extension PlaybackController {
             canvasSource = nil
             canvasIdentity = identity
         }
+        canvasLookupTask?.cancel()
+        canvasLookupTask = nil
+        canvasRetryTask?.cancel()
+        canvasRetryTask = nil
         canvasLookupGeneration &+= 1
         let generation = canvasLookupGeneration
         guard NetworkQuality.shared.canvasAllowed,
@@ -47,17 +51,21 @@ extension PlaybackController {
             return
         }
         let query = Self.canvasQuery(for: entry)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        canvasLookupTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
             await self.runCanvasLookup(query: query, entryID: entry.id, identity: identity, generation: generation)
         }
         if entry.albumName == nil {
             // Album metadata often arrives a moment after the track starts;
             // retry once with it. The album is part of the cache key, so this
             // is a fresh lookup rather than the in-flight one above.
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard let self, self.canvasLookupGeneration == generation,
+            canvasRetryTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(350))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, self.canvasLookupGeneration == generation,
                       let latest = self.current, latest.id == entry.id,
                       latest.albumName != nil else { return }
                 self.canvasLookupGeneration &+= 1

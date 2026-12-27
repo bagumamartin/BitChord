@@ -266,7 +266,7 @@ for i in 0..<33 { evict.remember("T\(i)", at: t0.addingTimeInterval(Double(i))) 
 check("the cache evicts the oldest beyond its capacity",
       !evict.contains("T0", at: t0.addingTimeInterval(100)) && evict.contains("T32", at: t0.addingTimeInterval(100)))
 
-// --- Warming gate: surface up, scene active, track with a videoId ---
+// --- Warming gate: requires explicit video intent, open player, active scene, track with videoId ---
 
 var warm = VideoSurfaceState()
 check("no surface means no warming", !warm.canWarm)
@@ -274,7 +274,9 @@ warm.setEnabled(false)
 warm.surfaceAppeared(videoId: "A")
 check("a thumbnail alone never warms", !warm.canWarm)
 warm.playerOpened()
-check("an open player on a track warms with the switch off", warm.canWarm && !warm.canRequest)
+check("an open player never warms when video switch is off", !warm.canWarm && !warm.canRequest)
+warm.setEnabled(true)
+check("an open player on a track warms when video switch is on", warm.canWarm && warm.canRequest)
 warm.setActive(false)
 check("an inactive scene stops warming", !warm.canWarm)
 warm.setActive(true)

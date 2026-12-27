@@ -61,7 +61,12 @@ final class ConnectManager {
 
     private(set) var discoveredDevices: [Device] = []
     private(set) var pairedDevices: [Device] = []
-    private(set) var connectedDevice: Device?
+    private(set) var connectedDevice: Device? {
+        didSet {
+            if connectedDevice != nil { startStateTimer() }
+            else { stopStateTimer() }
+        }
+    }
     private(set) var pendingPairing: PendingPairing?
     /// What the connected peer last said it is playing.
     private(set) var remoteState: ConnectState?
@@ -82,6 +87,7 @@ final class ConnectManager {
 
     @ObservationIgnored private weak var controller: PlaybackController?
     @ObservationIgnored private var browser: ConnectBrowser?
+    @ObservationIgnored private var browseRefCount = 0
     @ObservationIgnored private var listener: ConnectListener?
     @ObservationIgnored private var link: ConnectLink?
     @ObservationIgnored private var pendingTransport: ConnectTransport?
@@ -118,17 +124,29 @@ final class ConnectManager {
 
     // MARK: Lifecycle
 
-    /// Binds the manager to the app's playback controller and starts discovery.
-    /// Called once, from `PlaybackController.init`.
+    /// Binds the manager to the app's playback controller. Discovery browsing
+    /// starts on demand when the Connect picker opens, and state push runs only
+    /// while a peer is connected, avoiding continuous Bonjour and timer drain.
     func attach(controller: PlaybackController) {
         guard self.controller == nil else { return }
         self.controller = controller
-        startBrowser()
         if isDiscoverable { startListener() }
-        startStateTimer()
     }
 
     // MARK: Discovery
+
+    func beginBrowsing() {
+        browseRefCount += 1
+        if browser == nil { startBrowser() }
+    }
+
+    func endBrowsing() {
+        browseRefCount = max(0, browseRefCount - 1)
+        if browseRefCount == 0 {
+            browser?.stop()
+            browser = nil
+        }
+    }
 
     private func startBrowser() {
         let browser = ConnectBrowser()
@@ -626,11 +644,16 @@ final class ConnectManager {
     // MARK: State push
 
     private func startStateTimer() {
-        stateTimer?.invalidate()
+        guard stateTimer == nil else { return }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pushStateIfNeeded() }
         }
-        stateTimer?.tolerance = 0.2
+        stateTimer?.tolerance = 0.25
+    }
+
+    private func stopStateTimer() {
+        stateTimer?.invalidate()
+        stateTimer = nil
     }
 
     /// The speaker pushes State every second and Queue when it changes, so the

@@ -289,7 +289,7 @@ struct LyricsPane: View {
                         let focus = currentFocus(document)
                         let subs = subLines
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 6) {
+                            LazyVStack(alignment: .leading, spacing: 6) {
                                 ForEach(document.rows) { row in
                                     rowView(row, document: document, focus: focus, sub: subs?[row.id])
                                         .id(row.id)

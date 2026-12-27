@@ -304,8 +304,12 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
         var renewed = false
         while (true) {
             quietUntil?.let { quiet ->
-                val remaining = quiet.elapsedNow()
-                if (remaining < MAX_QUIET) delay(remaining)
+                val remaining = -quiet.elapsedNow()
+                if (remaining > Duration.ZERO) {
+                    delay(remaining.coerceAtMost(MAX_QUIET))
+                } else {
+                    quietUntil = null
+                }
             }
 
             val wait = try {

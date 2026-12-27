@@ -295,6 +295,41 @@ enum AnalysisResourcePolicy {
     }
 }
 
+/// User-facing battery efficiency mode.
+enum BatterySaverMode: String, Sendable, Equatable {
+    /// Activates automatically on Low Power Mode, warm thermal state, or low
+    /// battery while unplugged.
+    case auto = "AUTO"
+    /// Always conserve battery and data.
+    case on = "ON"
+    /// Never throttle visuals/features for battery saving beyond system limits.
+    case off = "OFF"
+
+    static let key = "battery_saver_mode"
+
+    static var current: BatterySaverMode {
+        let raw = UserDefaults.standard.string(forKey: key) ?? "AUTO"
+        return BatterySaverMode(rawValue: raw) ?? .auto
+    }
+}
+
+/// Controls whether Automix may run uncached ML analysis while the app is in
+/// the background on iOS.
+enum BackgroundAnalysisMode: String, Sendable, Equatable {
+    /// Default: use cached analyses or smooth equal-power crossfades in the
+    /// background — zero background ML CPU spikes.
+    case cachedOnly = "CACHED_ONLY"
+    /// Allow safely paced Efficiency-core analysis while locked.
+    case paced = "PACED"
+
+    static let key = "background_automix_analysis"
+
+    static var current: BackgroundAnalysisMode {
+        let raw = UserDefaults.standard.string(forKey: key) ?? "CACHED_ONLY"
+        return BackgroundAnalysisMode(rawValue: raw) ?? .cachedOnly
+    }
+}
+
 /// Live governor: collects system signals, debounces changes, and publishes
 /// the current `AnalysisBudget` for the analysis queue, the Core ML backend,
 /// and the native inference-thread cap.
@@ -339,6 +374,42 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
         return _snapshot
     }
 
+    /// Whether Battery Saver is currently active given the user's mode and live
+    /// thermal / power signals.
+    var isBatterySaverActive: Bool {
+        switch BatterySaverMode.current {
+        case .on:
+            return true
+        case .off:
+            return false
+        case .auto:
+            let snap = snapshot
+            let lowBattery = snap.batteryLevel >= 0 && snap.batteryLevel < 0.20 && !snap.isCharging
+            return snap.isLowPowerMode
+                || snap.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+                || lowBattery
+        }
+    }
+
+    /// Whether uncached Automix ML analysis may run right now. In the
+    /// background on iOS this defaults to cached-only (using disk-cached
+    /// analyses or smooth crossfades) unless the user opts into paced
+    /// background analysis and the device is not thermally/power-constrained.
+    var allowsUncachedAnalysis: Bool {
+        let snap = snapshot
+        if snap.isInBackground {
+            guard BackgroundAnalysisMode.current == .paced else { return false }
+            guard !snap.isLowPowerMode,
+                  snap.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
+                  BatterySaverMode.current != .on else { return false }
+            return true
+        }
+        if BatterySaverMode.current == .on {
+            return false
+        }
+        return true
+    }
+
     /// Starts signal observation on first access. Checks under the lock, then
     /// calls `start()` outside it to avoid re-entering the lock.
     private func ensureStarted() {
@@ -368,11 +439,25 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
     private var fedInBackground = false
 
     private init() {
-        let snapshot = Self.collectSystemSnapshot(
+        var snapshot = Self.collectSystemSnapshot(
             videoActive: false, bufferedFrames: .max,
             secondsUntilTransition: nil, isNextTrackAnalysed: false,
             userThreadUpperBound: 4
         )
+        #if canImport(UIKit)
+        // Initialize background state accurately even on widget/background launch
+        // where no initial scenePhase transition fires.
+        let startedInBackground: Bool
+        if Thread.isMainThread {
+            startedInBackground = MainActor.assumeIsolated {
+                UIApplication.shared.applicationState == .background
+            }
+        } else {
+            startedInBackground = false
+        }
+        self.fedInBackground = startedInBackground
+        snapshot.isInBackground = startedInBackground
+        #endif
         self._snapshot = snapshot
         self._budget = AnalysisResourcePolicy.budget(for: snapshot)
     }
@@ -439,12 +524,16 @@ final class AnalysisResourceGovernor: @unchecked Sendable {
     }
 
     /// Current playback buffer health, in frames.
+    /// Only triggers a re-evaluation when crossing the buffer-pressure
+    /// threshold, avoiding unnecessary governor wakeups every 250 ms.
     func noteBufferHealth(bufferedFrames: UInt64) {
+        let threshold = AnalysisResourcePolicy.bufferPressureThreshold
         lock.lock()
-        let changed = fedBufferedFrames != bufferedFrames
+        let wasUnderPressure = fedBufferedFrames < threshold
+        let nowUnderPressure = bufferedFrames < threshold
         fedBufferedFrames = bufferedFrames
         lock.unlock()
-        if changed { scheduleReevaluation() }
+        if wasUnderPressure != nowUnderPressure { scheduleReevaluation() }
     }
 
     /// Urgency of the next planned transition.

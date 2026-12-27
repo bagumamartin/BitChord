@@ -290,8 +290,14 @@ final class ArtworkCache: @unchecked Sendable {
     )
 
     init() {
-        memory.totalCostLimit = 32 * 1024 * 1024
-        memory.countLimit = 400
+        #if os(iOS)
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        memory.totalCostLimit = (isPhone ? 16 : 24) * 1024 * 1024
+        memory.countLimit = isPhone ? 150 : 220
+        #else
+        memory.totalCostLimit = 24 * 1024 * 1024
+        memory.countLimit = 220
+        #endif
     }
 
     /// Names a picture held as bytes: its length and both ends tell covers apart
@@ -382,6 +388,10 @@ final class ArtworkCache: @unchecked Sendable {
         #if os(iOS)
         return (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
         #else
+        var rect = CGRect(origin: .zero, size: image.size)
+        if let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+            return cg.bytesPerRow * cg.height
+        }
         return Int(image.size.width * image.size.height * 4)
         #endif
     }
@@ -1345,7 +1355,7 @@ struct ThinSlider: View {
                 // The played fill and the blend's claim on the rest of the
                 // bar. Per-frame only while the pulse's clock runs; the rest
                 // of the slider never redraws for the pulse.
-                TimelineView(.animation(paused: !(mixPulse?.clockRunning ?? false))) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(mixPulse?.clockRunning ?? false))) { timeline in
                     MixFillLayer(
                         fraction: fraction,
                         pulse: mixPulse,

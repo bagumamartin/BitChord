@@ -124,7 +124,7 @@ struct LyricsSkeleton: View {
 
     private var sweep: some View {
         GeometryReader { geometry in
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 let time = timeline.date.timeIntervalSinceReferenceDate
                 let phase = time.truncatingRemainder(dividingBy: Self.period) / Self.period
                 let band = geometry.size.width * 0.5

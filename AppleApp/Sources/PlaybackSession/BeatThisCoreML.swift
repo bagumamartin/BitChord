@@ -46,7 +46,10 @@ final class BeatThisCoreML: BeatAccelerator, @unchecked Sendable {
     /// pass ended. A plan predicts its windows a few hundred milliseconds
     /// apart, so the model stays for the whole pass and is let go soon after;
     /// loading it again from the compiled cache costs about 60 ms.
-    static let idleRelease: TimeInterval = 2
+    /// Long enough to outlast paced inter-window rests (up to 1.5 s) so the
+    /// ~430 MB Core ML model never unloads and reloads mid-pass, while still
+    /// releasing its ANE working buffers promptly once a track's beat pass ends.
+    static let idleRelease: TimeInterval = 2.5
 
     private let modelURL: URL
     private let configuration: MLModelConfiguration
@@ -102,6 +105,16 @@ final class BeatThisCoreML: BeatAccelerator, @unchecked Sendable {
         lastPrediction = Date()
         scheduleRelease()
         return logits
+    }
+
+    /// Explicitly drops the ~430 MB ANE model buffers once a track's beat pass
+    /// completes (never called between beat windows) so the vocal-separation
+    /// model does not stack on top of Core ML's working set.
+    func release() {
+        predictionLock.lock()
+        model = nil
+        lastPrediction = .distantPast
+        predictionLock.unlock()
     }
 
     /// Lets the model go once `idleRelease` has passed with no prediction.

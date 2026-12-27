@@ -73,6 +73,105 @@ class LyricsRepositoryTest {
         assertEquals(LyricsSource.YOUTUBE_MUSIC_TIMED, partial?.source)
     }
 
+    @Test
+    fun `complete word sync beats partial word sync and short-circuits later waves`() = runTest {
+        val queried = mutableListOf<LyricsSource>()
+        val partialWordLines = listOf(
+            wordSync(listOf(exactLines[0]))[0],
+            exactLines[1], // untimed second line -> 50% coverage (partial)
+        )
+        val sources = setOf(
+            LyricsSource.BETTER_LYRICS,
+            LyricsSource.LYRICS_PLUS,
+            LyricsSource.LRCLIB,
+            LyricsSource.MUSIXMATCH,
+            LyricsSource.GENIUS,
+        )
+        val order = listOf(
+            LyricsSource.BETTER_LYRICS,
+            LyricsSource.LYRICS_PLUS,
+            LyricsSource.LRCLIB,
+            LyricsSource.MUSIXMATCH,
+            LyricsSource.GENIUS,
+        )
+        val result = LyricsRepository.lyrics(
+            videoId = "",
+            title = "Fixture song",
+            artist = "Fixture artist",
+            durationMs = 0L,
+            sources = sources,
+            order = order,
+            prioritizeSyllableSync = true,
+            fetchAllSources = false,
+            fetcher = { source ->
+                queried.add(source)
+                when (source) {
+                    LyricsSource.BETTER_LYRICS -> partialWordLines
+                    LyricsSource.LYRICS_PLUS -> {
+                        delay(15)
+                        wordSync(exactLines) // 100% complete word sync in Wave 1
+                    }
+                    else -> exactLines
+                }
+            },
+        )
+
+        assertEquals(LyricsSource.LYRICS_PLUS, result?.source)
+        assertTrue(LyricsSource.MUSIXMATCH !in queried, "Wave 2 source should not be queried after Wave 1 complete word sync")
+        assertTrue(LyricsSource.GENIUS !in queried, "Wave 2 source should not be queried after Wave 1 complete word sync")
+    }
+
+    @Test
+    fun fetchAllSourcesPopulatesEverySourceWithoutEarlyCancellation() = runTest {
+        val reported = mutableSetOf<LyricsSource>()
+        val result = LyricsRepository.lyrics(
+            videoId = "dQw4w9WgXcQ",
+            title = "Fixture song",
+            artist = "Fixture artist",
+            durationMs = 0L,
+            sources = setOf(
+                LyricsSource.YOUTUBE_MUSIC_TIMED,
+                LyricsSource.BETTER_LYRICS,
+                LyricsSource.LYRICS_PLUS,
+                LyricsSource.MUSIXMATCH,
+            ),
+            order = listOf(
+                LyricsSource.YOUTUBE_MUSIC_TIMED,
+                LyricsSource.BETTER_LYRICS,
+                LyricsSource.LYRICS_PLUS,
+                LyricsSource.MUSIXMATCH,
+            ),
+            prioritizeSyllableSync = true,
+            fetchAllSources = true,
+            onSourceResult = { source, _ -> reported.add(source) },
+            fetcher = { source ->
+                when (source) {
+                    LyricsSource.BETTER_LYRICS -> wordSync(exactLines)
+                    LyricsSource.MUSIXMATCH -> {
+                        delay(25)
+                        exactLines
+                    }
+                    else -> {
+                        delay(10)
+                        exactLines
+                    }
+                }
+            },
+        )
+
+        assertEquals(LyricsSource.BETTER_LYRICS, result?.source)
+        assertEquals(
+            setOf(
+                LyricsSource.YOUTUBE_MUSIC_TIMED,
+                LyricsSource.BETTER_LYRICS,
+                LyricsSource.LYRICS_PLUS,
+                LyricsSource.MUSIXMATCH,
+            ),
+            reported,
+            "Picker mode must let every enabled source finish and report its state",
+        )
+    }
+
     private suspend fun repositoryResult(
         prioritizeSyllableSync: Boolean,
         fetcher: suspend (LyricsSource) -> List<LyricLineDto>?,

@@ -120,11 +120,34 @@ final class VisualMixDrawer: NSObject {
     func start(_ makeLink: (Any, Selector) -> CADisplayLink) {
         guard link == nil else { return }
         let link = makeLink(self, #selector(draw))
-        let rate: Float = ProcessInfo.processInfo.thermalState == .serious ? 30 : 60
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: rate, preferred: rate)
+        applyFrameRate(to: link)
         link.isPaused = paused
         link.add(to: .main, forMode: .common)
         self.link = link
+    }
+
+    private func applyFrameRate(to link: CADisplayLink) {
+        let thermal = ProcessInfo.processInfo.thermalState
+        let saveBattery = AnalysisResourceGovernor.shared.isBatterySaverActive
+            || ProcessInfo.processInfo.isLowPowerModeEnabled
+        let hasVideo = mix.outgoing.isVideo || mix.incoming.isVideo
+        #if os(iOS)
+        // Default to 30 fps on iPhone (and video transitions) to cut GPU/CPU
+        // transition power draw in half without losing smoothness.
+        let prefer30 = UIDevice.current.userInterfaceIdiom == .phone
+            || hasVideo
+            || saveBattery
+            || thermal.rawValue >= ProcessInfo.ThermalState.fair.rawValue
+        #else
+        // YouTube music videos are 24–30 fps: compositing live video blends at
+        // 30 fps matches the video's frame cadence and cuts Metal/WindowServer
+        // transition load in half with identical smoothness.
+        let prefer30 = hasVideo
+            || saveBattery
+            || thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        #endif
+        let rate: Float = prefer30 ? 30 : 60
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: rate, preferred: rate)
     }
 
     /// The link holds on to this object, so it must be let go by hand.
@@ -134,6 +157,14 @@ final class VisualMixDrawer: NSObject {
     }
 
     @objc private func draw() {
+        // Never draw visual transition frames while backgrounded on iOS unless
+        // Picture in Picture is actively presenting the mix.
+        #if os(iOS)
+        if MusicUnderstandingAnalyzer.isBackgrounded && !VideoPlayback.shared.pictureInPictureActive {
+            return
+        }
+        #endif
+        if let link { applyFrameRate(to: link) }
         let now = CACurrentMediaTime()
         var progress = clock.progress(now: now, timing: mix.timing, style: mix.style, mixBeat: mixBeat, blendProgress: blendProgress)
         guard layer.drawableSize.width >= 1,

@@ -40,7 +40,10 @@ struct SettingsView: View {
     @State var skipNonMusic = PlatformSettings.shared.getBoolean(key: "skip_non_music", default: false)
     @State var skipSilence = PlatformSettings.shared.getBoolean(key: "skip_silence", default: false)
     @State var wifiQuality = PlatformSettings.shared.getString(key: "audio_quality_wifi", default: "LOSSLESS")
-    @State var cellQuality = PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "LOSSLESS")
+    @State var cellQuality = PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "HIGH")
+    @AppStorage(BatterySaverMode.key) var batterySaverMode = BatterySaverMode.auto.rawValue
+    @AppStorage(BackgroundAnalysisMode.key) var backgroundAnalysisMode = BackgroundAnalysisMode.cachedOnly.rawValue
+    @AppStorage("lock_screen_animated_artwork") var lockScreenAnimatedArtwork = true
     @State var ytmCodecPreference = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
     @State var downloadQuality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
     @State var wifiOnlyDownloads = PlatformSettings.shared.getBoolean(key: "wifi_only_downloads", default: true)
@@ -54,6 +57,7 @@ struct SettingsView: View {
     @AppStorage("lyrics_blur") var lyricsBlur = true
     @AppStorage("player_lyric_line") var playerLyricLine = true
     @AppStorage("show_music_videos") var showMusicVideos = false
+    @AppStorage("preload_videos_for_toggle") var preloadVideosForToggle = false
     @State var videoOverCellular = PlatformSettings.shared.getBoolean(key: "video_over_cellular", default: false)
     @AppStorage("translation_language") var translationLanguage = ""
     @State var syncedLyrics = PlatformSettings.shared.getBoolean(key: "synced_lyrics", default: true)

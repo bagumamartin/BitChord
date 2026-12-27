@@ -41,6 +41,7 @@ struct LyricStripView: View {
     let loading: Bool
     let unavailable: Bool
     let hasTrack: Bool
+    var onTap: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cache = LyricsDocumentCache()
@@ -73,27 +74,71 @@ struct LyricStripView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
+        let doc = lines.isEmpty ? nil : document
+        let currentFocus = doc.map { effectiveFocus(for: $0) }
+        let activeRow: LyricRow? = {
+            guard let doc, doc.synced, let currentFocus else { return nil }
+            if let activeIndex = currentFocus.active.first, doc.rows.indices.contains(activeIndex) {
+                return doc.rows[activeIndex]
+            }
+            if doc.rows.indices.contains(currentFocus.lead) {
+                return doc.rows[currentFocus.lead]
+            }
+            return nil
+        }()
+        let activeLineText: String? = {
+            guard let doc, let currentFocus else { return nil }
+            if !doc.synced { return nil }
+            if let activeIndex = currentFocus.active.first, doc.rows.indices.contains(activeIndex) {
+                return doc.rows[activeIndex].leadText
+            }
+            if let gapIndex = currentFocus.gap, doc.rows.indices.contains(gapIndex) {
+                return "Instrumental break"
+            }
+            if doc.rows.indices.contains(currentFocus.lead) {
+                return doc.rows[currentFocus.lead].leadText
+            }
+            return nil
+        }()
+        let isRTL = activeRow?.rightToLeft ?? false
+        let strip = ZStack(alignment: .leading) {
             Text("Ag\nAg")
                 .scaledFont(size: LyricStripStyle.fontSize, weight: .semibold, design: .rounded)
                 .lineSpacing(LyricStripStyle.lineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
                 .hidden()
                 .accessibilityHidden(true)
-            if lines.isEmpty {
-                statusLine
-            } else {
-                let doc = document
+            if let doc {
                 stripContent(for: doc)
                     .background {
                         LyricsFocusTicker(document: doc, clock: clock, offsetMs: offsetMs) { next in
                             if next != focus { focus = next }
                         }
                     }
+            } else {
+                statusLine
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : LyricStripStyle.settle, value: focus)
+
+        if let onTap {
+            Button(action: onTap) {
+                strip
+                    .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+                    .padding(.horizontal, 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(activeLineText == nil && lines.isEmpty)
+            .accessibilityLabel(
+                activeLineText.map { "Now singing: \($0)" }
+                    ?? (loading ? "Looking for lyrics" : "No lyrics")
+            )
+            .accessibilityHint("Opens the lyrics")
+        } else {
+            strip
+        }
     }
 
     @ViewBuilder

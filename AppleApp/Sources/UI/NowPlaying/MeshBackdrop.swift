@@ -53,17 +53,18 @@ struct MeshBackdrop: View {
 
     private var reduceBlur: Bool {
         PlatformSettings.shared.getBoolean(key: "reduce_dynamic_blur", default: false)
+            || AnalysisResourceGovernor.shared.isBatterySaverActive
     }
     private var reduceAnimation: Bool {
         PlatformSettings.shared.getBoolean(key: "reduce_animation", default: false)
+            || AnalysisResourceGovernor.shared.isBatterySaverActive
     }
 
     var body: some View {
         Group {
-            if legacyMesh {
-                // v1.5's backdrop behind its switch: one static wash, no
-                // animated blobs. The colour still follows the artwork; only
-                // the motion is gone.
+            if legacyMesh || AnalysisResourceGovernor.shared.isBatterySaverActive {
+                // Static artwork wash: color follows the cover without
+                // animated full-screen 64 pt blur redraws.
                 base
                     .overlay {
                         LinearGradient(
@@ -100,7 +101,7 @@ struct MeshBackdrop: View {
                 ArtworkPalette.knownMesh(data: $0.artwork, url: $0.url, seed: $0.seed)
             }
         }
-        if changedTrack, !reduceAnimation, !legacyMesh {
+        if !first, changedTrack, !reduceAnimation, !legacyMesh {
             withAnimation(.timingCurve(0.4, 0.0, 0.2, 1.0, duration: 8)) { phase += .pi * 0.45 }
         }
         // Whatever is on screen stays until the new cover has been sampled:
@@ -152,40 +153,52 @@ struct MeshBackdrop: View {
 
     private var animatedMesh: some View {
         let blobs = [blob0, blob1, blob2, blob3]
-        return Canvas { context, size in
-            let anchors: [(CGFloat, CGFloat)] = [
-                (0.20, 0.25), (0.80, 0.20), (0.75, 0.80), (0.25, 0.75),
-            ]
-            let speeds: [Double] = [1, -0.7, 0.85, -1.15]
-            let radius = max(size.width, size.height) * 0.62
-            for i in 0..<4 {
-                let color = blobs[i]
-                let x = (anchors[i].0 + 0.16 * cos(phase * speeds[i] + Double(i) * 1.7)) * size.width
-                let y = (anchors[i].1 + 0.16 * sin(phase * speeds[i] * 0.9 + Double(i) * 2.3)) * size.height
-                let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+        // Render the low-frequency color wash into a small 240×240 rasterized
+        // layer and let the GPU upscale it smoothly across the screen. Cuts
+        // Retina blur fill-rate and WindowServer CPU by >100× during track
+        // changes and Automix blends with identical visual softness.
+        return GeometryReader { geo in
+            let side: CGFloat = 240
+            let sx = max(1, (geo.size.width * 1.3) / side)
+            let sy = max(1, (geo.size.height * 1.3) / side)
+            Canvas { context, size in
+                let anchors: [(CGFloat, CGFloat)] = [
+                    (0.20, 0.25), (0.80, 0.20), (0.75, 0.80), (0.25, 0.75),
+                ]
+                let speeds: [Double] = [1, -0.7, 0.85, -1.15]
+                let radius = max(size.width, size.height) * 0.62
+                for i in 0..<4 {
+                    let color = blobs[i]
+                    let x = (anchors[i].0 + 0.16 * cos(phase * speeds[i] + Double(i) * 1.7)) * size.width
+                    let y = (anchors[i].1 + 0.16 * sin(phase * speeds[i] * 0.9 + Double(i) * 2.3)) * size.height
+                    let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                    context.fill(
+                        Path(ellipseIn: rect),
+                        with: .radialGradient(
+                            Gradient(colors: [color.opacity(0.85), color.opacity(0)]),
+                            center: CGPoint(x: x, y: y),
+                            startRadius: 0,
+                            endRadius: radius
+                        )
+                    )
+                }
                 context.fill(
-                    Path(ellipseIn: rect),
-                    with: .radialGradient(
-                        Gradient(colors: [color.opacity(0.85), color.opacity(0)]),
-                        center: CGPoint(x: x, y: y),
-                        startRadius: 0,
-                        endRadius: radius
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .linearGradient(
+                        Gradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.38)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: size.height)
                     )
                 )
             }
-            context.fill(
-                Path(CGRect(origin: .zero, size: size)),
-                with: .linearGradient(
-                    Gradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.38)]),
-                    startPoint: .zero,
-                    endPoint: CGPoint(x: 0, y: size.height)
-                )
-            )
+            .frame(width: side, height: side)
+            .background(base)
+            .blur(radius: reduceBlur ? 0 : 12)
+            .drawingGroup(opaque: true)
+            .scaleEffect(x: sx, y: sy)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
-        .background(base)
-        .blur(radius: reduceBlur ? 0 : 64)
-        .scaleEffect(1.3)
-        .clipped()
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }

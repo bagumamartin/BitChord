@@ -286,7 +286,8 @@ struct ArtworkContinuation: View {
 
     private static let textures: NSCache<NSString, Texture> = {
         let cache = NSCache<NSString, Texture>()
-        cache.countLimit = 64
+        cache.countLimit = 12
+        cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
 
@@ -307,7 +308,7 @@ struct ArtworkContinuation: View {
         guard let image = await Task.detached(priority: .utility, operation: { makeTexture(source, key: seed) }).value
         else { return nil }
         let made = Texture(key: key, image: image)
-        textures.setObject(made, forKey: key as NSString)
+        textures.setObject(made, forKey: key as NSString, cost: image.bytesPerRow * image.height)
         return made
     }
 
@@ -541,8 +542,8 @@ struct CanvasBackdrop: View {
 private enum PlayerArtworkBlurCache {
     private static let images: NSCache<NSString, PlatformImage> = {
         let cache = NSCache<NSString, PlatformImage>()
-        cache.countLimit = 128
-        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 24
+        cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
     private static let context = CIContext(options: [.cacheIntermediates: false])

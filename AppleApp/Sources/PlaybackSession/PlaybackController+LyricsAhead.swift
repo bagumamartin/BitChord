@@ -58,13 +58,17 @@ extension PlaybackController {
         return true
     }
 
-    /// Looks for the next track's words. A few small requests, so it does not
-    /// wait for the track itself.
+    /// Looks for the next track's words. Skipped in the background, on metered
+    /// connections, and under Battery Saver so ahead lookups never waste radio
+    /// or CPU when nobody is reading lyrics.
     func findLyricsAhead(for entry: QueueEntry) {
         let settings = Self.lyricsSettings(for: entry.id)
         guard entry.id != current?.id, !entry.isLocal,
               PlatformSettings.shared.getBoolean(key: "synced_lyrics", default: true),
-              NetworkQuality.shared.connected, !OfflinePlaybackPolicy.isEnabled,
+              NetworkQuality.shared.connected, !NetworkQuality.shared.metered,
+              !OfflinePlaybackPolicy.isEnabled,
+              !MusicUnderstandingAnalyzer.isBackgrounded,
+              !AnalysisResourceGovernor.shared.isBatterySaverActive,
               lyricsAhead?.id != entry.id || lyricsAhead?.settings != settings else { return }
         lyricsAheadTask?.cancel()
         lyricsAheadTask = nil
@@ -75,9 +79,9 @@ extension PlaybackController {
             change(&ahead)
             lyricsAhead = ahead
         }
-        LyricsBridge.shared.fetchWithSourceStates(
+        LyricsBridge.shared.fetchAheadWithSourceStates(
             title: entry.title, artist: entry.artist, durationMs: Swift.Int64(entry.durationSeconds * 1000),
-            album: entry.albumName, videoId: entry.videoId, localPath: nil,
+            album: entry.albumName, videoId: entry.videoId,
             excluded: LyricsSetAside.sources(for: entry.id),
             callback: AttributedLyricsAdapter { _, label, lines in
                 Task { @MainActor in
@@ -105,49 +109,34 @@ extension PlaybackController {
         )
     }
 
-    /// Times those words against the track, once its audio is on its way.
+    /// Prefetches the next track's lyrics text and caches already word-synced
+    /// provider lyrics immediately, without running speculative Core ML
+    /// inference (~700 MB workspace) for a future song the listener may skip.
     func timeLyricsAhead(for entry: QueueEntry, source: String, headers: [String: String], duration: Double) {
         findLyricsAhead(for: entry)
-        guard LyricModelFile.compiled != nil, lyricsAheadTask == nil, duration > 0, source.hasPrefix("/"),
+        guard !MusicUnderstandingAnalyzer.isBackgrounded,
+              !AnalysisResourceGovernor.shared.isBatterySaverActive,
+              !NetworkQuality.shared.metered,
+              lyricsAheadTask == nil, duration > 0,
               let settings = lyricsAhead?.settings, lyricsAhead?.id == entry.id,
               LyricsAlignmentCache.finished(for: entry.id, settings: settings) == nil else { return }
-        let decode = Self.lyricsDecode(engine: engine, source: source, headers: headers, soon: false)
         lyricsAheadTask = Task(priority: .utility) { @MainActor [weak self] in
-            // Left in place when cancelled: it is another track's by then.
-            var again = false
-            defer { if !Task.isCancelled, !again { self?.lyricsAheadTask = nil } }
-            // The lookup, and a device that is hot or saving its battery.
-            for _ in 0..<60 {
+            defer { if !Task.isCancelled { self?.lyricsAheadTask = nil } }
+            for _ in 0..<30 {
                 guard let self, !Task.isCancelled, self.lyricsAhead?.id == entry.id else { return }
-                if self.lyricsAhead?.looked == true, !Self.holdsEarlyAnalysis { break }
+                if self.lyricsAhead?.looked == true { break }
                 try? await Task.sleep(for: .seconds(1))
             }
             guard let ahead = self?.lyricsAhead, ahead.id == entry.id, ahead.looked, !ahead.lines.isEmpty,
-                  !Self.holdsEarlyAnalysis, !Task.isCancelled else { return }
-            guard await LyricFitter.prepare(
-                ahead.lines, song: entry.id, durationSeconds: duration, decode: decode
-            ), !Task.isCancelled else { MemoryRelief.soon(); return }
-            // Not behind the transition, which can take longer to plan than the
-            // listener takes to skip.
-            let fitted = await LyricFitter.fit(
-                ahead.lines, song: entry.id, durationSeconds: duration, soon: true, decode: decode
-            )
-            MemoryRelief.soon()
-            guard let fitted, !Task.isCancelled else { return }
-            PlaybackDebugLog.shared.record("lyrics: ahead of time, \(fitted.note)", about: entry.id)
-            if fitted.coverage.anotherSong, LyricsSetAside.add(ahead.lines, label: ahead.label, for: entry.id) {
-                // The next source's, while there is still time.
-                again = true
-                self?.lyricsAheadTask = nil
-                self?.lyricsAhead = nil
-                self?.timeLyricsAhead(for: entry, source: source, headers: headers, duration: duration)
-                return
+                  !Task.isCancelled else { return }
+            // Already word/syllable-synced from the provider: cache immediately
+            // with zero audio decoding or Core ML work.
+            if !ahead.lines.contains(where: LyricsAudioAligner.needsWords) {
+                LyricsAlignmentCache.finish(
+                    .init(label: ahead.label, seconds: duration, coverage: .init(timed: 0, total: 0), lines: ahead.lines),
+                    for: entry.id, settings: settings
+                )
             }
-            guard fitted.coverage.timed > 0 || fitted.coverage.anotherSong || fitted.coverage.total == 0 else { return }
-            LyricsAlignmentCache.finish(
-                .init(label: ahead.label, seconds: duration, coverage: fitted.coverage, lines: fitted.lines),
-                for: entry.id, settings: settings
-            )
         }
     }
 
@@ -166,11 +155,12 @@ extension PlaybackController {
 
     /// Asks every source again for the picker, leaving the lyric shown alone.
     func loadLyricsSources() {
-        guard lyricsProviderStates.isEmpty, !lyricsLoading, let entry = current, !entry.isLocal else { return }
+        guard !lyricsAllSourcesLoaded, !lyricsLoading, let entry = current, !entry.isLocal else { return }
+        lyricsAllSourcesLoaded = true
         let generation = lyricsRequestGeneration
-        LyricsBridge.shared.fetchWithSourceStates(
+        LyricsBridge.shared.fetchAllSourceStates(
             title: entry.title, artist: entry.artist, durationMs: Swift.Int64(duration * 1000),
-            album: entry.albumName, videoId: entry.videoId, localPath: nil, excluded: [],
+            album: entry.albumName, videoId: entry.videoId, excluded: [],
             callback: AttributedLyricsAdapter { _, _, _ in },
             onSourceState: SourceStateAdapter { [weak self] source, _, state, lines in
                 Task { @MainActor in

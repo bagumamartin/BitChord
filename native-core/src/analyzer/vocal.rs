@@ -46,6 +46,8 @@ pub fn track(left: &[f32], right: &[f32], rate: f64) -> Option<Vec<f32>> {
         right.to_vec()
     };
     let spec = compute(&left, &right, SAMPLE_RATE)?;
+    drop(left);
+    drop(right);
     if spec.frames > FIXED_FRAMES {
         log::debug!(
             "automix: vocal window of {} frames exceeds {}",
@@ -54,8 +56,7 @@ pub fn track(left: &[f32], right: &[f32], rate: f64) -> Option<Vec<f32>> {
         );
         return None;
     }
-    let mask = models::with_vocal(|model| infer(model, &spec)).flatten();
-    drop(spec);
+    let mask = models::with_vocal(|model| infer(model, spec)).flatten();
     // After the model lock is released: one window is the longest single step.
     crate::pace::tick();
     mask
@@ -104,6 +105,7 @@ fn compute(left: &[f32], right: &[f32], sample_rate: f64) -> Option<Spectrogram>
         let source = &padded[channel];
         let channel_base = channel * BINS * frames;
         for first in (0..frames).step_by(BLOCK) {
+            crate::pace::tick();
             let count = BLOCK.min(frames - first);
             for offset in 0..count {
                 let start = (first + offset) * HOP;
@@ -127,9 +129,18 @@ fn compute(left: &[f32], right: &[f32], sample_rate: f64) -> Option<Spectrogram>
     Some(Spectrogram { values, frames })
 }
 
-fn infer(model: &rten::Model, spec: &Spectrogram) -> Option<Vec<f32>> {
+fn infer(model: &rten::Model, spec: Spectrogram) -> Option<Vec<f32>> {
     let input_id = *model.input_ids().first()?;
-    let mix = fill_fixed_frames(&spec.values, spec.frames);
+    let usable_frames = spec.frames;
+    // Consume `spec.values` before running the model so we never hold two
+    // 16 MB [1, 2, 2049, 960] spectrograms in RAM alongside BiLSTM buffers.
+    let mix = if usable_frames == FIXED_FRAMES {
+        spec.values
+    } else {
+        let filled = fill_fixed_frames(&spec.values, usable_frames);
+        drop(spec.values);
+        filled
+    };
     let tensor = NdTensorView::from_data([1, CHANNELS, BINS, FIXED_FRAMES], mix.as_slice());
     let outputs = match models::paced(|| model.run(vec![(input_id, tensor.into())], model.output_ids(), Some(models::run_options()))) {
         Ok(outputs) => outputs,
@@ -148,7 +159,7 @@ fn infer(model: &rten::Model, spec: &Spectrogram) -> Option<Vec<f32>> {
     if target.len() < CHANNELS * BINS * FIXED_FRAMES {
         return None;
     }
-    Some(reduce_to_band_curve(&mix, &target, spec.frames))
+    Some(reduce_to_band_curve(&mix, &target, usable_frames))
 }
 
 fn fill_fixed_frames(values: &[f32], frames: usize) -> Vec<f32> {

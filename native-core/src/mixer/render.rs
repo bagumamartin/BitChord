@@ -79,6 +79,18 @@ fn diagnostic_stage_signature(state: &MixerState) -> u32 {
                 .is_some_and(|voice| voice.smoothed_normalization != 1.0),
     );
     set(16, state.sing.active());
+    set(17, state.sound_mode == SoundMode::Dynamic);
+    set(
+        18,
+        state.loudness_match.enabled() && state.sound_mode != SoundMode::Transparent,
+    );
+    let loudness_origin_bits: u32 = match primary {
+        Some(v) if v.replay_gain.gain_db(v.normalization_mode).is_some() => 1,
+        Some(v) if v.measured_loudness.is_some() => 2,
+        Some(v) if v.loudness_db.is_some() => 3,
+        _ => 0,
+    };
+    signature |= loudness_origin_bits << 19;
     signature
 }
 
@@ -378,7 +390,8 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
             );
             let signature = diagnostic_stage_signature(state);
             let now = Instant::now();
-            let publish_diagnostics = state.last_diagnostic_signature != Some(signature)
+            let signature_changed = state.last_diagnostic_signature != Some(signature);
+            let publish_diagnostics = signature_changed
                 || state
                     .last_diagnostic_publish
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250));
@@ -388,101 +401,108 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
             }
             if publish_diagnostics {
                 if let Ok(mut nerd) = state.nerd.lock() {
-                    let mut stages = Vec::new();
                     let primary = primary_voice(state);
+                    let needs_stage_rebuild = signature_changed
+                        || nerd.active_stages.is_empty()
+                        || matching
+                        || state.sound_mode == SoundMode::Dynamic;
                     if let Some(v) = primary {
-                        if !v.resampler.passthrough() {
-                            stages.push("Rate conversion (libsoxr HQ)".into());
-                        }
                         nerd.converter_delay_frames = v.resampler.delay_frames();
-                        nerd.decoder_implementation = v.decoder.implementation().into();
-                        nerd.decoded_layout = v.decoder.layout();
-                        nerd.loudness_origin =
-                            if v.replay_gain.gain_db(v.normalization_mode).is_some() {
-                                "ReplayGain metadata"
-                            } else if v.measured_loudness.is_some() {
-                                "EBU R128 / BS.1770 LUFS"
-                            } else if v.loudness_db.is_some() {
-                                "YouTube relative loudness (not LUFS)"
-                            } else {
-                                "No measurement"
-                            }
-                            .into();
-                        if v.info.channels != 2 {
-                            stages.push("Channel mapping".into());
-                        }
-                        if v.user_stretch.is_some() {
-                            stages.push("Pitch-preserving speed".into());
-                        }
-                        if v.stretch.is_some() {
-                            stages.push("Automix tempo matching".into());
-                        }
-                        if v.spatial.enabled() {
-                            stages.push("Spatial / head tracking".into());
-                        }
-                        if v.skip_silence {
-                            stages.push("Silence trimming".into());
-                        }
-                    }
-                    if state.transition.is_some() {
-                        stages.push("Transition".into());
-                    }
-                    if state.volume != 1.0 || state.sleep_gain != 1.0 {
-                        stages.push("Application volume".into());
-                    }
-                    if state.clarity.active() {
-                        stages.push("Enhanced clarity (4× exciter)".into());
-                        if state.eq.active() {
-                            stages.push("Manual EQ / tone".into());
-                        }
-                        stages.push("True-peak protection".into());
-                    }
-                    if matching {
-                        stages.push(format!("Loudness matched for comparison ({:+.1} dB)", state.loudness_match.gain_db()));
-                    }
-                    if state.sing.active() {
-                        stages.push("Sing vocal reduction".into());
-                    }
-                    if state.sound_mode == SoundMode::Dynamic {
-                        stages.push("Dynamic loudness".into());
-                        // Report the compressor's current gain reduction from
-                        // the primary voice; it is cheap to read and tells the
-                        // listener the stage is actually working.
-                        if let Some(v) = primary {
-                            let gr = v.compressor.reduction_db;
-                            if gr > 0.05 {
-                                stages.push(format!("Dynamic compressor (−{gr:.1} dB)"));
-                            } else {
-                                stages.push("Dynamic compressor".into());
-                            }
-                        }
-                        stages.push("True-peak protection".into());
-                    }
-                    for v in state.current.iter().chain(state.incoming.iter()) {
-                        for (active, name) in [
-                            (v.spatial.enabled(), "Spatial / head tracking"),
-                            (v.stretch.is_some(), "Automix tempo matching"),
-                            (v.user_stretch.is_some(), "Pitch-preserving speed"),
-                            (v.filter.active(), "Transition filters"),
-                        ] {
-                            if active && !stages.iter().any(|s| s == name) {
-                                stages.push(name.into());
-                            }
-                        }
-                    }
-                    if let Some(v) = primary {
                         nerd.loudness_gain_db = normalization_gain(v, state.loudness_enabled).1;
+                        if signature_changed || nerd.decoder_implementation.is_empty() {
+                            nerd.decoder_implementation = v.decoder.implementation().into();
+                            nerd.decoded_layout = v.decoder.layout();
+                        }
+                        if signature_changed || nerd.loudness_origin.is_empty() {
+                            nerd.loudness_origin =
+                                if v.replay_gain.gain_db(v.normalization_mode).is_some() {
+                                    "ReplayGain metadata"
+                                } else if v.measured_loudness.is_some() {
+                                    "EBU R128 / BS.1770 LUFS"
+                                } else if v.loudness_db.is_some() {
+                                    "YouTube relative loudness (not LUFS)"
+                                } else {
+                                    "No measurement"
+                                }
+                                .into();
+                        }
                     }
-                    if nerd.loudness_gain_db.is_some() {
-                        stages.push("Normalization".into());
-                    } else if state
-                        .current
-                        .as_ref()
-                        .is_some_and(|v| v.smoothed_normalization != 1.0)
-                    {
-                        stages.push("Normalization settling".into());
+                    if needs_stage_rebuild {
+                        let mut stages = Vec::new();
+                        if let Some(v) = primary {
+                            if !v.resampler.passthrough() {
+                                stages.push("Rate conversion (libsoxr HQ)".into());
+                            }
+                            if v.info.channels != 2 {
+                                stages.push("Channel mapping".into());
+                            }
+                            if v.user_stretch.is_some() {
+                                stages.push("Pitch-preserving speed".into());
+                            }
+                            if v.stretch.is_some() {
+                                stages.push("Automix tempo matching".into());
+                            }
+                            if v.spatial.enabled() {
+                                stages.push("Spatial / head tracking".into());
+                            }
+                            if v.skip_silence {
+                                stages.push("Silence trimming".into());
+                            }
+                        }
+                        if state.transition.is_some() {
+                            stages.push("Transition".into());
+                        }
+                        if state.volume != 1.0 || state.sleep_gain != 1.0 {
+                            stages.push("Application volume".into());
+                        }
+                        if state.clarity.active() {
+                            stages.push("Enhanced clarity (4× exciter)".into());
+                            if state.eq.active() {
+                                stages.push("Manual EQ / tone".into());
+                            }
+                            stages.push("True-peak protection".into());
+                        }
+                        if matching {
+                            stages.push(format!("Loudness matched for comparison ({:+.1} dB)", state.loudness_match.gain_db()));
+                        }
+                        if state.sing.active() {
+                            stages.push("Sing vocal reduction".into());
+                        }
+                        if state.sound_mode == SoundMode::Dynamic {
+                            stages.push("Dynamic loudness".into());
+                            if let Some(v) = primary {
+                                let gr = v.compressor.reduction_db;
+                                if gr > 0.05 {
+                                    stages.push(format!("Dynamic compressor (−{gr:.1} dB)"));
+                                } else {
+                                    stages.push("Dynamic compressor".into());
+                                }
+                            }
+                            stages.push("True-peak protection".into());
+                        }
+                        for v in state.current.iter().chain(state.incoming.iter()) {
+                            for (active, name) in [
+                                (v.spatial.enabled(), "Spatial / head tracking"),
+                                (v.stretch.is_some(), "Automix tempo matching"),
+                                (v.user_stretch.is_some(), "Pitch-preserving speed"),
+                                (v.filter.active(), "Transition filters"),
+                            ] {
+                                if active && !stages.iter().any(|s| s == name) {
+                                    stages.push(name.into());
+                                }
+                            }
+                        }
+                        if nerd.loudness_gain_db.is_some() {
+                            stages.push("Normalization".into());
+                        } else if state
+                            .current
+                            .as_ref()
+                            .is_some_and(|v| v.smoothed_normalization != 1.0)
+                        {
+                            stages.push("Normalization settling".into());
+                        }
+                        nerd.active_stages = stages;
                     }
-                    nerd.active_stages = stages;
                     nerd.protection_reduction_db = state.protector.reduction_db;
                     nerd.protection_interventions = state.protector.interventions
                         + state
@@ -492,7 +512,9 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
                             .unwrap_or(0);
                     nerd.queued_target_ms = state.queue_target_ms;
                     nerd.sing_level = state.sing.level();
-                    nerd.build_revision = env!("BITCHORD_CORE_REVISION").into();
+                    if nerd.build_revision.is_empty() {
+                        nerd.build_revision = env!("BITCHORD_CORE_REVISION").into();
+                    }
                 }
             }
 

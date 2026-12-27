@@ -48,6 +48,8 @@ struct ConnectDevicesSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .onAppear { manager.beginBrowsing() }
+            .onDisappear { manager.endBrowsing() }
         }
     }
 

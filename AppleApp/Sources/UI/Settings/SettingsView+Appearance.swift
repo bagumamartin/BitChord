@@ -60,6 +60,11 @@ extension SettingsView {
         rows.row("Animate over Cellular", "canvas", "hotspot", "mobile data", when: canvas) {
             Toggle(MeteredNetwork.covers, isOn: $canvasCellular)
         }
+        #if os(iOS)
+        rows.row("Animated Lock-Screen Artwork", "lock screen", "canvas", "battery", "motion", when: canvas) {
+            SettingsToggle("Animated Lock-Screen Artwork", detail: "Downloads motion covers for the Lock Screen on Wi-Fi", isOn: $lockScreenAnimatedArtwork)
+        }
+        #endif
         rows.row("Spotify Canvas", "sp_dc", "cookie", "motion art", when: canvas) {
             SettingsLink(
                 "Spotify Canvas",
@@ -152,13 +157,11 @@ extension SettingsView {
                 : Locale.current.localizedString(forIdentifier: translationLanguage) ?? translationLanguage
             ) { TranslationPreferenceView(selection: $translationLanguage, translator: controller.lyricsTranslator) }
         }
-        #if !arch(x86_64)
         rows.row("Word Timing", "word-by-word", "karaoke", "align", "download", "storage", when: syncedLyrics) {
             SettingsLink("Word Timing", value: WordTimingView.summary(isOn: lyricWordTiming)) {
                 WordTimingView(isOn: $lyricWordTiming, changed: controller.lyricsTimingChanged)
             }
         }
-        #endif
         rows.row("Lyrics Sources", "provider", "paxsenix", "api key", "lrc", "genius", "musixmatch") {
             SettingsLink("Lyrics Sources", value: LyricsSourceOption.summary(lyricsSources)) {
                 LyricsSourcesView(selection: $lyricsSources, order: $lyricsSourceOrder, syllableSync: $syllableSync)

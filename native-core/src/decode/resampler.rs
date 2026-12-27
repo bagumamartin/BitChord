@@ -105,12 +105,15 @@ impl StreamResampler {
             return input.to_vec();
         }
         assert!(!self.drained, "reset drained converter before reuse");
-        let mut result = Vec::new();
+        let total_frames = input.len() / self.channels;
+        let initial_cap = ((total_frames as f64 * self.ratio).ceil() as usize + 1024) * self.channels;
+        let mut result = Vec::with_capacity(initial_cap);
         let mut cursor = 0;
         while cursor < input.len() {
             let frames = (input.len() - cursor) / self.channels;
-            let capacity = (frames as f64 * self.ratio).ceil() as usize + 8192;
-            let mut out = vec![0.0f32; capacity * self.channels];
+            let capacity = (frames as f64 * self.ratio).ceil() as usize + 1024;
+            let start = result.len();
+            result.resize(start + capacity * self.channels, 0.0);
             let (mut consumed, mut produced) = (0, 0);
             let error = unsafe {
                 soxr_process(
@@ -118,14 +121,14 @@ impl StreamResampler {
                     input[cursor..].as_ptr().cast(),
                     frames,
                     &mut consumed,
-                    out.as_mut_ptr().cast(),
+                    result[start..].as_mut_ptr().cast(),
                     capacity,
                     &mut produced,
                 )
             };
             assert!(error.is_null(), "soxr process: {}", message(error));
             assert!(consumed > 0 || produced > 0, "soxr made no progress");
-            result.extend_from_slice(&out[..produced * self.channels]);
+            result.truncate(start + produced * self.channels);
             cursor += consumed * self.channels;
         }
         result
@@ -137,7 +140,8 @@ impl StreamResampler {
         self.drained = true;
         let mut result = Vec::new();
         loop {
-            let mut out = vec![0.0f32; 8192 * self.channels];
+            let start = result.len();
+            result.resize(start + 8192 * self.channels, 0.0);
             let mut produced = 0;
             let error = unsafe {
                 soxr_process(
@@ -145,13 +149,13 @@ impl StreamResampler {
                     ptr::null(),
                     0,
                     ptr::null_mut(),
-                    out.as_mut_ptr().cast(),
+                    result[start..].as_mut_ptr().cast(),
                     8192,
                     &mut produced,
                 )
             };
             assert!(error.is_null(), "soxr flush: {}", message(error));
-            result.extend_from_slice(&out[..produced * self.channels]);
+            result.truncate(start + produced * self.channels);
             if produced == 0 {
                 break;
             }

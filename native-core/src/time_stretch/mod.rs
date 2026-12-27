@@ -340,9 +340,9 @@ impl TimeStretch {
         // Sum channel correlations, not the channels themselves. L+R can
         // cancel on wide stereo material, leaving no alignment reference.
         // One shared placement still preserves the stereo timing.
-        let reference_stereo: Vec<[f32; 2]> = (0..self.correlate)
-            .map(|i| [self.left_at(reference + i), self.right_at(reference + i)])
-            .collect();
+        let ref_start = (reference - self.base) * 2;
+        let ref_slice = &self.fifo[ref_start..ref_start + self.correlate * 2];
+        let inv_ref_coarse = Self::inv_energy(ref_slice, COARSE);
         let earliest = self.anchor.saturating_sub(self.search as usize);
         let latest = self.anchor + self.search as usize;
         let usable = |candidate: usize| {
@@ -368,7 +368,7 @@ impl TimeStretch {
                     continue;
                 }
                 considered = true;
-                let score = self.similarity(&reference_stereo, candidate, COARSE);
+                let score = self.similarity(ref_slice, candidate, COARSE, inv_ref_coarse);
                 if score > best_score {
                     best_score = score;
                     best = candidate;
@@ -384,15 +384,16 @@ impl TimeStretch {
             }
         }
         // Refine between the coarse steps, at full resolution.
+        let inv_ref_fine = Self::inv_energy(ref_slice, 1);
         let centre = best;
-        let mut best_score = self.similarity(&reference_stereo, centre, 1);
+        let mut best_score = self.similarity(ref_slice, centre, 1, inv_ref_fine);
         for distance in 1..COARSE {
             for candidate in [centre.checked_sub(distance), Some(centre + distance)] {
                 let Some(candidate) = candidate else { continue };
                 if !usable(candidate) {
                     continue;
                 }
-                let score = self.similarity(&reference_stereo, candidate, 1);
+                let score = self.similarity(ref_slice, candidate, 1, inv_ref_fine);
                 if score > best_score {
                     best_score = score;
                     best = candidate;
@@ -402,22 +403,54 @@ impl TimeStretch {
         best
     }
 
+    #[inline]
+    fn inv_energy(reference: &[f32], stride: usize) -> f32 {
+        let mut energy = 0.0f32;
+        if stride == 1 {
+            for &s in reference {
+                energy += s * s;
+            }
+        } else {
+            let step = stride * 2;
+            let mut i = 0;
+            while i + 1 < reference.len() {
+                let l = reference[i];
+                let r = reference[i + 1];
+                energy += l * l + r * r;
+                i += step;
+            }
+        }
+        1.0 / energy.max(1.0e-9).sqrt()
+    }
+
     /// Normalised correlation of the input at `candidate` with `reference`,
     /// over every `stride`-th sample. Normalised, so a quiet stretch of input
     /// cannot win on level alone.
-    fn similarity(&self, reference: &[[f32; 2]], candidate: usize, stride: usize) -> f32 {
+    #[inline]
+    fn similarity(&self, reference: &[f32], candidate: usize, stride: usize, inv_ref_norm: f32) -> f32 {
+        let cand_start = (candidate - self.base) * 2;
+        let cand = &self.fifo[cand_start..cand_start + reference.len()];
         let mut dot = 0.0f32;
         let mut energy = 0.0f32;
-        let mut reference_energy = 0.0f32;
-        for i in (0..self.correlate).step_by(stride) {
-            let samples = [self.left_at(candidate + i), self.right_at(candidate + i)];
-            for ch in 0..2 {
-                dot += samples[ch] * reference[i][ch];
-                energy += samples[ch] * samples[ch];
-                reference_energy += reference[i][ch] * reference[i][ch];
+        if stride == 1 {
+            for (&r, &c) in reference.iter().zip(cand.iter()) {
+                dot += c * r;
+                energy += c * c;
+            }
+        } else {
+            let step = stride * 2;
+            let mut i = 0;
+            while i + 1 < reference.len() {
+                let cl = cand[i];
+                let cr = cand[i + 1];
+                let rl = reference[i];
+                let rr = reference[i + 1];
+                dot += cl * rl + cr * rr;
+                energy += cl * cl + cr * cr;
+                i += step;
             }
         }
-        dot / (reference_energy.max(1.0e-9) * energy.max(1.0e-9)).sqrt()
+        dot * inv_ref_norm / energy.max(1.0e-9).sqrt()
     }
 
     /// Windows the frame at `at` into the accumulator and emits one hop.

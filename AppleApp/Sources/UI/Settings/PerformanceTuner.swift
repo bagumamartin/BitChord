@@ -26,14 +26,45 @@ final class PerformanceTuner {
 
     #if os(iOS)
     private var link: CADisplayLink?
+    private var requestedHighPerformance = false
+    private var requestedRefreshRateHz = 60
+    private var isSuspended = false
     #endif
+
+    func setSuspended(_ suspended: Bool) {
+        #if os(iOS)
+        guard isSuspended != suspended else { return }
+        isSuspended = suspended
+        reconcile()
+        #else
+        _ = suspended
+        #endif
+    }
 
     func apply(highPerformance: Bool, refreshRateHz: Int) {
         #if os(iOS)
+        requestedHighPerformance = highPerformance
+        requestedRefreshRateHz = refreshRateHz
+        reconcile()
+        #else
+        // macOS varies the refresh itself (ProMotion is the panel's own
+        // policy); there is no per-app hold to request, so the persisted key is
+        // the whole of the setting there.
+        _ = (highPerformance, refreshRateHz)
+        #endif
+    }
+
+    #if os(iOS)
+    private func reconcile() {
         link?.invalidate()
         link = nil
-        guard highPerformance else { return }
-        let clamped = min(max(refreshRateHz, 30), 240)
+        let info = ProcessInfo.processInfo
+        let throttled = isSuspended
+            || info.isLowPowerModeEnabled
+            || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+            || AnalysisResourceGovernor.shared.isBatterySaverActive
+        guard requestedHighPerformance, !throttled else { return }
+        let clamped = min(max(requestedRefreshRateHz, 30), 240)
         let link = CADisplayLink(target: self, selector: #selector(tick))
         if #available(iOS 15.0, *) {
             let max = Float(clamped)
@@ -43,13 +74,8 @@ final class PerformanceTuner {
         }
         link.add(to: .main, forMode: .common)
         self.link = link
-        #else
-        // macOS varies the refresh itself (ProMotion is the panel's own
-        // policy); there is no per-app hold to request, so the persisted key is
-        // the whole of the setting there.
-        _ = (highPerformance, refreshRateHz)
-        #endif
     }
+    #endif
 
     #if os(iOS)
     @objc private func tick() {}

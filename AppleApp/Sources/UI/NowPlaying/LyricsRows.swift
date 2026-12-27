@@ -508,7 +508,7 @@ struct LyricRowView: View, Equatable {
         .environment(\.layoutDirection, row.rightToLeft ? .rightToLeft : .leftToRight)
         .scaleEffect(look.scale, anchor: trailingSide ? .trailing : .leading)
         .opacity(look.alpha)
-        .blur(radius: look.blur)
+        .blur(radius: AnalysisResourceGovernor.shared.isBatterySaverActive ? 0 : look.blur)
         .animation(LyricStyle.settle, value: look)
     }
 
@@ -562,7 +562,7 @@ struct LyricGapRow: View {
         .contentShape(Rectangle())
         .onTapGesture(coordinateSpace: .named(LyricStyle.page), perform: onTap)
         .opacity(look.alpha)
-        .blur(radius: look.blur)
+        .blur(radius: AnalysisResourceGovernor.shared.isBatterySaverActive ? 0 : look.blur)
         .animation(LyricStyle.settle, value: open)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Instrumental break")

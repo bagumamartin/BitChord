@@ -67,10 +67,9 @@ extension PlaybackController {
         automaticLoadEntryId = nil
         automaticSkips = 0
         state = .playing
-        persistSession()
+        schedulePersistSession()
         refreshArtwork(entry, source: info.source)
         fetchLyrics(for: entry)
-        fetchCanvas(for: entry)
         bestPartItemDidChange()
         applySpatialPreference()
         try? engine.setLoudnessMode(mode: routeAwareLoudnessMode)
@@ -101,7 +100,6 @@ extension PlaybackController {
         widgetPublisher.publish(entry: entry, isPlaying: true,
                                 canNext: playingIndex + 1 < queue.count,
                                 canPrevious: index > 0)
-        if dolbyRenderer == nil { lookForBetterCopy(entry, codec: info.codec, kbps: info.kbps) }
         let output = engine.outputDevice()
         let sourceKind: String
         switch resolvedOrigin[entry.id] {
@@ -124,11 +122,42 @@ extension PlaybackController {
             "quality-start source=\(sourceKind) route_kind=\(AudioRouteState.shared.kind) claimed_quality=\(AppSettings.shared.effectiveAudioQuality(metered: NetworkQuality.shared.metered).name) claimed_max_kbps=\(NetworkQuality.shared.maxKbps) measured_codec=\(info.codec) measured_rate=\(info.sampleRate) measured_depth=\(info.bitDepth) measured_kbps=\(info.kbps) output_rate=\(output.sampleRate) output_format=\(output.sampleFormat) loudness_origin=\(loudnessOrigin) loudness_detail=\(nerd?.loudnessOrigin ?? "No measurement") loudness_db=\(currentLoudnessDb.map { String($0) } ?? "unknown") loudness_mode=\(loudnessMode) bit_perfect=\(output.bitPerfectActive)",
             about: entry.id
         )
-        // The incoming source must be ready before the outgoing tail begins.
-        // Waiting for the current download here made prefetch start up to eight
-        // seconds late, then full analysis delayed queueing it even further.
-        syncEngineQueueNext()
-        scheduleSequencing()
+        // Heavy post-load enrichment (Canvas download, lossless quality
+        // upgrade race, next-track prefetch/Automix, Smart Sequencing, and
+        // skip-deferred Autoplay refresh). When the listener is browsing by
+        // skipping/backing, wait 1.2 s for the selection to settle so rejected
+        // songs never launch these pipelines; otherwise run immediately.
+        let generation = playGeneration
+        let deferForSkipBrowsing = !restoredStream
+            && (ProcessInfo.processInfo.systemUptime - lastManualSkipAt) < 5.0
+        let needsAutoplayRefresh = pendingSkippedAutoplayRefresh
+        pendingSkippedAutoplayRefresh = false
+        let codec = info.codec
+        let kbps = info.kbps
+        let runEnrichment: () -> Void = { [weak self] in
+            guard let self, self.playGeneration == generation, self.current?.id == entry.id else { return }
+            self.fetchCanvas(for: entry)
+            if self.dolbyRenderer == nil { self.lookForBetterCopy(entry, codec: codec, kbps: kbps) }
+            if needsAutoplayRefresh { self.maybeAutoplay(force: true) }
+            self.syncEngineQueueNext()
+            self.scheduleSequencing()
+        }
+        postLoadEnrichmentTask?.cancel()
+        if deferForSkipBrowsing {
+            postLoadEnrichmentTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(1200))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.postLoadEnrichmentTask = nil
+                runEnrichment()
+            }
+        } else {
+            postLoadEnrichmentTask = nil
+            runEnrichment()
+        }
     }
 
     /// Legacy cached WebM files can lack both container and saved duration.
@@ -180,7 +209,7 @@ extension PlaybackController {
                 about: entry.id
             )
             automaticLoadEntryId = queue[next].id
-            loadCurrent(next, refreshAutoplay: true)
+            loadCurrent(next, refreshAutoplay: true, preserveAudioOutput: true)
             return
         }
         automaticLoadEntryId = nil
@@ -230,43 +259,39 @@ extension PlaybackController {
         return Set([id, nextEntry?.id, aheadID].compactMap { $0 })
     }
 
-    /// Fetches and studies the song after the next one while this one plays on.
-    ///
-    /// The work is what the start of the next song would have to do, moved to
-    /// minutes when nothing else is going on: that song then opens without it,
-    /// and where it will mix into this one is on its bar within seconds. Not on
-    /// a metered connection, on a hot or saving device, or near a transition.
+    /// Studies the song after the next one while this one plays on — ONLY when
+    /// its audio file is already cached on disk. Never downloads a second
+    /// upcoming song over the network solely to pre-analyze Automix beats.
     private func studyAhead(
         of next: ResolvedSource, duration nextDuration: Double, generation: UInt64, revision: UInt64,
         accountGeneration: Int64, prefs: ResolvePrefs
     ) async {
         guard let entry = followingEntry, studiedAheadID != entry.id, entry.id != nextEntry?.id, !entry.isLocal,
-              automixPerformanceMode != "EFFICIENT", !karaokeEnabled else { return }
+              automixPerformanceMode != "EFFICIENT", !karaokeEnabled,
+              !MusicUnderstandingAnalyzer.isBackgrounded,
+              !AnalysisResourceGovernor.shared.isBatterySaverActive else { return }
         func wanted() -> Bool {
             !Task.isCancelled && playGeneration == generation && queueNextRevision == revision
                 && followingEntry?.id == entry.id && PageSession.generation() == accountGeneration
                 && NetworkQuality.shared.connected && !NetworkQuality.shared.metered && !OfflinePlaybackPolicy.isEnabled
+                && !MusicUnderstandingAnalyzer.isBackgrounded
+                && !AnalysisResourceGovernor.shared.isBatterySaverActive
                 && !Self.holdsEarlyAnalysis && duration - playbackPosition > 75
         }
+        // Only study a second successor that is ALREADY saved on disk (download
+        // or completed stream cache) — never download song N+2 speculatively.
+        let cachedPath: String?
+        if let asset = await DownloadStore.shared.playbackAsset(for: entry, onlyOriginal: false) {
+            cachedPath = asset.path
+        } else {
+            cachedPath = await StreamFileCache.shared.path(for: entry.id, allowGrowing: false, allowQualityFallback: true)
+        }
+        guard let file = cachedPath, wanted() else { return }
         // A listener going through a list leaves songs within the first minute.
         while wanted(), playbackPosition < 50 { try? await Task.sleep(for: .seconds(3)) }
         guard wanted() else { return }
-        aheadID = entry.id
-        Self.releaseObsoleteStreams(keeping: streamsWanted(with: current?.id))
-        guard let selection = try? await Self.resolveSource(entry, prefs: prefs, preparationBudget: 20),
-              let arriving = try? await Self.bufferPreparedSource(selection, mediaId: entry.id).source,
-              !arriving.isLiveHLS else { return }
-        // The kept copy, under the name it will have when its turn comes.
-        var file: String?
-        while wanted(), file == nil {
-            if Self.fileSettled(arriving.source) {
-                file = await StreamFileCache.shared.path(for: entry.id, allowGrowing: false, allowQualityFallback: true)
-            }
-            if file == nil { try? await Task.sleep(for: .seconds(2)) }
-        }
-        guard wanted(), let file else { return }
         let engine = engine
-        let length = entry.durationSeconds > 0 ? entry.durationSeconds : Double(arriving.durationSec ?? 0)
+        let length = entry.durationSeconds
         if MusicUnderstandingAnalyzer.isAvailable {
             _ = await AnalysisTurns.take {
                 await MusicUnderstandingAnalyzer.analyzeAndSeed(filePath: file) { path, destination in
@@ -291,7 +316,7 @@ extension PlaybackController {
         MemoryRelief.soon()
         guard wanted() else { return }
         studiedAheadID = entry.id
-        debugLog.record("automix: studied ahead", about: entry.id)
+        debugLog.record("automix: studied ahead (cached)", about: entry.id)
     }
 
     /// Holds next-track preparation until this track is [settledAt] in, at most 20 s,
@@ -435,14 +460,46 @@ extension PlaybackController {
                     engine: engine, settledAt: studied ? 3 : 15, outgoingDuration: outgoingDuration,
                     transitionSeconds: fadeSeconds
                 )
-                let selection: ResolveOutcome
-                if let repeatedSource {
-                    selection = ResolveOutcome(source: repeatedSource, leftover: nil)
-                } else {
-                    selection = try await Self.resolveSource(next, prefs: prefs, preparationBudget: preparationBudget)
+                // Retry transient next-track preparation failures with backoff
+                // while the current track is still playing so the successor
+                // gets armed before natural end (avoids un-armed background
+                // track switches, issue #34).
+                let retryDelays: [UInt64] = [5, 15, 45]
+                var outcome: ResolveOutcome?
+                var lastError: Error?
+                for attemptIndex in 0...retryDelays.count {
+                    do {
+                        let selection: ResolveOutcome
+                        if let repeatedSource {
+                            selection = ResolveOutcome(source: repeatedSource, leftover: nil)
+                        } else {
+                            selection = try await Self.resolveSource(next, prefs: prefs, preparationBudget: preparationBudget)
+                        }
+                        try Task.checkCancellation()
+                        outcome = try await Self.bufferPreparedSource(selection, mediaId: nextId)
+                        break
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastError = error
+                        if attemptIndex < retryDelays.count,
+                           await NetworkQuality.shared.connected,
+                           !OfflinePlaybackPolicy.isEnabled {
+                            let delaySec = retryDelays[attemptIndex]
+                            let remaining = outgoingDuration - engine.positionSeconds()
+                            if outgoingDuration <= 0 || remaining > Double(delaySec) + 8 {
+                                PlaybackDebugLog.shared.record(
+                                    "next-track preparation attempt \(attemptIndex + 1) failed (\(error.localizedDescription)); retrying in \(delaySec)s",
+                                    about: nextId
+                                )
+                                try await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
+                                continue
+                            }
+                        }
+                        throw error
+                    }
                 }
-                try Task.checkCancellation()
-                let outcome = try await Self.bufferPreparedSource(selection, mediaId: nextId)
+                guard let outcome else { throw lastError ?? CancellationError() }
                 let stillCurrent = await MainActor.run { [weak self] in
                     guard let self else { return false }
                     return self.playGeneration == generation
@@ -539,6 +596,27 @@ extension PlaybackController {
                     )
                 }
                 guard automix, !currentSource.isEmpty else { return }
+                // In the background (default "Cached Only") or explicit Battery
+                // Saver On, skip uncached ML analysis and keep the already-queued
+                // smooth equal-power overlap so background playback stays cool
+                // and well clear of iOS background CPU/memory limits.
+                if !AnalysisResourceGovernor.shared.allowsUncachedAnalysis {
+                    let outCached = AutomixOverlayCache.seedCached(forFilePath: currentSource)
+                    let inCached = AutomixOverlayCache.seedCached(forFilePath: resolved.source)
+                    if !(outCached && inCached) {
+                        if MusicUnderstandingAnalyzer.isBackgrounded {
+                            await MainActor.run { [weak self] in
+                                guard let self, self.playGeneration == generation else { return }
+                                self.deferredForegroundAutomix = true
+                            }
+                        }
+                        PlaybackDebugLog.shared.record(
+                            "automix: keeping equal-power overlap (uncached analysis deferred by power policy)",
+                            about: nextId
+                        )
+                        return
+                    }
+                }
                 let fade = Double(PlatformSettings.shared.getInt(key: "crossfade_seconds", default: 0))
                 // ResolveSource returns when the progressive intro is on disk.
                 // Analyze it now against the queued safety overlap, then refresh

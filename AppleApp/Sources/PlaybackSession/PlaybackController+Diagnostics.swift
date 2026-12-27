@@ -195,7 +195,7 @@ extension PlaybackController {
         await AudioSessionManager.deactivate()
         let result: [String: Any] = ["checks": checks, "samples": samples,
             "quality": ["wifiSaved": PlatformSettings.shared.getString(key: "audio_quality_wifi", default: "LOSSLESS"),
-                        "mobileSaved": PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "LOSSLESS"),
+                        "mobileSaved": PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "HIGH"),
                         "wifiPolicy": AppSettings.shared.effectiveAudioQuality(metered: false).name,
                         "mobilePolicy": AppSettings.shared.effectiveAudioQuality(metered: true).name,
                         "metered": NetworkQuality.shared.metered,
@@ -411,7 +411,7 @@ extension PlaybackController {
         await AudioSessionManager.deactivate()
         let result: [String: Any] = ["checks": checks, "samples": samples,
             "quality": ["wifiSaved": PlatformSettings.shared.getString(key: "audio_quality_wifi", default: "LOSSLESS"),
-                        "mobileSaved": PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "LOSSLESS"),
+                        "mobileSaved": PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "HIGH"),
                         "wifiPolicy": AppSettings.shared.effectiveAudioQuality(metered: false).name,
                         "mobilePolicy": AppSettings.shared.effectiveAudioQuality(metered: true).name,
                         "metered": NetworkQuality.shared.metered,

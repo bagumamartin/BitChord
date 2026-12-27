@@ -243,6 +243,10 @@ fn try_accelerated(
     }
     let accelerator = accelerator?;
     let inference = infer_accelerated(accelerator, values, frames);
+    // Explicitly release ~430 MB of Core ML ANE buffers now that the whole
+    // track's beat pass is complete (never mid-pass between windows), before
+    // the vocal-separation pass loads its ~250 MB workspace.
+    accelerator.release();
     if inference.is_none() {
         log::warn!(
             "automix: accelerated beat pass failed; the whole track is recomputed on rten"
@@ -756,6 +760,7 @@ mod tests {
                 downbeat: crate::analyzer::f32_le_bytes(&vec![0.5; CHUNK_FRAMES]),
             })
         }
+        fn release(&self) {}
     }
 
     #[test]

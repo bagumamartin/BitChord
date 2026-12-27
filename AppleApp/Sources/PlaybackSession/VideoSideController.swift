@@ -217,7 +217,10 @@ final class VideoSideController {
             size = CGSize(width: target.width, height: target.height)
         }
         if item.preferredMaximumResolution != size { item.preferredMaximumResolution = size }
-        item.preferredForwardBufferDuration = pictureSize == .small ? 4 : 15
+        // Keep forward buffer bounded (6 s large, 4 s thumbnail) so active and
+        // outgoing 1080p video decoders do not accumulate 100+ MB of decoded
+        // frames during transitions and skips.
+        item.preferredForwardBufferDuration = pictureSize == .small ? 4 : 6
     }
 
     /// A picture that goes on playing on its own while the next one mixes in.

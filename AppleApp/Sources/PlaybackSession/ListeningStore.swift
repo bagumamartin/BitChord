@@ -247,9 +247,18 @@ final class ListeningStore {
         } else {
             open = OpenBucket(key: nowKey)
         }
-        if let data = UserDefaults.standard.data(forKey: v1Key),
+        if let data = RuntimeDefaults.store.data(forKey: v1Key),
            let decoded = try? JSONDecoder().decode(Bucket.self, from: data) {
             bucket = decoded
+            // Clean up any legacy 400 KB+ v1 blob left in UserDefaults.standard.
+            if UserDefaults.standard.object(forKey: v1Key) != nil {
+                UserDefaults.standard.removeObject(forKey: v1Key)
+            }
+        } else if let legacy = UserDefaults.standard.data(forKey: v1Key),
+                  let decoded = try? JSONDecoder().decode(Bucket.self, from: legacy) {
+            bucket = decoded
+            RuntimeDefaults.store.set(legacy, forKey: v1Key)
+            UserDefaults.standard.removeObject(forKey: v1Key)
         } else {
             bucket = Bucket()
         }
@@ -328,7 +337,9 @@ final class ListeningStore {
         let write = { [self] in
             writeMonth(month)
             if let data = try? JSONEncoder().encode(all) {
-                UserDefaults.standard.set(data, forKey: v1Key)
+                // Store off UserDefaults.standard so periodic listening-stat
+                // saves never fire SwiftUI's UserDefaultObserver across the app.
+                RuntimeDefaults.store.set(data, forKey: v1Key)
             }
         }
         if wait { persistQueue.sync(execute: write) } else { persistQueue.async(execute: write) }

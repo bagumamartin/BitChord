@@ -229,11 +229,14 @@ private class LyricStageView: LayerHost {
 
     private func startWatching() {
         watch?.cancel()
-        guard window != nil else { return }
+        watch = nil
+        // Core Animation holds a paused layer steady on its own; only poll for
+        // audio-clock drift while actively playing on screen.
+        guard window != nil, clock?.playing == true else { return }
         watch = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(250), tolerance: .milliseconds(50)) } catch { return }
-                guard let self else { return }
+                do { try await Task.sleep(for: .milliseconds(500), tolerance: .milliseconds(100)) } catch { return }
+                guard let self, self.clock?.playing == true else { return }
                 if abs(self.songTime() - self.stageTime()) > Self.tolerance { self.anchor() }
             }
         }

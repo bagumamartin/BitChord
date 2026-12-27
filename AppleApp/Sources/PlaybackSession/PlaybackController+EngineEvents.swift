@@ -145,7 +145,7 @@ extension PlaybackController {
             beginSmartMixIfNeeded()
             if dolbyRenderer == nil { lookForBetterCopy(entry, codec: info.codec, kbps: info.kbps) }
         }
-        persistSession()
+        schedulePersistSession()
         syncEngineQueueNext()
         scheduleSequencing()
         maybeAutoplay(lowWaterRefill: true)
@@ -161,6 +161,9 @@ extension PlaybackController {
             return
         }
         guard reason == .natural else { return }
+        // Never let a natural end from an outgoing or interrupted voice skip a
+        // track that is currently loading or recovering.
+        guard state != .buffering else { return }
         // A natural end for a voice the transport already left (manual skip,
         // or a blend that already handed off) must not move or stop the new
         // selection. Empty source keeps backward compatibility with callers
@@ -216,7 +219,7 @@ extension PlaybackController {
         case .off:
             if let next = nextPlayableIndex(after: playingIndex) {
                 automaticLoadEntryId = queue[next].id
-                loadCurrent(next, refreshAutoplay: false)
+                loadCurrent(next, refreshAutoplay: false, preserveAudioOutput: true)
                 return
             }
             state = .stopped
