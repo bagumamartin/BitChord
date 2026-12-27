@@ -608,7 +608,10 @@ final class DownloadStore {
                 let entry = song.asEntry(fallbackArt: page.thumbnailUrl), id = requestId(entry, quality: quality)
                 requests.append(id); _ = enqueue(entry, quality: quality)
             }
-            index.owners[ownerId] = Owner(id: ownerId, browseId: browseId, accountId: scope, title: page.title, requests: requests)
+            let known = Set(index.owners[ownerId]?.requests ?? [])
+            let owner = Owner(id: ownerId, browseId: browseId, accountId: scope, title: page.title, requests: requests)
+            index.owners[ownerId] = owner
+            exportSaved(joining: owner, except: known)
             persist(); prune(); pump()
             return .started
         } catch { PlaybackDebugLog.shared.record("collection refresh failed; previous membership retained: \(error)"); return .ignoredLocalTrack }
@@ -725,6 +728,7 @@ final class DownloadStore {
         guard owner.accountId == scope else { return nil }
         if owner.title.isEmpty { owner.title = title }
         if index.requestEntryKeys == nil { index.requestEntryKeys = [:] }
+        let knownRequests = exportsDownloads ? Set(owner.requests) : []
 
         // Pre-indexed once per batch.
         var jobIndexById: [String: Int] = [:]
@@ -835,6 +839,7 @@ final class DownloadStore {
 
         index.owners[ownerId] = owner
         refreshDownloadedEntryKeys()
+        exportSaved(joining: owner, except: knownRequests)
         persist(); pump()
         return queued
     }
@@ -1079,6 +1084,7 @@ final class DownloadStore {
                 existing.recordingVerified = true; index.assets[assetId] = existing
             }
             guard finishJob(job, asset: existing) else { return }
+            exportCopy(of: existing, for: job.id)
             persist(); backend.finish(id: job.runID); return
         }
         let lyricLookup = beginLyricLookup(job: job, videoId: hit.youtubeVideoId ?? job.entry.videoId ?? job.entry.id)
@@ -1152,17 +1158,7 @@ final class DownloadStore {
         }
         persist()
         backend.finish(id: job.runID)
-        if PlatformSettings.shared.getBoolean(key: "export_downloads", default: false) {
-            do {
-                try FileManager.default.createDirectory(at: legacyFolder, withIntermediateDirectories: true)
-                let name = job.entry.title.replacingOccurrences(of: "/", with: "-")
-                let exported = legacyFolder.appendingPathComponent("\(name)-\(assetId.prefix(12))").appendingPathExtension(ext)
-                if !FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.copyItem(at: destination, to: exported) }
-                copySidecarIfMissing(from: destination, to: exported)
-            } catch {
-                PlaybackDebugLog.shared.record("download export failed; private asset retained: \(error)", about: job.id)
-            }
-        }
+        exportCopy(of: asset, for: job.id)
         PlaybackDebugLog.shared.record("download saved provider=\(hit.provider) codec=\(codec) bytes=\(bytes)", about: job.id)
     }
     private func beginLyricLookup(job: Job, videoId: String) -> LyricLookup {
@@ -1205,6 +1201,87 @@ final class DownloadStore {
 
     private static func containsWordTimings(_ text: String) -> Bool {
         text.range(of: #"<\d{1,3}:\d{2}[.:]\d{1,3}>"#, options: .regularExpression) != nil
+    }
+
+    /// One file to copy out, with every folder it belongs in.
+    private struct ExportItem: Sendable {
+        let request: String
+        let source: String
+        let name: String
+        let folders: [URL]
+    }
+
+    /// One queue for every export: two playlists that share a song never race
+    /// for the same file, and a long playlist copies one song at a time.
+    nonisolated private static let exportQueue = DispatchQueue(label: "app.bitchord.download-export", qos: .utility)
+
+    private var exportsDownloads: Bool {
+        PlatformSettings.shared.getBoolean(key: "export_downloads", default: false)
+    }
+
+    /// Copies a finished download to the shared Music folder: into the folder
+    /// of each playlist that holds it, or the root for a song on its own.
+    private func exportCopy(of asset: Asset, for request: String) {
+        guard exportsDownloads else { return }
+        let names = Set(index.owners.values
+            .filter { $0.browseId != nil && $0.requests.contains(request) }
+            .map { Self.exportFolderName($0.title) })
+        let folders = names.isEmpty ? [legacyFolder]
+            : names.sorted().map { legacyFolder.appendingPathComponent($0, isDirectory: true) }
+        if let item = exportItem(for: request, asset: asset, folders: folders) { Self.export([item]) }
+    }
+
+    /// Copies songs that were already saved when they joined a collection.
+    /// They never pass through a transfer, so nothing else would export them.
+    private func exportSaved(joining owner: Owner, except known: Set<String>) {
+        guard exportsDownloads else { return }
+        let folder = legacyFolder.appendingPathComponent(Self.exportFolderName(owner.title), isDirectory: true)
+        Self.export(owner.requests.compactMap { request in
+            guard !known.contains(request), let asset = index.bindings[request].flatMap({ index.assets[$0] }) else { return nil }
+            return exportItem(for: request, asset: asset, folders: [folder])
+        })
+    }
+
+    private func exportItem(for request: String, asset: Asset, folders: [URL]) -> ExportItem? {
+        // A file the app does not manage already lives in the Music folder.
+        guard asset.managed else { return nil }
+        let name = asset.entry.title.replacingOccurrences(of: "/", with: "-")
+        return ExportItem(request: request, source: asset.path, name: "\(name)-\(asset.id.prefix(12))", folders: folders)
+    }
+
+    nonisolated private static func export(_ items: [ExportItem]) {
+        guard !items.isEmpty else { return }
+        exportQueue.async {
+            let files = FileManager.default
+            for item in items where files.fileExists(atPath: item.source) {
+                let source = URL(fileURLWithPath: item.source)
+                for folder in item.folders {
+                    do {
+                        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+                        let exported = folder.appendingPathComponent(item.name).appendingPathExtension(source.pathExtension)
+                        if !files.fileExists(atPath: exported.path) { try files.copyItem(at: source, to: exported) }
+                        let lyrics = sidecarURL(for: item.source), exportedLyrics = sidecarURL(for: exported.path)
+                        if files.fileExists(atPath: lyrics.path), !files.fileExists(atPath: exportedLyrics.path) {
+                            try files.copyItem(at: lyrics, to: exportedLyrics)
+                        }
+                    } catch {
+                        PlaybackDebugLog.shared.record("download export failed; private asset retained: \(error)", about: item.request)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func exportFolderName(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safe = trimmed
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        // A leading dot would hide the folder, and a name stops at 255 bytes.
+        var name = String(safe.drop(while: { $0 == "." }))
+        while name.utf8.count > 200 { name.removeLast() }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Playlist" : name
     }
 
     @discardableResult private func finishJob(_ job: Job, asset: Asset) -> Bool {

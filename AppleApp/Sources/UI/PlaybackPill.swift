@@ -22,6 +22,8 @@ struct PlaybackPill: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     #if os(macOS)
     @Environment(\.macInspectorSelection) private var inspector
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var plainMotion: Bool { MacPillMotion.plain(reduceMotion) }
     #endif
 
     /// Presenting the Connect devices UI, shared by the Mac popover and the
@@ -175,11 +177,11 @@ struct PlaybackPill: View {
     /// cluster can shed its least critical icons before anything clips. The
     /// mount caps the pill at 940 pt, or 620 pt in narrow windows.
     @State private var pillWidth: CGFloat = 1200
-    @State private var volumePopoverPresented = false
-    @State private var volumePinned = false
-    @State private var volumeButtonHovering = false
-    @State private var volumeContentHovering = false
-    @State private var volumeDismissTask: Task<Void, Never>?
+    @State private var volumeExpanded = false
+    @State private var volumeHovering = false
+    @State private var volumeCloseTask: Task<Void, Never>?
+    @State private var volumeOpenTask: Task<Void, Never>?
+    @State private var volumeOpenedAt = Date.distantPast
     @State private var lastAudibleVolume: Double = 0.9
 
     private var macOSPill: some View {
@@ -215,7 +217,7 @@ struct PlaybackPill: View {
                     pillButton(
                         controller.isPlaying ? String(localized: "Pause") : String(localized: "Play"),
                         system: controller.isPlaying ? "pause.fill" : "play.fill",
-                        glyph: 17
+                        glyph: 18
                     ) {
                         controller.togglePlayPause()
                     }
@@ -233,7 +235,7 @@ struct PlaybackPill: View {
                     }
                 } label: {
                     Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .frame(width: 32, height: 32)
                         .contentShape(.rect)
                         .contentTransition(.symbolEffect(.replace))
@@ -249,59 +251,165 @@ struct PlaybackPill: View {
 
             MacNowPlayingSlot(
                 artwork: { artworkOrPlaceholder },
-                info: { info }
+                info: { info },
+                actions: {
+                    HStack(spacing: 2) {
+                        if !compact {
+                            likeButton
+                        }
+                        playerActionsButton
+                    }
+                }
             )
             .frame(minWidth: tight ? 140 : 180, maxWidth: 360)
 
-            // Right cluster, in the official desktop order: like, track
-            // actions, lyrics, queue, Connect, volume, AirPlay.
-            HStack(spacing: 2) {
-                if !compact {
-                    likeButton
-                }
-                playerActionsButton
-                // Lyrics and the queue open the panel beside the library, so
-                // the list stays where it is; a second click closes it.
-                inspectorToggle(.lyrics, icon: .bchLyrics)
-                inspectorToggle(.queue, icon: .bchQueue)
-                    .modifier(QueueStateMarks(size: 6.5, outset: -1, shown: inspector.wrappedValue != .queue))
-                if !tight {
-                    connectButton
-                        .popover(isPresented: $connectPresented, arrowEdge: .bottom) {
-                            ConnectDevicesSheet()
-                        }
-                }
-                if !controller.hideVolumeBar {
-                    volumeButton
-                }
-                OutputPickerButton()
-                    .buttonStyle(.plain)
-                    .frame(width: 32, height: 32)
-            }
+            macTrailingControls(tight: tight)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background {
-            // Over the library the pill has artwork under it, so the glass is
-            // the regular weight with the window's own colour beneath: thin
-            // material let the sleeves show through the controls.
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-            if reduceTransparency || reduceBlur {
-                shape.fill(Color(nsColor: .windowBackgroundColor))
-            } else {
-                shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.55))
-                    .background(.regularMaterial, in: shape)
-            }
-        }
+        .background { MacPillBackdrop(entry: controller.current, opaque: reduceTransparency || reduceBlur) }
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            Capsule()
                 .strokeBorder(.primary.opacity(0.1), lineWidth: 0.5)
         }
-        .clipShape(.rect(cornerRadius: 18, style: .continuous))
+        .clipShape(Capsule())
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .fixedSize(horizontal: false, vertical: true)
         .background { MacMorphMarker(place: .pill) }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { pillWidth = $0 })
+    }
+
+    /// The volume slider grows into the trailing cluster's existing controls;
+    /// the volume button stays anchored at the far edge. Resting on the button
+    /// or pressing it opens the slider; pressing it again mutes.
+    private func macTrailingControls(tight: Bool) -> some View {
+        HStack(spacing: 2) {
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 2) {
+                    inspectorToggle(.lyrics, icon: .bchLyrics)
+                    inspectorToggle(.queue, icon: .bchQueue)
+                        .modifier(QueueStateMarks(size: 6.5, outset: -1, shown: inspector.wrappedValue != .queue))
+                    if !tight {
+                        connectButton
+                            .popover(isPresented: $connectPresented, arrowEdge: .bottom) {
+                                ConnectDevicesSheet()
+                            }
+                    }
+                    OutputPickerButton()
+                        .font(.system(size: 18, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .frame(width: 32, height: 32)
+                }
+                .opacity(volumeExpanded ? 0 : 1)
+                .allowsHitTesting(!volumeExpanded)
+
+                if volumeExpanded, !controller.hideVolumeBar {
+                    PillSlider(
+                        volume: Binding(
+                            get: { controller.sliderVolume },
+                            set: { controller.sliderVolume = $0 }
+                        ),
+                        showsLeadingIcon: false
+                    )
+                    .frame(width: 120)
+                    .disabled(controller.volumeSliderDisabled)
+                    .help(controller.volumeSliderDisabledReason ?? String(localized: "Volume"))
+                    .accessibilityLabel("Volume")
+                    .transition(MacPillMotion.volume(plainMotion))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            if !controller.hideVolumeBar {
+                macVolumeButton
+            }
+        }
+        .padding(.leading, volumeExpanded ? 12 : 0)
+        .padding(.trailing, 6)
+        .padding(.vertical, volumeExpanded ? 3 : 0)
+        .frame(width: controller.hideVolumeBar ? (tight ? 120 : 154) : tight ? (volumeExpanded ? 176 : 154) : 188,
+               alignment: .trailing)
+        .modifier(MacVolumePane(active: volumeExpanded && !controller.hideVolumeBar))
+        .contentShape(.rect)
+        .onHover { hovering in
+            volumeHovering = hovering
+            if hovering { volumeCloseTask?.cancel() } else { closeVolume(after: .milliseconds(280)) }
+        }
+        // A drag may leave the slider, and a keyboard never enters it: each
+        // change keeps it open a little longer.
+        .onChange(of: controller.sliderVolume) {
+            if volumeExpanded, !volumeHovering { closeVolume(after: .seconds(3)) }
+        }
+        .onChange(of: controller.hideVolumeBar) { _, hidden in
+            if hidden {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    volumeExpanded = false
+                }
+            }
+        }
+    }
+
+    private var macVolumeButton: some View {
+        Button {
+            if !volumeExpanded {
+                openVolume()
+            } else if Date().timeIntervalSince(volumeOpenedAt) > 0.4 {
+                // A click that lands just as hovering opens the slider meant
+                // to open it, not to mute.
+                toggleMute()
+            }
+        } label: {
+            Image(systemName: speakerIcon)
+                .scaledFont(size: 18, weight: .semibold)
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(.snappy(duration: 0.2), value: speakerIcon)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(controller.sliderVolume == 0 ? .secondary : .primary)
+        .disabled(controller.volumeSliderDisabled)
+        .help(controller.volumeSliderDisabledReason ?? (volumeExpanded ? muteHelpText : String(localized: "Volume")))
+        .accessibilityLabel(volumeExpanded ? muteHelpText : "Volume")
+        .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
+        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
+        // The slider opens under a pointer that rests here. One only passing
+        // over must not cover the buttons it is on its way to.
+        .onHover { hovering in
+            volumeOpenTask?.cancel()
+            guard hovering, !volumeExpanded, !controller.volumeSliderDisabled else { return }
+            volumeOpenTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                openVolume()
+            }
+        }
+        .onDisappear {
+            volumeOpenTask?.cancel()
+            volumeCloseTask?.cancel()
+        }
+    }
+
+    private func openVolume() {
+        volumeOpenTask?.cancel()
+        guard !volumeExpanded else { return }
+        volumeOpenedAt = Date()
+        withAnimation(Motion.once(plainMotion, curve: .spring(response: 0.28, dampingFraction: 0.86))) {
+            volumeExpanded = true
+        }
+        // Opened from the keyboard or VoiceOver, no pointer will leave to
+        // close it, and it covers the buttons beneath.
+        if volumeHovering { volumeCloseTask?.cancel() } else { closeVolume(after: .seconds(3)) }
+    }
+
+    private func closeVolume(after delay: Duration) {
+        volumeCloseTask?.cancel()
+        guard volumeExpanded else { return }
+        volumeCloseTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.18)) { volumeExpanded = false }
+        }
     }
 
     private func inspectorToggle(_ kind: MacInspectorKind, icon: ImageResource) -> some View {
@@ -312,7 +420,7 @@ struct PlaybackPill: View {
             Image(icon)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 15, height: 15)
+                .frame(width: 18, height: 18)
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
         }
@@ -323,13 +431,12 @@ struct PlaybackPill: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    /// Shared 32pt hit target; glyphs sit at 15pt so shuffle, skip and
-    /// repeat weigh the same. Play is the one exception, one step larger.
+    /// Shared 32pt hit target; Mac player controls use a consistent 18pt glyph.
     private func pillButton(
         _ label: String,
         icon: ImageResource? = nil,
         system: String? = nil,
-        glyph: CGFloat = 15,
+        glyph: CGFloat = 18,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -362,88 +469,6 @@ struct PlaybackPill: View {
         return level < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
     }
 
-    /// Speaker button carrying the volume popover. Hover reveals the popover
-    /// and leaving starts a short grace timer so the pointer can travel onto
-    /// the slider; a click pins the popover open until clicked again or
-    /// dismissed, and the slider inside toggles mute on its icon.
-    private var volumeButton: some View {
-        Button {
-            if volumePinned {
-                volumePinned = false
-                volumePopoverPresented = false
-            } else {
-                volumePinned = true
-                volumePopoverPresented = true
-            }
-        } label: {
-            Image(systemName: speakerIcon)
-                .scaledFont(size: 15, weight: .semibold)
-                .frame(width: 32, height: 32)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(controller.sliderVolume == 0 ? .secondary : .primary)
-        .disabled(controller.volumeSliderDisabled)
-        .help(controller.volumeSliderDisabledReason ?? String(localized: "Volume"))
-        .accessibilityLabel("Volume")
-        .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
-        .accessibilityHint(controller.volumeSliderDisabledReason.map { Text($0) } ?? Text(""))
-        .onHover { hovering in
-            volumeButtonHovering = hovering
-            if hovering {
-                volumeDismissTask?.cancel()
-                volumePopoverPresented = true
-            } else if !volumeContentHovering {
-                scheduleVolumeDismiss()
-            }
-        }
-        .popover(isPresented: $volumePopoverPresented, arrowEdge: .bottom) {
-            volumePopoverContent
-        }
-        .onChange(of: volumePopoverPresented) { _, presented in
-            // An outside click dismisses the native popover on its own; drop
-            // the pin so the next hover behaves like a fresh reveal.
-            if !presented { volumePinned = false }
-        }
-        .onDisappear { volumeDismissTask?.cancel() }
-    }
-
-    private var volumePopoverContent: some View {
-        HStack(spacing: 10) {
-            Button { toggleMute() } label: {
-                Image(systemName: speakerIcon)
-                    .scaledFont(size: 13, weight: .semibold)
-                    .frame(width: 20, height: 20)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .disabled(controller.volumeSliderDisabled)
-            .help(muteHelpText)
-            .accessibilityLabel(muteHelpText)
-
-            PillSlider(
-                volume: Binding(
-                    get: { controller.sliderVolume },
-                    set: { controller.sliderVolume = $0 }
-                ),
-                showsLeadingIcon: false
-            )
-            .frame(width: 120)
-            .disabled(controller.volumeSliderDisabled)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .onHover { hovering in
-            volumeContentHovering = hovering
-            if hovering {
-                volumeDismissTask?.cancel()
-            } else if !volumeButtonHovering {
-                scheduleVolumeDismiss()
-            }
-        }
-    }
-
     private var muteHelpText: String {
         #if os(macOS)
         if controller.dacVolumeActive {
@@ -472,21 +497,18 @@ struct PlaybackPill: View {
         }
     }
 
-    /// Keeps the popover up briefly after the pointer departs so it can be
-    /// caught on the way to the slider, then dismisses unless it was pinned
-    /// open by a click.
-    private func scheduleVolumeDismiss() {
-        volumeDismissTask?.cancel()
-        guard !volumePinned else { return }
-        volumeDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            volumePopoverPresented = false
-        }
-    }
     #endif
 
     // ---- Shared pieces ------------------------------------------------------
+
+    /// The party and Connect glyphs, which the iPhone and iPad pills also use.
+    private var sharedGlyph: CGFloat {
+        #if os(macOS)
+        18
+        #else
+        15
+        #endif
+    }
 
     @ViewBuilder
     private var artworkOrPlaceholder: some View {
@@ -573,7 +595,7 @@ struct PlaybackPill: View {
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "person.2.fill")
-                    .scaledFont(size: 15, weight: .semibold)
+                    .scaledFont(size: sharedGlyph, weight: .semibold)
                     .frame(width: 32, height: 32)
                     .contentShape(.rect)
                 if party.inParty, party.state.members.count > 1 {
@@ -654,7 +676,7 @@ struct PlaybackPill: View {
         let connected = ConnectManager.shared.connectedDevice != nil
         return Button { connectPresented = true } label: {
             Image(systemName: connected ? "iphone.radiowaves.left.and.right" : "iphone")
-                .scaledFont(size: 15, weight: .semibold)
+                .scaledFont(size: sharedGlyph, weight: .semibold)
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
         }
@@ -975,67 +997,211 @@ struct PlaybackPill: View {
 }
 
 #if os(macOS)
+/// How the Mac pill moves: with Reduce Motion, or the app's own Reduce
+/// Animation, things fade in place instead of growing, sliding and blurring.
+private enum MacPillMotion {
+    static func plain(_ reduceMotion: Bool) -> Bool {
+        reduceMotion || PlatformSettings.shared.getBoolean(key: "reduce_animation", default: false)
+    }
+
+    static func volume(_ plain: Bool) -> AnyTransition {
+        plain ? .opacity : .asymmetric(
+            insertion: .scale(scale: 0.2, anchor: .trailing).combined(with: .opacity),
+            removal: .opacity
+        )
+    }
+
+    /// The scrubber's times slide in from `x`, out of a blur.
+    static func time(from x: CGFloat, _ plain: Bool) -> AnyTransition {
+        plain ? .opacity : .modifier(
+            active: TimestampMotion(x: x, blur: 5, opacity: 0),
+            identity: TimestampMotion(x: 0, blur: 0, opacity: 1)
+        )
+    }
+}
+
+/// The pill's surface: glass in the playing cover's colours, so the pill reads
+/// as the foot of the full player. With nothing playing it is plain glass.
+///
+/// The colours are the ones `MeshBackdrop` paints the player with, laid out as
+/// that wash falls along its bottom edge. A still gradient rather than the wash
+/// itself: the pill is always on screen, and this costs nothing between tracks.
+/// In light mode the same colours turn pale, under the page's dark text.
+private struct MacPillBackdrop: View {
+    let entry: QueueEntry?
+    /// Reduce Transparency, or the app's own Reduce Blur.
+    let opaque: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var colors: [Color]
+
+    init(entry: QueueEntry?, opaque: Bool) {
+        self.entry = entry
+        self.opaque = opaque
+        // In the cover's colours from the first frame when they are known.
+        let known = entry.flatMap {
+            ArtworkPalette.knownMesh(data: $0.artworkData, url: $0.thumbnailUrl, seed: $0.id.hashValue)
+        }
+        _colors = State(initialValue: known.map(Self.foot) ?? [])
+    }
+
+    private var dark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        ZStack {
+            surface
+            if entry != nil, !colors.isEmpty {
+                Capsule()
+                    .fill(LinearGradient(colors: dark ? colors : colors.map(ArtworkPalette.pale),
+                                         startPoint: .leading, endPoint: .trailing))
+                    .overlay { Capsule().fill(.black.opacity(dark ? 0.34 : 0)) }
+                    // Thin enough that the page leaves traces in the glass, and
+                    // no thinner: it must not compete with the titles.
+                    .opacity(opaque ? 1 : 0.62)
+                    .leftToRightAlways()
+                    .transition(.opacity)
+            }
+        }
+        .task(id: entry?.id) {
+            guard let entry else { return }
+            let seed = entry.id.hashValue
+            let mesh = await ArtworkPalette.mesh(data: entry.artworkData, url: entry.thumbnailUrl, seed: seed)
+                ?? ArtworkPalette.meshBlobs(from: nil, seed: seed)
+            guard !Task.isCancelled else { return }
+            let next = Self.foot(mesh)
+            guard next != colors else { return }
+            withAnimation(MacPillMotion.plain(reduceMotion) ? nil : .easeInOut(duration: 1.4)) { colors = next }
+        }
+    }
+
+    @ViewBuilder
+    private var surface: some View {
+        if opaque {
+            Capsule().fill(Color(nsColor: .windowBackgroundColor))
+        } else if #available(macOS 26.0, *) {
+            Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+        } else {
+            Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.55))
+                .background(.regularMaterial, in: Capsule())
+        }
+    }
+
+    /// The player's lower blobs, each with some of the one above it.
+    private static func foot(_ mesh: ArtworkPalette.MeshBlobs) -> [Color] {
+        let left = mesh.blobs[3].mixing(mesh.blobs[0], 0.35), right = mesh.blobs[2].mixing(mesh.blobs[1], 0.35)
+        return [left, left.mixing(right, 0.5), right]
+    }
+}
+
+/// The surface behind the expanded inline volume control.
+private struct MacVolumePane: ViewModifier {
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.background {
+            if active {
+                Capsule()
+                    .fill(.primary.opacity(0.12))
+                    .transition(MacPillMotion.volume(MacPillMotion.plain(reduceMotion)))
+            }
+        }
+    }
+}
+
 /// The now-playing slot inside the original pill chrome. At rest: artwork +
 /// title, with a 2pt seek line only as wide as this slot. Hover: that line
 /// thickens and the times replace the artwork, without touching the pill shape.
-private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
+private struct MacNowPlayingSlot<Artwork: View, Info: View, Actions: View>: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(AppModel.self) private var appModel
     @ViewBuilder var artwork: Artwork
     @ViewBuilder var info: Info
+    @ViewBuilder var actions: Actions
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var dragging = false
 
-    init(@ViewBuilder artwork: () -> Artwork, @ViewBuilder info: () -> Info) {
+    init(
+        @ViewBuilder artwork: () -> Artwork,
+        @ViewBuilder info: () -> Info,
+        @ViewBuilder actions: () -> Actions
+    ) {
         self.artwork = artwork()
         self.info = info()
+        self.actions = actions()
     }
 
     private var scrubbing: Bool { (hovering || dragging) && controller.duration > 0 }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            HStack(spacing: 10) {
-                artwork
-                info
-                Spacer(minLength: 0)
+        let plain = MacPillMotion.plain(reduceMotion)
+        return ZStack(alignment: .bottom) {
+            HStack(alignment: .top, spacing: 10) {
+                HStack(spacing: 10) {
+                    artwork
+                    info
+                    Spacer(minLength: 0)
+                }
+                .contentShape(.rect)
+                .onTapGesture { appModel.nowPlayingPresented = true }
+
+                // On the pill's centre line with the buttons either side; the
+                // cover and titles sit higher, clear of the seek line.
+                actions.frame(maxHeight: .infinity)
             }
             .frame(maxHeight: .infinity, alignment: .top)
-            .opacity(scrubbing ? 0.35 : 1)
-            .blur(radius: scrubbing ? 1.5 : 0)
+            .scaleEffect(scrubbing && !plain ? 0.93 : 1, anchor: .center)
+            .opacity(scrubbing ? 0.18 : 1)
+            .blur(radius: scrubbing && !plain ? 5 : 0)
             .allowsHitTesting(!scrubbing)
-            .contentShape(.rect)
-            .onTapGesture { appModel.nowPlayingPresented = true }
 
             if controller.duration > 0, !(appModel.nowPlayingPresented && MacPlayerMorph.shared.open) {
                 VStack(spacing: 3) {
                     if scrubbing {
                         HStack {
                             Text(clock(controller.positionSecond))
+                                .transition(MacPillMotion.time(from: -12, plain))
                             Spacer(minLength: 0)
                             Text(clock(max(controller.duration - controller.positionSecond, 0), remaining: true))
+                                .transition(MacPillMotion.time(from: 12, plain))
                         }
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .font(.callout.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.bottom, 1)
                     }
                     SlotSeekLine(
                         progress: min(max((dragging ? controller.position : controller.positionSecond)
                             / controller.duration, 0), 1),
-                        thick: scrubbing,
-                        onSeek: { fraction in
-                            controller.seek(to: fraction * controller.duration)
-                        },
-                        onDragging: { dragging = $0 }
+                        thick: scrubbing
                     )
                 }
-                .contentShape(.rect)
-                .onHover { hovering = $0 }
+                // The strip that takes the pointer, over the line it moves.
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(.rect)
+                        .onHover { hovering = $0 }
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { gesture in
+                                    dragging = true
+                                    controller.seek(
+                                        to: min(max(gesture.location.x / max(geo.size.width, 1), 0), 1)
+                                            * controller.duration
+                                    )
+                                }
+                                .onEnded { _ in dragging = false }
+                        )
+                }
+                .frame(height: scrubbing ? 16 : 8)
+                .leftToRightAlways()
             }
         }
-        .frame(height: 44)
+        // The 40 pt cover, and the seek line clear beneath it.
+        .frame(height: 48)
         .clipped()
-        .animation(.easeInOut(duration: 0.16), value: scrubbing)
+        .animation(Motion.once(plain, curve: .easeInOut(duration: 0.3)), value: scrubbing)
     }
 
     private func clock(_ seconds: Double, remaining: Bool = false) -> String {
@@ -1046,11 +1212,22 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View>: View {
     }
 }
 
+private struct TimestampMotion: ViewModifier {
+    var x: CGFloat
+    var blur: CGFloat
+    var opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: x)
+            .blur(radius: blur)
+            .opacity(opacity)
+    }
+}
+
 private struct SlotSeekLine: View {
     var progress: Double
     var thick: Bool
-    var onSeek: (Double) -> Void
-    var onDragging: (Bool) -> Void
 
     var body: some View {
         GeometryReader { geo in
@@ -1064,15 +1241,6 @@ private struct SlotSeekLine: View {
             }
             .frame(height: h)
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { g in
-                        onDragging(true)
-                        onSeek(min(max(g.location.x / max(w, 1), 0), 1))
-                    }
-                    .onEnded { _ in onDragging(false) }
-            )
         }
         .frame(height: 8)
         .leftToRightAlways()
@@ -1080,12 +1248,12 @@ private struct SlotSeekLine: View {
 }
 #endif
 
-/// Slim volume slider — hairline capsule track with a small knob, in the
+/// Slim volume slider — a capsule track that fills with the level, in the
 /// spirit of upstream's `ThinSlider`. Adapts to the surrounding foreground
 /// style (dark Now Playing backdrop vs. light pill).
 struct PillSlider: View {
     @Binding var volume: Double
-    /// The popover supplies its own mute button, so it can drop the icon.
+    /// The Mac pill has its own mute button beside it, so it drops the icon.
     var showsLeadingIcon = true
 
     var body: some View {
@@ -1102,15 +1270,10 @@ struct PillSlider: View {
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(.quaternary)
-                        .frame(height: 4)
+                        .frame(height: 6)
                     Capsule()
-                        .fill(.primary.opacity(0.55))
-                        .frame(width: max(4, x), height: 4)
-                    Circle()
-                        .fill(.primary)
-                        .frame(width: 10, height: 10)
-                        .offset(x: min(max(0, x - 5), w - 10))
-                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .fill(.primary.opacity(0.7))
+                        .frame(width: max(4, x), height: 6)
                 }
                 .frame(height: geo.size.height)
                 .contentShape(.rect)
@@ -1121,7 +1284,7 @@ struct PillSlider: View {
                         }
                 )
             }
-            .frame(height: 14)
+            .frame(height: 16)
         }
         .leftToRightAlways()
         .accessibilityElement()

@@ -421,7 +421,7 @@ struct MacPlayerShell: ViewModifier {
             content
                 .clipShape(Outline(
                     rect: resting ? nil : morph.outline(at: progress),
-                    radius: MacPlayerMorph.mix(morph.trip.corner, 18, MacPlayerMorph.ease(progress))
+                    radius: MacPlayerMorph.mix(morph.trip.corner, morph.trip.pill.height / 2, MacPlayerMorph.ease(progress))
                 ))
                 .opacity(morph.ready ? 1 - MacPlayerMorph.ease((progress - 0.6) / 0.38) : 0)
                 .background {

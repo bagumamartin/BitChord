@@ -76,7 +76,7 @@ struct MacPillInset: ViewModifier {
                     .padding(.bottom, 12)
                     .frame(maxWidth: .infinity)
             }
-            .frame(height: compact ? 112 : 88, alignment: .bottom)
+            .frame(height: compact ? 116 : 88, alignment: .bottom)
             // Glide the floating pill clear of the trailing Queue/Lyrics drawer
             // so the pill stays centered in the open canvas and its toggles
             // remain unobstructed without reflowing the browse content above.

@@ -220,6 +220,36 @@ final class FixtureBackend: DownloadBackend, @unchecked Sendable {
         joining.clearFinishedJobs()
         let rejoined = DownloadStore(directory: root.appendingPathComponent("joining"), startWorker: false)
         assert(rejoined.isDownloaded(entries[0]) && rejoined.isDownloaded(entries[1]), "request badges survive clearing jobs and relaunch")
+        // Exports: songs saved before their playlist still reach its folder.
+        let exportsBefore = PlatformSettings.shared.getBoolean(key: "export_downloads", default: false)
+        PlatformSettings.shared.putBoolean(key: "export_downloads", value: true)
+        let exportRoot = root.appendingPathComponent("exported")
+        func copies(_ folder: String) -> [String] {
+            let path = folder.isEmpty ? exportRoot : exportRoot.appendingPathComponent(folder)
+            return ((try? FileManager.default.contentsOfDirectory(atPath: path.path)) ?? []).filter { $0.hasSuffix(".wav") }
+        }
+        func settle(_ done: () -> Bool) async throws {
+            for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        let exporting = DownloadStore(directory: root.appendingPathComponent("exporting"), legacyDirectory: exportRoot, backend: FixtureBackend())
+        entries.forEach { _ = exporting.download($0) }
+        try await settle { copies("").count == 3 }
+        assert(copies("").count == 3, "songs downloaded on their own export to the root folder")
+        InnertubeDetail.shared.pages = [TestPage(songs: entries.prefix(2).map { TestSong(entry: $0) }, continuation: nil, title: "../Road: trip")]
+        _ = await exporting.downloadCollection(browseId: "export-playlist")
+        try await settle { copies("-Road- trip").count == 2 }
+        assert(copies("-Road- trip").count == 2, "downloading a playlist of saved songs exports them to its folder")
+        let row = exporting.syncSnapshot(browseId: "export-playlist", entries: [entries[2]])
+        let joinedRow = DownloadStore.SyncPlannedEntry(entry: entries[2], entryKey: row.candidates[0].entryKey, requestId: row.candidates[0].requestId, action: .joinRecord)
+        _ = exporting.applySyncEntries(browseId: "export-playlist", title: "Road", planned: [joinedRow], createIfMissing: false, listingOrder: nil)
+        try await settle { copies("-Road- trip").count == 3 }
+        assert(copies("-Road- trip").count == 3, "a synced song that was already saved exports to its playlist folder")
+        PlatformSettings.shared.putBoolean(key: "export_downloads", value: false)
+        InnertubeDetail.shared.pages = [TestPage(songs: entries.map { TestSong(entry: $0) }, continuation: nil, title: "Unexported")]
+        _ = await exporting.downloadCollection(browseId: "quiet-playlist")
+        try await Task.sleep(for: .milliseconds(300))
+        assert(copies("Unexported").isEmpty, "nothing is copied while exporting is off")
+        PlatformSettings.shared.putBoolean(key: "export_downloads", value: exportsBefore)
         joining.clearDownloads()
         assert(!joining.isDownloaded(entries[0]) && !joining.isDownloaded(entries[1]), "clearing downloads removes all shared recording badges")
         let previousWifi = PlatformSettings.shared.getBoolean(key: "wifi_only_downloads", default: true)
