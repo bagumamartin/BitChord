@@ -710,23 +710,29 @@ extension PlaybackController {
         }
     }
 
-    /// Warm short-lived stream URLs for the upcoming queue window. This does
-    /// not request media bytes; the opening range remains coupled to playback.
+    /// Warm short-lived stream URL for the immediate next track only.
+    ///
+    /// The shared resolver caches issued URLs for 20 seconds, so warming
+    /// multiple tracks ahead expires before they play. Skipped while paused,
+    /// in background, in Low Data Mode, or under Battery Saver.
     func warmUpcoming(around index: Int, generation: UInt64) {
-        guard state == .playing || state == .buffering || state == .paused else { return }
-        guard NetworkQuality.shared.connected, !OfflinePlaybackPolicy.isEnabled, repeatMode != .one else {
+        guard state == .playing || state == .buffering else {
             urlPrefetchTask?.cancel(); urlPrefetchFingerprint = nil
             return
         }
-        // Repeat-one never arms a different next track into the engine, but the
-        // song after the loop still has to be measured while the loop runs —
-        // otherwise turning repeat off starts a cold whole-track decode with
-        // seconds left (upstream requestAnalysisAround). Automix self-mix only
-        // needs the current file, which is already loaded.
-        // The shared resolver caches issued URLs for 20 seconds. Keep the work
-        // within that freshness window and cap it to a visible queue-sized set.
+        guard NetworkQuality.shared.connected,
+              !NetworkQuality.shared.constrained,
+              !OfflinePlaybackPolicy.isEnabled,
+              !MusicUnderstandingAnalyzer.isBackgrounded,
+              !AnalysisResourceGovernor.shared.isBatterySaverActive,
+              repeatMode != .one else {
+            urlPrefetchTask?.cancel(); urlPrefetchFingerprint = nil
+            return
+        }
         let metered = NetworkQuality.shared.metered
-        let prefetchCount = metered ? 1 : 3
+        // At most the single immediate next track (and never on metered — next
+        // track preparation already resolves it when needed).
+        let prefetchCount = metered ? 0 : 1
         let prefetch = queue.dropFirst(index + 1).prefix(prefetchCount).filter {
             $0.source.hasPrefix("yt:") && !$0.id.hasPrefix("saavn:")
         }

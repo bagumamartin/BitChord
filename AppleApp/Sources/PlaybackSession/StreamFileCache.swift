@@ -46,7 +46,7 @@ actor StreamFileCache {
     private var inFlight: [String: (path: String, quality: String, kbps: Int, loudnessDb: Double?, youtubeVideoId: String?, durationSeconds: Int?)] = [:]
     nonisolated static var qualityIdentity: String {
         let wifi = PlatformSettings.shared.getString(key: "audio_quality_wifi", default: "LOSSLESS")
-        let cellular = PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "LOSSLESS")
+        let cellular = PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "HIGH")
         let musicOnly = PlatformSettings.shared.getBoolean(key: "prefer_music_only", default: false)
         let codec = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
         return "\(wifi)|\(cellular)|\(musicOnly)|\(codec)"

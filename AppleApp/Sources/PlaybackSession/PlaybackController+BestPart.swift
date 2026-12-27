@@ -238,11 +238,21 @@ private final class BestPartDiskCache: @unchecked Sendable {
         return entry
     }
 
+    private let writeQueue = DispatchQueue(label: "app.bitchord.BitChord.bestpart-persist", qos: .utility)
+
     func put(for videoId: String, result: BestPartResultDTO?) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         ensureLoaded()
         cache[videoId] = Entry(result: result, fetchedAt: Date().timeIntervalSince1970)
-        persist()
+        let snapshot = cache
+        let url = fileURL
+        lock.unlock()
+        // Encode and write off the main thread so track transitions never stall
+        // the UI on synchronous disk I/O.
+        writeQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     private func ensureLoaded() {

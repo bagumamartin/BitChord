@@ -1,5 +1,15 @@
 import Foundation
 
+/// Dedicated non-UI `UserDefaults` suite for high-frequency runtime state
+/// (playhead position, listening stats mirror, video bar crops, throughput
+/// estimates). Keeping these off `UserDefaults.standard` stops routine playback
+/// writes from broadcasting `NSUserDefaultsDidChangeNotification` to all 40+
+/// SwiftUI `@AppStorage` views and triggering full-window AttributeGraph
+/// re-evaluations during playback and skipping.
+enum RuntimeDefaults {
+    static let store: UserDefaults = UserDefaults(suiteName: "app.bitchord.BitChord.runtime") ?? .standard
+}
+
 /// Queue snapshot so a cold start opens on the track that was current —
 /// upstream `LastPlayed`. Restored idle: no stream resolve until Play.
 enum LastPlayed {
@@ -24,6 +34,11 @@ enum LastPlayed {
     private static let positionKey = "bitchord_last_played_position"
     private static let keepBehind = 10
     private static let maxTracks = 60
+    /// True once this process has either validated or written a known-good
+    /// snapshot at `key`, so subsequent saves can preserve the backup in O(1)
+    /// without decoding the full queue JSON on every track change.
+    private static let validLock = NSLock()
+    private static var currentKeyVerifiedValid = false
 
     static func save(
         tracks: [QueueEntry],
@@ -63,20 +78,47 @@ enum LastPlayed {
             contextBaseIndex: max(0, contextBaseIndex) + droppedContextRows
         )
         if let data = try? JSONEncoder().encode(stored) {
-            if let previous = defaults.data(forKey: key),
-               let decoded = try? JSONDecoder().decode(Stored.self, from: previous), !decoded.tracks.isEmpty {
-                defaults.set(previous, forKey: backupKey)
+            // Preserve the prior serialized snapshot directly without decoding
+            // the full queue JSON on every track change. On the first save of a
+            // process, validate an existing on-disk value once so corrupt bytes
+            // never overwrite a healthy backup.
+            if let previous = defaults.data(forKey: key), !previous.isEmpty {
+                validLock.lock()
+                let alreadyVerified = (defaults === UserDefaults.standard) && currentKeyVerifiedValid
+                validLock.unlock()
+                let previousIsValid: Bool
+                if alreadyVerified {
+                    previousIsValid = true
+                } else if let decoded = try? JSONDecoder().decode(Stored.self, from: previous),
+                          !decoded.tracks.isEmpty {
+                    previousIsValid = true
+                } else {
+                    previousIsValid = false
+                }
+                if previousIsValid {
+                    defaults.set(previous, forKey: backupKey)
+                }
             }
             defaults.set(data, forKey: key)
-            defaults.removeObject(forKey: positionKey)
+            if defaults === UserDefaults.standard {
+                validLock.lock()
+                currentKeyVerifiedValid = true
+                validLock.unlock()
+                RuntimeDefaults.store.removeObject(forKey: positionKey)
+            }
+            if defaults.object(forKey: positionKey) != nil {
+                defaults.removeObject(forKey: positionKey)
+            }
         }
     }
 
-    /// Where the playing song has got to since the last full save. Kept apart,
-    /// so the whole queue is not written again every few seconds.
+    /// Where the playing song has got to since the last full save. Kept apart
+    /// in `RuntimeDefaults` when using the default store so periodic position
+    /// ticks never broadcast to SwiftUI `@AppStorage` views.
     static func savePosition(_ position: Double, of id: String, defaults: UserDefaults = .standard) {
         guard position.isFinite, position >= 0 else { return }
-        defaults.set(["id": id, "seconds": position] as [String: Any], forKey: positionKey)
+        let target = defaults === UserDefaults.standard ? RuntimeDefaults.store : defaults
+        target.set(["id": id, "seconds": position] as [String: Any], forKey: positionKey)
     }
 
     static func load(defaults: UserDefaults = .standard) -> Snapshot? {
@@ -90,7 +132,9 @@ enum LastPlayed {
         let tracks = stored.tracks.map(\.entry)
         let index = stored.index.clamped(to: 0...max(0, tracks.count - 1))
         var position = Double(max(0, stored.positionMs)) / 1000
-        if let later = defaults.dictionary(forKey: positionKey), later["id"] as? String == tracks[index].id,
+        let posStore = defaults === UserDefaults.standard ? RuntimeDefaults.store : defaults
+        if let later = posStore.dictionary(forKey: positionKey) ?? defaults.dictionary(forKey: positionKey),
+           later["id"] as? String == tracks[index].id,
            let seconds = later["seconds"] as? Double {
             position = seconds
         }

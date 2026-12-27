@@ -72,6 +72,7 @@ final class NowPlayingController {
     private var canvasSquareURL: URL?
     private var canvasBackdropURL: URL?
     private var canvasPrewarmTask: Task<Void, Never>?
+    private var artworkFetchTask: Task<Void, Never>?
     /// Last metadata published, so auxiliary updates (explicit flag, canvas
     /// arriving after the initial publish) can re-publish a consistent snapshot.
     private var lastTitle: String = ""
@@ -279,9 +280,10 @@ final class NowPlayingController {
         canvasPrewarmTask = nil
 #if os(iOS)
         guard #available(iOS 27, *) else { return }
-        // Speculative downloads/transcodes are the first work to shed when
-        // the device is already hot; on-demand Lock Screen video requests
-        // still resolve normally through the same cache.
+        // Respect Animated Lock-Screen Artwork setting, cellular/Low Data Mode
+        // policy, Low Power Mode, Battery Saver, and thermal pressure before
+        // downloading or exporting lock-screen video.
+        guard NetworkQuality.shared.lockScreenCanvasAllowed else { return }
         let thermalState = ProcessInfo.processInfo.thermalState
         guard thermalState != .serious, thermalState != .critical else { return }
         let compatible = AnimatedArtwork.compatibleAspectRatios
@@ -328,6 +330,8 @@ final class NowPlayingController {
             canvasBackdropURL = nil
             canvasPrewarmTask?.cancel()
             canvasPrewarmTask = nil
+            artworkFetchTask?.cancel()
+            artworkFetchTask = nil
         }
         metadataKey = id
         lastTitle = title
@@ -452,6 +456,8 @@ final class NowPlayingController {
             canvasBackdropURL = nil
             canvasPrewarmTask?.cancel()
             canvasPrewarmTask = nil
+            artworkFetchTask?.cancel()
+            artworkFetchTask = nil
             metadataKey = nil
             hasPublishedMetadata = false
             return
@@ -513,14 +519,22 @@ final class NowPlayingController {
     private func fetchArtwork(
         id: String, url: String, title: String, artist: String, duration: Double, isPlaying: Bool
     ) {
+        artworkFetchTask?.cancel()
         lastRequestedURL = url
-        let sized = SharedArtwork.sized(url, 544) ?? url
+        #if os(iOS)
+        let targetPixels = (UIDevice.current.userInterfaceIdiom == .phone && NetworkQuality.shared.metered) ? 320 : 544
+        #else
+        let targetPixels = 544
+        #endif
+        let sized = SharedArtwork.sized(url, targetPixels) ?? url
         let headers = LocalArtwork.isReference(sized) ? [:] : WebDavBridge.shared.playbackHeaders(fileUrl: sized)
-        Task.detached(priority: .utility) { [weak self] in
+        artworkFetchTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
             guard let data = await ArtworkRequests.shared.data(url: sized, headers: headers),
-                  !data.isEmpty, let image = Self.cover(data) else { return }
+                  !Task.isCancelled, !data.isEmpty, let image = Self.cover(data) else { return }
             await MainActor.run { [weak self] in
-                guard let self, self.metadataKey == id, self.lastRequestedURL == url else { return }
+                guard let self, !Task.isCancelled,
+                      self.metadataKey == id, self.lastRequestedURL == url else { return }
                 let item = Self.item(image)
                 self.artwork = item
                 self.artworkURL = url

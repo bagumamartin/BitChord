@@ -128,7 +128,14 @@ extension PlaybackController {
     func refreshArtwork(_ entry: QueueEntry, source: String?) {
         let local = source.flatMap { $0.hasPrefix("/") ? LocalArtwork.reference(path: $0) : nil }
         guard let raw = entry.thumbnailUrl ?? local, !raw.isEmpty else { return }
-        let sized = SharedArtwork.sized(raw, 544) ?? raw
+        // Use device- and network-appropriate artwork size: crisp on iPhone
+        // and Lock Screen while cutting cellular artwork bytes when metered.
+        #if os(iOS)
+        let targetSize: Int = (UIDevice.current.userInterfaceIdiom == .phone && NetworkQuality.shared.metered) ? 320 : 544
+        #else
+        let targetSize = 544
+        #endif
+        let sized = SharedArtwork.sized(raw, targetSize) ?? raw
         let headers = WebDavBridge.shared.playbackHeaders(fileUrl: sized)
         let sourcePath = source
         Task {

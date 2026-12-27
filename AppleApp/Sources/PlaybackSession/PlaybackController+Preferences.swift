@@ -85,8 +85,13 @@ extension PlaybackController {
     func prepareRegions(source: String, videoId: String?) {
         guard !preparedRegionSources.contains(source), regionTasks[source] == nil else { return }
         let generation = playGeneration, revision = queueNextRevision
-        let trim = automixEnabled || PlatformSettings.shared.getBoolean(key: "trim_edge_silence", default: false)
-        let skip = automixEnabled || PlatformSettings.shared.getBoolean(key: "skip_non_music", default: false)
+        // Keep local silence-edge scanning active for Automix (so safety and
+        // analyzed overlaps never fade across dead trailing silence), while
+        // gating SponsorBlock network lookups strictly on `skip_non_music`.
+        let trim = PlatformSettings.shared.getBoolean(key: "trim_edge_silence", default: false)
+            || (automixEnabled && !karaokeEnabled)
+        let skip = PlatformSettings.shared.getBoolean(key: "skip_non_music", default: false)
+        guard trim || skip else { return }
         let engine = self.engine
         regionTasks[source] = Task { [weak self] in
             var looked: Int64 = 0
@@ -121,7 +126,10 @@ extension PlaybackController {
 
     func scheduleLoudnessMeasurement() {
         loudnessMeasurementTask?.cancel()
-        guard soundMode == "ENHANCED" || soundMode == "DYNAMIC", loudnessMode != "OFF", let path = loadedSourcePath,
+        guard soundMode == "ENHANCED" || soundMode == "DYNAMIC", loudnessMode != "OFF",
+              !MusicUnderstandingAnalyzer.isBackgrounded,
+              !AnalysisResourceGovernor.shared.isBatterySaverActive,
+              let path = loadedSourcePath,
               !path.hasPrefix("http:"), !path.hasPrefix("https:") else { return }
         let engine = self.engine
         loudnessMeasurementTask = Task {
@@ -137,7 +145,16 @@ extension PlaybackController {
                 let measurement: LoudnessMeasurement
                 if let cached { measurement = cached }
                 else {
-                    measurement = try await Task.detached(priority: .utility) { try engine.measureLoudness(source: path) }.value
+                    // Wait until the track has settled before decoding the whole
+                    // file for EBU R128 loudness so skipped tracks spend 0% CPU.
+                    try await Task.sleep(for: .seconds(3))
+                    try Task.checkCancellation()
+                    measurement = try await AnalysisTurns.take {
+                        try Task.checkCancellation()
+                        return try await Task.detached(priority: .utility) {
+                            try engine.measureLoudness(source: path)
+                        }.value
+                    }
                     await StreamFileCache.shared.storeMeasurement(measurement, at: path)
                 }
                 try Task.checkCancellation()

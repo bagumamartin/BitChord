@@ -12,7 +12,7 @@ import AppKit
 
 // Loading a queue entry into the engine, including Dolby Atmos.
 extension PlaybackController {
-    func loadCurrent(_ index: Int, startAt: Double? = nil, refreshAutoplay: Bool = true, freshResolution: Bool = false, reuseCurrentSource: Bool = false, preservePlaybackIntent: Bool = false) {
+    func loadCurrent(_ index: Int, startAt: Double? = nil, refreshAutoplay: Bool = true, freshResolution: Bool = false, reuseCurrentSource: Bool = false, preservePlaybackIntent: Bool = false, preserveAudioOutput: Bool = false) {
         guard queue.indices.contains(index) else { return }
         if CastManager.shared.isCasting {
             loadOnReceiver(index, startAt: startAt ?? 0, refreshAutoplay: refreshAutoplay)
@@ -50,33 +50,65 @@ extension PlaybackController {
                 PerformanceSignposts.event("SourceResolved", key: entry.id)
             }
         }
-        durationRepairTask?.cancel()
+        cancelInFlightTrackWork()
         recoveryNeedsFreshResolution = false
         if !freshResolution { recoveringEntryID = nil }
         streamRecovery.select(entry.id, resetAttempts: !freshResolution)
-        nextPreparationTask?.cancel()
-        nextPreparationTask = nil
         playGeneration += 1
         let generation = playGeneration
         Self.releaseObsoleteStreams(keeping: [entry.id])
         resumeGeneration &+= 1
         // A manual selection stops the outgoing voice at once: the listener
         // asked for a different song, not a few more seconds of this one.
-        // (Automatic advances never come through here — they ride the
-        // engine's armed blend via handoff.) The replacement then loads on
-        // the expedited path below: resolve, probe and open, but no Automix
-        // analysis — planning a DJ blend for a tap would hold the cut for
-        // seconds, and a tap means now.
+        // Automatic advances and stream recoveries (`preserveAudioOutput`)
+        // keep RemoteIO running silently on iOS while resolving the next
+        // stream so the system cannot suspend the app in the gap between songs.
         dolbyRenderer?.stop()
         dolbyRenderer = nil
-        try? engine.pause()
-        let stoppingEngine = engine
-        loadSubmissionGate.advance(to: generation) { try? stoppingEngine.stop() }
+        if !preserveAudioOutput {
+            try? engine.pause()
+            let stoppingEngine = engine
+            loadSubmissionGate.advance(to: generation) { try? stoppingEngine.stop() }
+        } else {
+            // Clear active, incoming, and pending voices so an interrupted
+            // reader cannot promote the next song or fire a stale natural end,
+            // while keeping RemoteIO running silently on iOS across the load.
+            let clearingEngine = engine
+            loadSubmissionGate.advance(to: generation) { try? clearingEngine.clearVoices() }
+        }
+        #if os(iOS)
+        // Hold a short iOS background task assertion across network resolution
+        // and buffering so the OS does not suspend the app between tracks when
+        // the screen is off or another app is in front (issue #34).
+        final class BackgroundTaskBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var id: UIBackgroundTaskIdentifier = .invalid
+            func set(_ next: UIBackgroundTaskIdentifier) {
+                lock.lock()
+                id = next
+                lock.unlock()
+            }
+            func end() {
+                lock.lock()
+                let current = id
+                id = .invalid
+                lock.unlock()
+                guard current != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(current)
+            }
+        }
+        let bgTaskBox = BackgroundTaskBox()
+        let endBgTask: @Sendable () -> Void = { bgTaskBox.end() }
+        bgTaskBox.set(UIApplication.shared.beginBackgroundTask(withName: "BitChord.TrackLoad") {
+            bgTaskBox.end()
+        })
+        #endif
         upgradeFor = nil
         racingLossless = false
         smartMixInProgress = false
         smartTransitionWindow = nil
         pendingAutomixPlan = nil
+        deferredForegroundAutomix = false
         mixFadeUntil = nil
         analysisTier = nil
         analysisConfidence = nil
@@ -95,9 +127,17 @@ extension PlaybackController {
         holdAfterLoad = preservePlaybackIntent
             && PlaybackLoadIntentPolicy.shouldHoldQualityReload(shouldResumePlayback: shouldResumePlayback)
         loadingGeneration = generation
-        if refreshAutoplay {
+        let recentlySkipped = (ProcessInfo.processInfo.systemUptime - lastManualSkipAt) < 5.0
+        if refreshAutoplay && recentlySkipped {
+            // Defer Autoplay /next recommendation lookups until the listener
+            // settles on this track (~1.2 s) so skip browsing does not hammer
+            // the recommendations endpoint on every skipped song.
+            pendingSkippedAutoplayRefresh = true
+        } else if refreshAutoplay {
+            pendingSkippedAutoplayRefresh = false
             maybeAutoplay(force: true)
         } else {
+            pendingSkippedAutoplayRefresh = false
             maybeAutoplay(lowWaterRefill: true)
         }
         nowPlaying.updateCommands(canNext: playingIndex + 1 < queue.count || repeatMode == .all, canPrevious: true, canSeek: false)
@@ -128,6 +168,9 @@ extension PlaybackController {
         let prefs = ResolvePrefs.current()
         let resume = startAt ?? 0
         let task = Task.detached(priority: .userInitiated) {
+            #if os(iOS)
+            defer { endBgTask() }
+            #endif
             do {
                 // In particular, after a cold restore the output task and the
                 // track resolver used to race. A quick local/cache resolve
@@ -142,8 +185,10 @@ extension PlaybackController {
                     let selected = try await Self.resolveSource(
                         entry, prefs: prefs, freshResolution: requiresFreshResolution, latencyResolved: latencyRecorder
                     )
+                    try Task.checkCancellation()
                     outcome = try await Self.bufferPreparedSource(selected, mediaId: entry.id)
                 }
+                try Task.checkCancellation()
                 let sourceReady = ProcessInfo.processInfo.systemUptime
                 PlaybackDebugLog.shared.record(String(format: "latency: tap→playable source %.0fms",
                     (sourceReady - latencyStartedAt) * 1000), about: entry.id)
@@ -199,6 +244,7 @@ extension PlaybackController {
                     source: resolved.source,
                     headers: resolved.headers
                 )
+                try Task.checkCancellation()
                 PlaybackDebugLog.shared.record(String(format: "latency: source→probe complete %.0fms",
                     (ProcessInfo.processInfo.systemUptime - sourceReady) * 1000), about: entry.id)
                 let currentAfterProbe = await MainActor.run { [weak self] in
@@ -213,6 +259,7 @@ extension PlaybackController {
                         ? sourceFormat.map { Double($0.sampleRate) }
                         : nil
                 )
+                try Task.checkCancellation()
                 let currentAfterActivation = await MainActor.run { [weak self] in
                     self?.playGeneration == generation
                 }
@@ -271,6 +318,8 @@ extension PlaybackController {
                         self.loadDidFail(entry: entry, error: error)
                     }
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 await MainActor.run { [weak self] in
                     guard let self, self.playGeneration == generation else { return }
@@ -278,10 +327,9 @@ extension PlaybackController {
                 }
             }
         }
+        loadTrackTask = task
 #if os(iOS)
         playbackStartTask = task
-#else
-        _ = task
 #endif
     }
 

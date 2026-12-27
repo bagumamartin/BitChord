@@ -22,6 +22,18 @@ final class PlaybackHandoff: NSObject, NSUserActivityDelegate {
     private weak var controller: PlaybackController?
     private var activity: NSUserActivity?
 
+    private struct CachedSnapshot: Sendable {
+        var videoId: String
+        var title: String
+        var artist: String
+        var basePosition: Double
+        var sampledAt: Date
+        var rate: Double
+        var isPlaying: Bool
+    }
+    private nonisolated let snapshotLock = NSLock()
+    private nonisolated(unsafe) var cachedSnapshot: CachedSnapshot?
+
     private override init() {
         super.init()
     }
@@ -34,6 +46,17 @@ final class PlaybackHandoff: NSObject, NSUserActivityDelegate {
             withdraw()
             return
         }
+        snapshotLock.lock()
+        cachedSnapshot = CachedSnapshot(
+            videoId: payload.videoId,
+            title: payload.title,
+            artist: payload.artist,
+            basePosition: controller.position,
+            sampledAt: controller.positionSampledAt == .distantPast ? Date() : controller.positionSampledAt,
+            rate: controller.effectivePlaybackRate,
+            isPlaying: payload.isPlaying
+        )
+        snapshotLock.unlock()
         // One activity for the lifetime of the offer: `becomeCurrent` on a fresh
         // object for every track would leave the previous ones current for a
         // moment, and the other device can see whichever was current when it
@@ -56,35 +79,30 @@ final class PlaybackHandoff: NSObject, NSUserActivityDelegate {
     /// Stop offering this device's playback — nothing is playing any more, so
     /// there is nothing for the other device to continue.
     func withdraw() {
+        snapshotLock.lock()
+        cachedSnapshot = nil
+        snapshotLock.unlock()
         activity?.resignCurrent()
         activity = nil
     }
 
-    /// The system's save hook: called on the main thread just before the activity
-    /// is sent for continuation on another device.
-    ///
-    /// `nonisolated` with `assumeIsolated` because `NSUserActivityDelegate` is not
-    /// annotated with an actor and this class is: the callback is documented to
-    /// arrive on the main thread, so the assumption is stated here once rather
-    /// than the payload being refreshed on a timer nobody asked for.
+    /// The system's save hook: computes live playhead from the lock-protected
+    /// snapshot without blocking on `DispatchQueue.main.sync`, preventing
+    /// Handoff callbacks from stalling or piling up behind main-thread work.
     nonisolated func userActivityWillSave(_ userActivity: NSUserActivity) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { writePayload(to: userActivity) }
-        } else {
-            // The protocol promises nothing about the thread, and a Handoff that
-            // crashed the app would be worse than a stale position: hop first,
-            // and only assume the main actor once we are on it.
-            DispatchQueue.main.sync {
-                MainActor.assumeIsolated { writePayload(to: userActivity) }
-            }
-        }
-    }
-
-    /// Writes what the player is doing into an activity that is about to be sent.
-    private func writePayload(to userActivity: NSUserActivity) {
-        guard userActivity === activity,
-              let controller,
-              let payload = payload(from: controller) else { return }
+        snapshotLock.lock()
+        let snap = cachedSnapshot
+        snapshotLock.unlock()
+        guard let snap else { return }
+        let elapsed = snap.isPlaying ? max(0, Date().timeIntervalSince(snap.sampledAt)) : 0
+        let liveSeconds = snap.basePosition + elapsed * snap.rate
+        let payload = PlaybackHandoffPayload(
+            videoId: snap.videoId,
+            title: snap.title,
+            artist: snap.artist,
+            positionMs: Int((liveSeconds * 1000).rounded()),
+            isPlaying: snap.isPlaying
+        )
         userActivity.userInfo = payload.userInfo
         userActivity.title = payload.title
     }

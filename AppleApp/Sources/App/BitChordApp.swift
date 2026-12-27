@@ -45,6 +45,10 @@ struct BitChordApp: App {
     #endif
 
     init() {
+        // Bound URLCache memory so URLSession never hoards tens of MB of raw
+        // HTTP JSON/image payloads on top of ArtworkCache and StreamFileCache.
+        URLCache.shared.memoryCapacity = 8 * 1024 * 1024
+        URLCache.shared.diskCapacity = 64 * 1024 * 1024
         #if os(macOS)
         // AppKit mirrors windows only when the whole system is set to a
         // right-to-left language. One picked for this app alone, in System
@@ -237,6 +241,12 @@ struct BitChordApp: App {
                     LoadingMonitor.shared.setActive(phase == .active)
                     #if os(iOS)
                     AnalysisResourceGovernor.shared.noteInBackground(phase == .background)
+                    if phase == .inactive {
+                        // Cancel GPU/MPS analysis as soon as the app resigns
+                        // active (before screen lock completes) to avoid
+                        // BackgroundExecutionNotPermitted aborts.
+                        MusicUnderstandingAnalyzer.noteInactive()
+                    }
                     #endif
                     if phase == .background {
                         // A sync run stops at its next checkpoint; jobs already
@@ -248,12 +258,16 @@ struct BitChordApp: App {
                         // errors. The analyzer suspends the rest of the stretch
                         // and serves Automix from its disk cache instead.
                         MusicUnderstandingAnalyzer.noteBackground()
+                        PerformanceTuner.shared.setSuspended(true)
+                        Task { await LyricListener.shared.releaseForBackground() }
+                        controller.handleBackgroundTransition()
                         controller.persistSession()
                         ListeningStore.shared.writeNow(wait: true)
                         // Keep the offer current as the app goes away. The
                         // playhead is written at save time, so this is about the
                         // track and the paused/running state.
                         PlaybackHandoff.shared.refresh(controller: controller)
+                        MemoryRelief.soon(after: 1)
                         if PlatformSettings.shared.getBoolean(key: "stop_when_backgrounded", default: false) {
                             #if os(macOS)
                             // macOS can report the last-window close as a scene
@@ -269,7 +283,9 @@ struct BitChordApp: App {
                         #if os(iOS)
                         Task { await UpdateChecker.shared.pollOnce() }
                         #endif
+                        PerformanceTuner.shared.setSuspended(false)
                         MusicUnderstandingAnalyzer.noteForeground()
+                        controller.handleForegroundTransition()
                         controller.reactivateAudioSessionAfterForeground()
                         // Every foreground is a chance to deliver: listens that
                         // failed to send, or queued while the app was away, go

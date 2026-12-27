@@ -127,6 +127,14 @@ extension PlaybackController {
         guard NetworkQuality.shared.connected, !OfflinePlaybackPolicy.isEnabled else { return }
         guard !entry.isLocal, entry.source.hasPrefix("yt:") else { return }
         let mediaId = entry.id
+        // Skip automatic post-start quality replacement downloads on cellular,
+        // Low Data Mode, Low Power Mode, and Battery Saver so we never fetch
+        // the same song twice on constrained power or data budgets. Explicit
+        // hand-requested upgrades remain allowed.
+        if !NetworkQuality.shared.automaticQualityUpgradeAllowed && QualityUpgrade.shelvedFor(mediaId) == nil {
+            racingLossless = false
+            return
+        }
         // A pinned track is held off the automatic search on purpose: the
         // listener reverted it, and an upgrade that arrives mid-playback would
         // swap them straight back onto the copy they rejected — the same
@@ -376,7 +384,7 @@ extension PlaybackController {
         }
         let allowsLosslessSources = await MainActor.run { PlaybackCodecCapabilities.shared.allowLosslessSources }
         guard !stream.format.lossless || allowsLosslessSources else { return }
-        let context = await MainActor.run { () -> (String, String, String, String, Bool, Double, [String: String])? in
+        let context = await MainActor.run { () -> (String, String, String, String, Bool, Double, [String: String], Bool)? in
             guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
                   self.nextEntry?.id == mediaId else { return nil }
             let outgoing = self.loadedSourcePath ?? ""
@@ -385,12 +393,13 @@ extension PlaybackController {
             let album = !self.shuffleEnabled && (self.current?.sameAlbum(as: entry) ?? false)
             let outgoingDuration = self.duration > 0
                 ? self.duration : (self.current?.durationSeconds ?? 0)
+            let useAutomix = self.automixEnabled && !self.karaokeEnabled
             return (
                 outgoing, outgoingId, self.current?.itemText ?? "", entry.itemText, album,
-                outgoingDuration, self.loadedSourceHeaders
+                outgoingDuration, self.loadedSourceHeaders, useAutomix
             )
         }
-        guard let (outgoing, outgoingId, outgoingText, incomingText, album, outgoingDuration, outgoingHeaders) = context else {
+        guard let (outgoing, outgoingId, outgoingText, incomingText, album, outgoingDuration, outgoingHeaders, useAutomix) = context else {
             let nowPlaying = await MainActor.run {
                 self.playGeneration == generation && PageSession.generation() == accountGeneration &&
                     self.current?.id == mediaId
@@ -413,22 +422,53 @@ extension PlaybackController {
         let fade = Double(PlatformSettings.shared.getInt(key: "crossfade_seconds", default: 0))
         let incomingDuration = entry.durationSeconds > 0
             ? entry.durationSeconds : Double(stream.durationSec ?? 0)
-        let allowEffects = self.pacing.allowsEffect(for: TransitionPair(outgoing: outgoingId, incoming: mediaId))
-        let plan = await AnalysisTurns.take {
-            engine.planAutomix(
-                outgoingPath: outgoing,
-                incomingPath: path,
-                outgoingText: outgoingText,
-                incomingText: incomingText,
-                albumSequential: album,
-                crossfadeSeconds: fade,
-                outgoingDurationSeconds: outgoingDuration,
-                incomingDurationSeconds: incomingDuration,
-                outgoingHeaders: outgoingHeaders,
-                // The queued replacement is a local file by this point.
-                incomingHeaders: [:],
-                allowEffects: allowEffects
+        // Respect Automix off / Karaoke on / background power policy: never
+        // invoke the native Automix ML planner when Automix is disabled, and
+        // preserve an equal-power safety overlap when Automix is enabled but
+        // uncached ML analysis is deferred by the power policy.
+        let plan: TransitionPlanRec?
+        if useAutomix && AnalysisResourceGovernor.shared.allowsUncachedAnalysis {
+            let allowEffects = self.pacing.allowsEffect(for: TransitionPair(outgoing: outgoingId, incoming: mediaId))
+            plan = await AnalysisTurns.take {
+                engine.planAutomix(
+                    outgoingPath: outgoing,
+                    incomingPath: path,
+                    outgoingText: outgoingText,
+                    incomingText: incomingText,
+                    albumSequential: album,
+                    crossfadeSeconds: fade,
+                    outgoingDurationSeconds: outgoingDuration,
+                    incomingDurationSeconds: incomingDuration,
+                    outgoingHeaders: outgoingHeaders,
+                    // The queued replacement is a local file by this point.
+                    incomingHeaders: [:],
+                    allowEffects: allowEffects
+                )
+            }
+        } else if useAutomix {
+            let safetyFade = album ? 4.0 : min(
+                8.0,
+                outgoingDuration > 0 ? outgoingDuration / 3 : 8.0,
+                incomingDuration > 0 ? incomingDuration / 3 : 8.0
             )
+            let fallback = TransitionPlanRec(
+                style: .equalPower, bassSwap: false, bassSwapFraction: 0.7,
+                filterSweep: 0, vocalOverlap: 0, fadeSeconds: safetyFade,
+                outgoingHoldSeconds: 0,
+                transitionEndSeconds: 0, cueSeconds: 0, playbackRate: 1,
+                bedFraction: 0, bedGainDb: 0, dipDepth: 0, dipWidth: 0,
+                postGlideSeconds: 0, outgoingDurationSeconds: outgoingDuration,
+                reason: "safety:"
+            )
+            plan = constrainAutomixPlanForSources(
+                plan: fallback,
+                outgoingSource: outgoing,
+                incomingSource: path,
+                outgoingDuration: outgoingDuration,
+                incomingDuration: incomingDuration
+            )
+        } else {
+            plan = nil
         }
         let target = await MainActor.run { () -> (PlaybackLoadSubmissionGate, UInt64)? in
             guard self.playGeneration == generation, PageSession.generation() == accountGeneration,
@@ -445,12 +485,12 @@ extension PlaybackController {
                 // The gate checks the track generation and queue revision; the
                 // account epoch is checked here because a switch moves neither.
                 guard PageSession.generation() == accountGeneration else { throw CancellationError() }
-                self.pacing.note(plan.style, for: TransitionPair(outgoing: outgoingId, incoming: mediaId))
+                if let plan { self.pacing.note(plan.style, for: TransitionPair(outgoing: outgoingId, incoming: mediaId)) }
                 return try engine.queueNextIfCurrent(request: LoadRequest(
                     source: path,
                     title: entry.title,
                     artist: entry.artist,
-                    startSeconds: plan.cueSeconds,
+                    startSeconds: plan?.cueSeconds ?? 0,
                     plan: plan,
                     headers: stream.headers,
                     claimedKbps: Swift.UInt32(stream.format.kbps ?? 0),
@@ -469,7 +509,7 @@ extension PlaybackController {
         await MainActor.run { [weak self] in
             guard let self, self.playGeneration == generation,
                   PageSession.generation() == accountGeneration, self.nextEntry?.id == mediaId else { return }
-            self.adoptAutomixPlan(plan)
+            if let plan { self.adoptAutomixPlan(plan) }
             self.resolvedOrigin[mediaId] = .substitute
         }
         QualityUpgrade.unshelve(mediaId)
