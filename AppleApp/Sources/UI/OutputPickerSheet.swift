@@ -235,6 +235,9 @@ struct OutputPickerButton: View {
             Label("Play On", systemImage: symbol)
                 .labelStyle(.iconOnly)
                 .foregroundStyle(CastManager.shared.isCasting ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                #if os(macOS)
+                .font(.system(size: 18, weight: .bold))
+                #endif
         }
         .help("Choose where the music plays")
         #if os(macOS)
