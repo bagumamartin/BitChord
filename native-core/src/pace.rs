@@ -26,12 +26,34 @@ const LONGEST_REST: Duration = Duration::from_millis(1500);
 pub(crate) const BACKGROUND_DUTY: f64 = 0.25;
 
 /// The share while a song is about to end and its transition still has no plan.
-const HURRIED_DUTY: f64 = 0.8;
+/// Capped at 50% of one core so urgent transition planning still finishes well
+/// within the 60 s window without stacking past 100% CPU alongside video/audio.
+const HURRIED_DUTY: f64 = 0.5;
 static HURRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the result is needed soon rather than minutes from now.
+#[allow(dead_code)]
 pub(crate) fn hurry(needed_soon: bool) {
     HURRIED.store(needed_soon, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Scoped RAII guard for `HURRIED` so urgent transition pacing never leaks
+/// into subsequent decodes, alignments, or loudness scans.
+pub(crate) struct HurryGuard {
+    previous: bool,
+}
+
+impl HurryGuard {
+    pub(crate) fn enter(needed_soon: bool) -> Self {
+        let previous = HURRIED.swap(needed_soon, std::sync::atomic::Ordering::Relaxed);
+        Self { previous }
+    }
+}
+
+impl Drop for HurryGuard {
+    fn drop(&mut self) {
+        HURRIED.store(self.previous, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 thread_local! {
@@ -62,9 +84,33 @@ impl Drop for Paced {
     }
 }
 
+/// Whether pacing is currently armed on this thread.
+#[inline]
+pub(crate) fn is_armed() -> bool {
+    STATE.with(|state| state.get().is_some())
+}
+
+fn unhurried_with(background_paced: bool, armed: bool, hurried: bool) -> bool {
+    background_paced || (armed && !hurried)
+}
+
+fn effective_duty(armed: f64, background_paced: bool, hurried: bool) -> f64 {
+    if background_paced {
+        armed.min(BACKGROUND_DUTY)
+    } else if hurried {
+        armed.max(HURRIED_DUTY)
+    } else {
+        armed
+    }
+}
+
 /// Whether this thread's work is being spread out, and nothing is waiting on it.
 pub(crate) fn unhurried() -> bool {
-    STATE.with(|state| state.get()).is_some() && !HURRIED.load(std::sync::atomic::Ordering::Relaxed)
+    unhurried_with(
+        crate::analyzer::models::is_paced(),
+        is_armed(),
+        HURRIED.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Called from hot loops. Unarmed it is one thread-local read; armed, once a
@@ -77,7 +123,13 @@ pub(crate) fn tick() {
         if worked < SLICE {
             return;
         }
-        let duty = if HURRIED.load(std::sync::atomic::Ordering::Relaxed) { armed.max(HURRIED_DUTY) } else { armed };
+        // In the background on iOS, never let `HURRIED` push CPU usage toward
+        // the system's 80%/60s background CPU termination threshold.
+        let duty = effective_duty(
+            armed,
+            crate::analyzer::models::is_paced(),
+            HURRIED.load(std::sync::atomic::Ordering::Relaxed),
+        );
         let rest = worked.mul_f64((1.0 - duty) / duty).min(LONGEST_REST);
         std::thread::sleep(rest);
         state.set(Some((armed, Instant::now())));
@@ -121,5 +173,15 @@ mod tests {
     fn performance_tier_is_unpaced() {
         let _paced = Paced::arm(None);
         assert!(STATE.with(|s| s.get()).is_none());
+    }
+
+    #[test]
+    fn background_pacing_ignores_hurry() {
+        assert!(unhurried_with(true, true, true));
+        assert!(unhurried_with(true, false, true));
+        assert!(!unhurried_with(false, true, true));
+        assert!((effective_duty(0.5, true, true) - BACKGROUND_DUTY).abs() < 1e-9);
+        assert!((effective_duty(0.15, true, true) - 0.15).abs() < 1e-9);
+        assert!((effective_duty(0.5, false, true) - HURRIED_DUTY).abs() < 1e-9);
     }
 }

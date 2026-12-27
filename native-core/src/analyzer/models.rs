@@ -8,17 +8,19 @@ use sha2::{Digest, Sha256};
 
 use super::BeatAccelerator;
 
-static BEAT: Mutex<Slot> = Mutex::new(Slot::new("beat"));
-static VOCAL: Mutex<Slot> = Mutex::new(Slot::new("vocal"));
+static BEAT: Mutex<Slot> = Mutex::new(Slot::new("beat", BEAT_IDLE));
+static VOCAL: Mutex<Slot> = Mutex::new(Slot::new("vocal", VOCAL_IDLE));
 
 /// How long a graph stays loaded after its last pass. A track is analysed in
-/// one burst and the next burst is a song away, so tens of megabytes of
-/// weights are not kept for the minutes between.
-const IDLE: std::time::Duration = std::time::Duration::from_secs(15);
+/// one burst and the next burst is a song away, so keeping hundreds of MB of
+/// weights resident between tracks stacks on top of Core ML and playback RAM.
+const BEAT_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+const VOCAL_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One graph, loaded by the first pass that needs it and let go when idle.
 struct Slot {
     name: &'static str,
+    idle: std::time::Duration,
     path: String,
     model: Option<Model>,
     /// The file did not load; not tried again until it is configured anew.
@@ -28,8 +30,8 @@ struct Slot {
 }
 
 impl Slot {
-    const fn new(name: &'static str) -> Self {
-        Self { name, path: String::new(), model: None, broken: false, last_used: None, reaping: false }
+    const fn new(name: &'static str, idle: std::time::Duration) -> Self {
+        Self { name, idle, path: String::new(), model: None, broken: false, last_used: None, reaping: false }
     }
 
     fn configure(&mut self, path: &str) {
@@ -79,7 +81,7 @@ fn with_slot<T>(slot: &'static Mutex<Slot>, f: impl FnOnce(&Model) -> T) -> Opti
 }
 
 fn reap(slot: &'static Mutex<Slot>) {
-    let mut rest = IDLE;
+    let mut rest = slot.lock().unwrap().idle;
     while let Some(left) = {
         std::thread::sleep(rest);
         reap_now(slot)
@@ -91,9 +93,10 @@ fn reap(slot: &'static Mutex<Slot>) {
 /// Drops an idle graph, or says how long it has left.
 fn reap_now(slot: &Mutex<Slot>) -> Option<std::time::Duration> {
     let mut held = slot.lock().unwrap();
-    let idle = held.last_used.map_or(IDLE, |used| used.elapsed());
-    if held.model.is_some() && idle < IDLE {
-        return Some(IDLE - idle);
+    let timeout = held.idle;
+    let idle = held.last_used.map_or(timeout, |used| used.elapsed());
+    if held.model.is_some() && idle < timeout {
+        return Some(timeout - idle);
     }
     held.model = None;
     held.reaping = false;
@@ -154,12 +157,17 @@ pub(crate) fn is_paced() -> bool {
     PACED.load(Ordering::Relaxed)
 }
 
-/// Runs one graph evaluation, then rests for as long as it took if paced.
-///
-/// `pub(crate)` so the karaoke inference thread honours the same background
-/// pacing as Automix analysis.
+/// Runs one graph evaluation, then rests once according to either the thread's
+/// armed duty-cycle budget (`pace::tick()`) or the standalone background rest
+/// when called outside a `Paced` scope — never stacking both sleeps.
 pub(crate) fn paced<T>(run: impl FnOnce() -> T) -> T {
-    rest_after(PACED.load(Ordering::Relaxed), run)
+    if crate::pace::is_armed() {
+        let output = run();
+        crate::pace::tick();
+        output
+    } else {
+        rest_after(PACED.load(Ordering::Relaxed), run)
+    }
 }
 
 fn rest_after<T>(rest: bool, run: impl FnOnce() -> T) -> T {
@@ -176,7 +184,14 @@ pub(crate) fn run_options() -> rten::RunOptions {
     static TWO: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     static FOUR: OnceLock<Arc<rten::ThreadPool>> = OnceLock::new();
     // Read per evaluation, so work begun in the foreground slows down too.
-    let requested = if PACED.load(Ordering::Relaxed) || crate::pace::unhurried() { 1 } else { INFERENCE_THREADS.with(|value| value.get()) };
+    // Cap at 2 threads even when hurried: BeatThis runs on Core ML/ANE on Apple
+    // Silicon and umxhq BiLSTM is sequential across frames, so 4 threads pegs
+    // 350% CPU with almost no wall-clock speedup.
+    let requested = if PACED.load(Ordering::Relaxed) || crate::pace::unhurried() {
+        1
+    } else {
+        INFERENCE_THREADS.with(|value| value.get()).min(2)
+    };
     let (slot, threads) = match requested { 1 => (&ONE, 1), 4 => (&FOUR, 4), _ => (&TWO, 2) };
     let pool = slot.get_or_init(|| {
         let available = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -372,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_graph_loads_on_first_use_and_leaves_when_idle() {
-        static SLOT: Mutex<Slot> = Mutex::new(Slot::new("test"));
+        static SLOT: Mutex<Slot> = Mutex::new(Slot::new("test", VOCAL_IDLE));
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/models/vocals_umxhq_int8.onnx");
         SLOT.lock().unwrap().configure("/nowhere/none.onnx");
         assert!(!SLOT.lock().unwrap().ready());
@@ -385,7 +400,7 @@ mod tests {
         assert!(SLOT.lock().unwrap().ready() && SLOT.lock().unwrap().model.is_none());
         assert!(with_slot(&SLOT, |_| ()).is_some());
         assert!(SLOT.lock().unwrap().model.is_some());
-        SLOT.lock().unwrap().last_used = std::time::Instant::now().checked_sub(IDLE);
+        SLOT.lock().unwrap().last_used = std::time::Instant::now().checked_sub(VOCAL_IDLE);
         reap_now(&SLOT);
         assert!(SLOT.lock().unwrap().model.is_none());
         assert!(with_slot(&SLOT, |_| ()).is_some());

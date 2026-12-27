@@ -223,6 +223,11 @@ struct Path {
 /// which turns a whole song into a narrow band.
 fn best_path(scores: &[f32], columns: usize, frames: usize, steps: &[Step], windows: Option<&[(usize, usize)]>) -> Option<Path> {
     let states = 2 * steps.len() + 1;
+    // Bound backtracking storage on both free and guided paths so long tracks
+    // with very large lyric documents never spike memory and trigger iOS Jetsam.
+    if frames.saturating_mul(states) > MAX_CELLS {
+        return None;
+    }
     let mut before = vec![NEVER; states];
     let mut now = vec![NEVER; states];
     // Two bits a state: stay, from the one before, from the letter before,

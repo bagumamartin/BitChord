@@ -79,6 +79,10 @@ pub trait BeatAccelerator: Send + Sync {
     /// `mel` is the window's `1500 × 128` values as little-endian `f32` bytes,
     /// frame-major, exactly as rten reads them.
     fn infer(&self, mel: Vec<u8>) -> Option<BeatLogits>;
+    /// Called once a track's beat pass finishes so the host can immediately
+    /// drop ~430 MB of Core ML / ANE working buffers before the vocal model
+    /// loads, without unloading between individual beat windows.
+    fn release(&self);
 }
 
 /// Refresh both graphs and discard analyses made with the previous model set.

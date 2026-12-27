@@ -706,6 +706,15 @@ impl PlayerEngine {
         Ok(())
     }
 
+    /// Stops and clears active, incoming, and pending voices while keeping
+    /// the iOS RemoteIO output unit running silently so the OS cannot suspend
+    /// background audio during track recovery or automatic track loads.
+    pub fn clear_voices(&self) -> Result<(), EngineError> {
+        self.bail_flush.store(true, Ordering::Release);
+        self.send(Command::Stop)?;
+        Ok(())
+    }
+
     /// Moves the playhead. Returns as soon as the request is queued.
     ///
     /// It does not wait for the mixer to apply it, and deliberately so. This is
@@ -1248,10 +1257,17 @@ impl PlayerEngine {
         incoming_headers: Option<std::collections::HashMap<String, String>>,
         allow_effects: bool,
     ) -> TransitionPlanRec {
+        let _qos = crate::qos::EfficiencyGuard::enter(crate::analyzer::models::is_paced());
         let tier = *self.automix_tier.lock().unwrap();
-        // Planned at leisure while the song has minutes to go.
+        // Planned at leisure while the song has minutes to go, and never
+        // hurried while the app is in the background on iOS. Scoped via RAII so
+        // hurried duty never leaks to subsequent decodes or alignments.
         let (position, length) = (self.position_ms.load(Ordering::Relaxed), self.duration_ms.load(Ordering::Relaxed));
-        crate::pace::hurry(length > 0 && length.saturating_sub(position) < 60_000);
+        let _hurry = crate::pace::HurryGuard::enter(
+            !crate::analyzer::models::is_paced()
+                && length > 0
+                && length.saturating_sub(position) < 60_000,
+        );
         let phrase_bars = *self.automix_phrase_bars.lock().unwrap();
         let loopmix_enabled = *self.automix_loopmix_enabled.lock().unwrap();
         let thread_cap = *self.automix_thread_cap.lock().unwrap();

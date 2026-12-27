@@ -103,4 +103,53 @@ mod qos {
     /// and on the others the equivalent is the platform's own audio policy.
     #[cfg(not(target_vendor = "apple"))]
     pub fn raise_current_thread() {}
+
+    /// RAII guard that routes background / non-urgent analysis work onto Apple
+    /// Silicon Efficiency cores (`QOS_CLASS_BACKGROUND` when paced/background,
+    /// `QOS_CLASS_UTILITY` otherwise) and restores the calling thread's
+    /// previous QoS on drop.
+    pub(crate) struct EfficiencyGuard {
+        #[cfg(target_vendor = "apple")]
+        previous: Option<(libc::qos_class_t, libc::c_int)>,
+    }
+
+    impl EfficiencyGuard {
+        #[cfg(target_vendor = "apple")]
+        pub(crate) fn enter(background: bool) -> Self {
+            unsafe {
+                let mut prev_class = libc::qos_class_t::QOS_CLASS_DEFAULT;
+                let mut prev_rel: libc::c_int = 0;
+                let got = libc::pthread_get_qos_class_np(
+                    libc::pthread_self(),
+                    &mut prev_class,
+                    &mut prev_rel,
+                ) == 0;
+                let target = if background {
+                    libc::qos_class_t::QOS_CLASS_BACKGROUND
+                } else {
+                    libc::qos_class_t::QOS_CLASS_UTILITY
+                };
+                let _ = libc::pthread_set_qos_class_self_np(target, 0);
+                Self {
+                    previous: got.then_some((prev_class, prev_rel)),
+                }
+            }
+        }
+
+        #[cfg(not(target_vendor = "apple"))]
+        pub(crate) fn enter(_background: bool) -> Self {
+            Self {}
+        }
+    }
+
+    impl Drop for EfficiencyGuard {
+        fn drop(&mut self) {
+            #[cfg(target_vendor = "apple")]
+            if let Some((class, rel)) = self.previous {
+                unsafe {
+                    let _ = libc::pthread_set_qos_class_self_np(class, rel);
+                }
+            }
+        }
+    }
 }

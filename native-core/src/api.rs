@@ -217,6 +217,8 @@ pub fn next_energy_dip(source: String, position_seconds: f64) -> Option<f64> {
 /// a pair of four-minute tracks): call it off the main thread.
 #[uniffi::export]
 pub fn align_versions(song_path: String, other_path: String) -> Option<VersionAlignmentRec> {
+    let _qos = crate::qos::EfficiencyGuard::enter(crate::analyzer::models::is_paced());
+    let _paced = crate::pace::Paced::arm(Some(0.35));
     let alignment = crate::align::align_files(&song_path, &other_path)?;
     log::info!(
         "version alignment: {} segment(s), similarity {:.2} vs baseline {:.2}, coverage {:.2}",
@@ -248,6 +250,11 @@ pub fn align_versions(song_path: String, other_path: String) -> Option<VersionAl
 /// the video; an error when either cannot be decoded, which says nothing.
 #[uniffi::export]
 pub fn map_picture(song_path: String, video_path: String) -> Result<Option<PictureMapRec>, EngineError> {
+    let bg = crate::analyzer::models::is_paced();
+    let _qos = bg.then(|| crate::qos::EfficiencyGuard::enter(true));
+    // Only duty-pace in background; in foreground fast boxcar decimation +
+    // onset mapping finishes in <0.5 s so video starts without a 20 s wait.
+    let _paced = bg.then(|| crate::pace::Paced::arm(Some(crate::pace::BACKGROUND_DUTY)));
     let Some(map) = crate::picture::map_files(&song_path, &video_path)
         .map_err(EngineError::LoadFailed)? else { return Ok(None) };
     Ok(Some(PictureMapRec {
@@ -506,6 +513,7 @@ fn decode_region_at_rate(
     let mut resampler = analysis_rate.map(|_| crate::decode::resampler::StreamResampler::new(rate, output_rate));
     let mut read_frames = 0usize;
     while read_frames < want_frames {
+        crate::pace::tick();
         let chunk = decoder.read_stereo(4096).map_err(|e| e.to_string())?;
         if chunk.is_empty() {
             break;
@@ -553,13 +561,15 @@ fn stream_mono(
     let actual_start = decoder.position_seconds();
     let rate = decoder.sample_rate();
     let output_rate = target_rate.filter(|r| *r > 0).map_or(rate, |r| r.min(rate));
-    let mut resampler = (output_rate != rate)
-        .then(|| crate::decode::resampler::StreamResampler::new(rate, output_rate));
+    let mut decimator = (output_rate < rate)
+        .then(|| crate::align::FastDecimator::new(rate, output_rate));
     let want_frames = (duration_seconds.max(0.0) * rate as f64) as usize;
     let mut read_frames = 0usize;
-    let mut mono: Vec<f32> = Vec::with_capacity(4096);
+    let mut mono: Vec<f32> = Vec::with_capacity(16384);
+    let mut decimated: Vec<f32> = Vec::with_capacity(8192);
     while read_frames < want_frames {
-        let chunk = decoder.read_stereo(4096).map_err(|e| e.to_string())?;
+        crate::pace::tick();
+        let chunk = decoder.read_stereo(16384).map_err(|e| e.to_string())?;
         if chunk.is_empty() {
             break;
         }
@@ -567,13 +577,14 @@ fn stream_mono(
         read_frames += chunk.len() / 2;
         mono.clear();
         mono.extend(chunk.chunks_exact(2).take(frames).map(|pair| (pair[0] + pair[1]) * 0.5));
-        match resampler.as_mut() {
-            Some(resampler) => sink(&resampler.process(&mono))?,
+        match decimator.as_mut() {
+            Some(dec) => {
+                decimated.clear();
+                dec.process(&mono, &mut decimated);
+                sink(&decimated)?;
+            }
             None => sink(&mono)?,
         }
-    }
-    if let Some(resampler) = resampler.as_mut() {
-        sink(&resampler.flush())?;
     }
     Ok((output_rate, actual_start))
 }
@@ -589,8 +600,9 @@ pub(super) fn decode_region_pcm_impl(
     target_rate: Option<u32>,
     soon: bool,
 ) -> Result<crate::records::DecodedPcm, String> {
-    // Only the lyrics feed asks for regions. It is background work, except for
-    // the song being listened to, whose words are being waited for.
+    // Only the lyrics feed asks for regions. Route decode onto Efficiency cores
+    // and pace background/speculative work so it never competes with playback.
+    let _qos = (!soon).then(|| crate::qos::EfficiencyGuard::enter(crate::analyzer::models::is_paced()));
     let _paced = crate::pace::Paced::arm((!soon).then_some(crate::pace::BACKGROUND_DUTY));
     let mut pcm: Vec<u8> = Vec::new();
     let (sample_rate, start) = stream_mono(
@@ -617,7 +629,10 @@ pub(super) fn write_analysis_wav_impl(
     target_rate: Option<u32>,
 ) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
-    // Only Music Understanding reads these files, in the background.
+    // Only Music Understanding reads these files, in the background. Route the
+    // Opus/AAC decode to Efficiency cores and pace its duty cycle so cold track
+    // starts do not spike Performance-core CPU past 100%.
+    let _qos = crate::qos::EfficiencyGuard::enter(crate::analyzer::models::is_paced());
     let _paced = crate::pace::Paced::arm(Some(crate::pace::BACKGROUND_DUTY));
     let limit =if max_seconds.is_finite() && max_seconds > 0.0 { max_seconds } else { 4.0 * 3600.0 };
     let file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
