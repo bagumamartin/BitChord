@@ -225,6 +225,12 @@ enum ArtworkPalette {
         )
     }
 
+    /// A mesh colour for a light surface: its hue, under dark text.
+    static func pale(_ color: Color) -> Color {
+        let hsl = hsba(color)
+        return Color(hue: Double(hsl.h), saturation: Double(min(0.34, hsl.s * 0.5)), brightness: 0.92)
+    }
+
     private static func dimmed(_ color: Color) -> Color {
         let hsl = hsba(color)
         return Color(hue: Double(hsl.h), saturation: Double(hsl.s), brightness: 0.12)

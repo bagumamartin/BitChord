@@ -23,7 +23,6 @@ struct PlaybackPill: View {
     #if os(macOS)
     @Environment(\.macInspectorSelection) private var inspector
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     private var plainMotion: Bool { MacPillMotion.plain(reduceMotion) }
     #endif
 
@@ -278,8 +277,6 @@ struct PlaybackPill: View {
         .fixedSize(horizontal: false, vertical: true)
         .background { MacMorphMarker(place: .pill) }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { pillWidth = $0 })
-        // White on the cover's colours, as in the player.
-        .environment(\.colorScheme, controller.current == nil ? colorScheme : .dark)
     }
 
     /// The volume slider grows into the trailing cluster's existing controls;
@@ -295,10 +292,10 @@ struct PlaybackPill: View {
                     if !tight {
                         connectButton
                             .popover(isPresented: $connectPresented, arrowEdge: .bottom) {
-                                ConnectDevicesSheet().environment(\.colorScheme, colorScheme)
+                                ConnectDevicesSheet()
                             }
                     }
-                    OutputPickerButton(sheetScheme: colorScheme)
+                    OutputPickerButton()
                         .font(.system(size: 18, weight: .semibold))
                         .buttonStyle(.plain)
                         .frame(width: 32, height: 32)
@@ -1029,11 +1026,13 @@ private enum MacPillMotion {
 /// The colours are the ones `MeshBackdrop` paints the player with, laid out as
 /// that wash falls along its bottom edge. A still gradient rather than the wash
 /// itself: the pill is always on screen, and this costs nothing between tracks.
+/// In light mode the same colours turn pale, under the page's dark text.
 private struct MacPillBackdrop: View {
     let entry: QueueEntry?
     /// Reduce Transparency, or the app's own Reduce Blur.
     let opaque: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var colors: [Color]
 
     init(entry: QueueEntry?, opaque: Bool) {
@@ -1046,16 +1045,19 @@ private struct MacPillBackdrop: View {
         _colors = State(initialValue: known.map(Self.foot) ?? [])
     }
 
+    private var dark: Bool { colorScheme == .dark }
+
     var body: some View {
         ZStack {
             surface
             if entry != nil, !colors.isEmpty {
                 Capsule()
-                    .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
-                    .overlay { Capsule().fill(.black.opacity(0.34)) }
-                    // The glass shows at the edge and faintly through; the page
-                    // behind must not show through the titles.
-                    .opacity(opaque ? 1 : 0.86)
+                    .fill(LinearGradient(colors: dark ? colors : colors.map(ArtworkPalette.pale),
+                                         startPoint: .leading, endPoint: .trailing))
+                    .overlay { Capsule().fill(.black.opacity(dark ? 0.34 : 0)) }
+                    // Thin enough that the page leaves traces in the glass, and
+                    // no thinner: it must not compete with the titles.
+                    .opacity(opaque ? 1 : 0.62)
                     .leftToRightAlways()
                     .transition(.opacity)
             }

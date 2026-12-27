@@ -220,10 +220,6 @@ private extension View {
 
 /// Opens the list from the player's toolbar.
 struct OutputPickerButton: View {
-    /// The window's own scheme, when the button sits on a surface that is
-    /// always dark and the list should not be.
-    var sheetScheme: ColorScheme?
-    @Environment(\.colorScheme) private var colorScheme
     @State private var presented = false
 
     private var symbol: String {
@@ -242,9 +238,7 @@ struct OutputPickerButton: View {
         }
         .help("Choose where the music plays")
         #if os(macOS)
-        .popover(isPresented: $presented, arrowEdge: .bottom) {
-            OutputPickerSheet().environment(\.colorScheme, sheetScheme ?? colorScheme)
-        }
+        .popover(isPresented: $presented, arrowEdge: .bottom) { OutputPickerSheet() }
         #else
         .sheet(isPresented: $presented) { OutputPickerSheet() }
         #endif
