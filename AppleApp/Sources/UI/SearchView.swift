@@ -1892,7 +1892,7 @@ struct SearchView: View {
                 ))
             }
         case "ALBUM", "ARTIST", "PLAYLIST":
-            appModel.pendingDetail = .detail(browseId: entity.id, title: entity.title)
+            appModel.openPage(browseId: entity.id, title: entity.title)
         default:
             query = entity.title
             Task { await performSearch() }

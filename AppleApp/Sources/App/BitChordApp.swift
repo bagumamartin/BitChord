@@ -498,7 +498,7 @@ final class AppModel {
     /// with the player as the step back.
     var pendingArtistPage: BrowseDestination?
     /// Pages pushed over the player on iPhone and iPad. Back pops to the player.
-    var playerPath: [BrowseDestination] = []
+    var playerPath: [PushRoute] = []
     var playlistPicker: PlaylistPickerRequest?
     var downloadManagerPresented = false
     /// The two import flows, reachable from the Mac's File menu from any page:
@@ -625,7 +625,9 @@ final class AppModel {
         }
     }
 
-    /// Open a browse page (an album from the player's title) from the player.
+    /// Open a browse page: an album from the player's title, or a page named
+    /// by a menu. Over the player it is pushed on the player's own stack,
+    /// where a sheet from the window beneath could not appear at all.
     @MainActor
     func openPage(browseId: String, title: String) {
         showPageFromPlayer(.detail(browseId: browseId, title: title))
@@ -644,8 +646,10 @@ final class AppModel {
         #if os(macOS)
         pendingArtistPage = destination
         #else
-        if nowPlayingPresented {
-            playerPath.append(destination)
+        if nowPlayingPresented, case .detail(let browseId, let title) = destination {
+            playerPath.append(PushRoute(id: UUID()) {
+                AnyView(DetailView(browseId: browseId, initialTitle: title))
+            })
         } else {
             pendingDetail = destination
         }
@@ -719,7 +723,7 @@ func consumeMusicLink(appModel: AppModel, controller: PlaybackController) {
         }
     case "page":
         if let id = obj["id"] as? String {
-            appModel.pendingDetail = .detail(browseId: id, title: "")
+            appModel.openPage(browseId: id, title: "")
         }
     case "search":
         if let query = obj["query"] as? String {

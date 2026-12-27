@@ -123,7 +123,7 @@ struct RecapBadgeView: View {
     var body: some View {
         Button {
             if let artistId = badge.artistBrowseId, !artistId.isEmpty {
-                appModel.pendingDetail = .detail(browseId: artistId, title: badge.title)
+                appModel.openPage(browseId: artistId, title: badge.title)
             }
         } label: {
             VStack(alignment: .leading, spacing: 8) {

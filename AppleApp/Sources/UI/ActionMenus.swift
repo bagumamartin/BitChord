@@ -125,7 +125,7 @@ struct SongActionButtons: View {
         }
         if let albumId = entry.albumId {
             Button("Open Album", systemImage: "square.stack") {
-                appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
+                appModel.openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
             }
         }
         OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
@@ -343,7 +343,7 @@ struct NowPlayingMorePopover: View {
                     Divider().padding(.vertical, 4)
                     if let albumId = entry.albumId {
                         popoverRow("Open Album", systemImage: "square.stack") {
-                            appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
+                            appModel.openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
                         }
                     }
                     // A collaboration credits several artists; a flat popover
@@ -357,7 +357,7 @@ struct NowPlayingMorePopover: View {
                         }
                     } else if let artistId = entry.artistId {
                         popoverRow("Open Artist", systemImage: "person.crop.circle") {
-                            appModel.pendingDetail = .detail(browseId: artistId, title: entry.artist)
+                            appModel.openPage(browseId: artistId, title: entry.artist)
                         }
                     }
                 }
@@ -670,7 +670,7 @@ struct NowPlayingMoreMenuContent: View {
         // Navigation.
         if let albumId = entry.albumId {
             Button("Open Album", systemImage: "square.stack") {
-                appModel.pendingDetail = .detail(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
+                appModel.openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
             }
         }
         OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
@@ -1005,7 +1005,7 @@ struct BrowseActionButtons: View {
                 // one action a card can honestly offer, because a context
                 // menu with no rows is worse than a short one.
                 Button("Open", systemImage: "arrow.up.right.square") {
-                    appModel.pendingDetail = .detail(browseId: browseId, title: card.title)
+                    appModel.openPage(browseId: browseId, title: card.title)
                 }
             } else {
                 browseRows(browseId)
@@ -1016,7 +1016,7 @@ struct BrowseActionButtons: View {
     @ViewBuilder
     private func browseRows(_ browseId: String) -> some View {
         Button("Open", systemImage: "arrow.up.right.square") {
-            appModel.pendingDetail = .detail(browseId: browseId, title: card.title)
+            appModel.openPage(browseId: browseId, title: card.title)
         }
         Button("Play", systemImage: "play.fill") {
             Task { await playCollection(browseId, shuffle: false) }
