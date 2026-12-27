@@ -92,7 +92,7 @@ actor VideoVersionAlignment {
     /// `paired`: YouTube Music itself ties this video to the song.
     /// `urgent`: the song is playing and its picture waits for this, so it does
     /// not queue behind the analyses of the songs to come.
-    func map(songId: String, videoId: String, paired: Bool, urgent: Bool = false) async -> Map? {
+    func map(songId: String, videoId: String, paired: Bool, urgent: Bool = false, videoAudioUrl: String? = nil) async -> Map? {
         guard !Task.isCancelled else { return nil }
         let key = "\(songId)_\(videoId)"
         if let known = maps[key] { return known }
@@ -124,8 +124,8 @@ actor VideoVersionAlignment {
             defer { try? FileManager.default.removeItem(at: work); MemoryRelief.soon() }
             let fetchStarted = Date()
             do {
-                async let song: Void = Self.download(videoId: songId, to: songAudio)
-                async let video: Void = Self.download(videoId: videoId, to: videoAudio)
+                async let song: Void = Self.download(videoId: songId, to: songAudio, preResolvedUrl: nil)
+                async let video: Void = Self.download(videoId: videoId, to: videoAudio, preResolvedUrl: videoAudioUrl)
                 _ = try await (song, video)
             } catch {
                 PlaybackDebugLog.shared.record("video align: the audio for \(videoId) failed: \(error)", about: songId)
@@ -212,7 +212,7 @@ actor VideoVersionAlignment {
     /// googlevideo slows one open-ended request down to playback speed, so a
     /// whole song took minutes; bounded 1 MiB ranges arrive at line rate (the
     /// engine's `fetch_loop` does the same).
-    private static func download(videoId: String, to destination: URL) async throws {
+    private static func download(videoId: String, to destination: URL, preResolvedUrl: String?) async throws {
         if FileManager.default.fileExists(atPath: destination.path) { return }
         // Reuse only a verified completed recording with this exact YouTube
         // identity, never an unfinished or substituted playback rendition.
@@ -220,8 +220,23 @@ actor VideoVersionAlignment {
             do { try FileManager.default.copyItem(atPath: cached, toPath: destination.path); return }
             catch { /* Cache eviction can race the copy; fetch normally. */ }
         }
-        // Audio-timeline alignment only needs low-rate onset/chroma features
-        // (11 kHz mono): prefer a <=64 kbps audio stream (~4x smaller/faster
+        // Fast path: reuse the <=64 kbps audio URL already captured from the
+        // player response that resolved this song or video side (0 ms RTT).
+        let cachedUrlString = preResolvedUrl ?? PlayerBridge.shared.cachedAlignmentAudioUrl(videoId: videoId)
+        if let cachedUrlString, let fastUrl = URL(string: cachedUrlString) {
+            let started = Date()
+            do {
+                try await VideoAudioDownloader.download(source: fastUrl, headers: [:], to: destination)
+                let bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber
+                VideoThroughput.shared.record(bytes: bytes?.intValue ?? 0, seconds: Date().timeIntervalSince(started))
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try? FileManager.default.removeItem(at: destination)
+            }
+        }
+        // Fallback: resolve a <=64 kbps audio stream (~4x smaller/faster
         // download with zero effect on video picture quality) and fall back to
         // an uncapped audio stream if the video has no low-bitrate rendition.
         let codecPref = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")

@@ -34,12 +34,15 @@ struct ResolvedVideoSide: Sendable {
     /// Empty on payloads minted before renditions existed: the side still
     /// plays, as one whole file or one segment index.
     let renditions: [VideoRendition]
+    /// Low-bitrate audio-only URL captured from the same player response,
+    /// avoiding a redundant `/player` round-trip during video alignment.
+    let alignmentAudioUrl: String?
 
     /// The default keeps call sites that predate renditions compiling.
     init(url: String?, width: Int?, height: Int?, itag: Int?, mimeType: String?, codecs: String?,
          bitrate: Int?, headers: [String: String], availableVideoHeights: [Int], hasNParameter: Bool,
          clientName: String, profileId: String, musicVideoType: String?,
-         renditions: [VideoRendition] = []) {
+         renditions: [VideoRendition] = [], alignmentAudioUrl: String? = nil) {
         self.url = url
         self.width = width
         self.height = height
@@ -54,6 +57,7 @@ struct ResolvedVideoSide: Sendable {
         self.profileId = profileId
         self.musicVideoType = musicVideoType
         self.renditions = renditions
+        self.alignmentAudioUrl = alignmentAudioUrl
     }
 
     var hasVideoURL: Bool { !(url ?? "").isEmpty }

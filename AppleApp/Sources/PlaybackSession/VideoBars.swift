@@ -47,18 +47,17 @@ final class VideoBarFinder {
         return share
     }
 
-    /// Full size where there is one: its rows are the finest measure.
+    /// Medium-quality 16:9 stills (320×180, ~8 KB) exist for every video on
+    /// the first request (avoiding 404 round-trips on `maxres1..3.jpg`) and
+    /// `VideoBars.add` downscales to 160 px wide anyway.
     private nonisolated static func still(_ videoId: String, _ number: Int) async -> CGImage? {
-        for size in ["maxres", "mq"] {
-            guard let url = URL(string: "https://i.ytimg.com/vi/\(videoId)/\(size)\(number).jpg") else { return nil }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 4
-            guard let data = try? await GuardedHTTP.shared.data(for: request),
-                  let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
-            return image
-        }
-        return nil
+        guard let url = URL(string: "https://i.ytimg.com/vi/\(videoId)/mq\(number).jpg") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+        guard let data = try? await GuardedHTTP.shared.data(for: request),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return image
     }
 
     private var task: Task<Void, Never>?

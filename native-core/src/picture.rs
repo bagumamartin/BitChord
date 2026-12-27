@@ -87,6 +87,20 @@ impl PictureMap {
 pub fn map_files(song: &str, video: &str) -> Result<Option<PictureMap>, String> {
     let read = |path: &str| decode_mono(path).map(|signal| onsets(&signal))
         .ok_or_else(|| "undecodable".to_string());
+    // When running urgently in the foreground (not background-paced), decode
+    // and extract onsets for both recordings concurrently on 2 threads to
+    // roughly halve cold video-alignment startup latency (~800 ms -> ~420 ms).
+    if !crate::analyzer::models::is_paced() {
+        let (a, b) = std::thread::scope(|s| {
+            let song_handle = s.spawn(|| read(song));
+            let video_res = read(video);
+            let song_res = song_handle
+                .join()
+                .unwrap_or_else(|_| Err("undecodable".to_string()));
+            (song_res, video_res)
+        });
+        return Ok(map(&a?, &b?));
+    }
     Ok(map(&read(song)?, &read(video)?))
 }
 

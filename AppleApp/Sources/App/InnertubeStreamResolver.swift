@@ -108,7 +108,8 @@ final class InnertubeStreamResolver: Sendable {
                                 renditions: (payload.renditions ?? []).map {
                                     VideoRendition(url: $0.url, width: $0.width, height: $0.height,
                                                    itag: $0.itag, codecs: $0.codecs, bitrate: $0.bitrate)
-                                }
+                                },
+                                alignmentAudioUrl: payload.alignmentAudioUrl
                             )))
                         } catch {
                             request.finish(.failure(error))
@@ -261,6 +262,7 @@ private struct VideoSidePayload: Decodable {
     let musicVideoType: String?
     /// Absent on payloads minted before renditions existed.
     let renditions: [VideoRenditionPayload]?
+    let alignmentAudioUrl: String?
 }
 
 private struct VideoRenditionPayload: Decodable {

@@ -453,7 +453,16 @@ final class VideoSideController {
                     // issued its seek owns the transition; the seek completion
                     // sets .ready so a parked item never shows its old frame.
                     if !self.holdReadyForSeek { self.state = .ready }
-                    if !self.isSeeking { self.seekToEngine(tolerance: 0.1) }
+                    let songTime = self.clock.position()
+                    let target = self.timeMap.map { $0.videoTime(at: songTime) } ?? songTime
+                    let currentVideo = item.currentTime().seconds
+                    // On a fresh track start or transition at 0.0 s (offset 0),
+                    // the decoded initial frame is already at the target; avoid
+                    // flushing it with a redundant seek round-trip.
+                    let alreadyAtTarget = !self.holdReadyForSeek
+                        && target.isFinite && currentVideo.isFinite
+                        && abs(target - currentVideo) <= 0.12
+                    if !self.isSeeking && !alreadyAtTarget { self.seekToEngine(tolerance: 0.1) }
                     self.updateDisplaySleep()
                     self.tick()
                 case .failed:
