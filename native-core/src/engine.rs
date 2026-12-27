@@ -316,28 +316,45 @@ impl PlayerEngine {
             #[cfg(target_os = "macos")]
             spatial_failed: Arc::new(AtomicBool::new(false)),
         };
-        let stream = open_output_stream(
-            &device,
-            sample_rate,
-            channels,
-            selected.pcm16,
-            selected.bit_perfect_depth,
-            consumer,
-            &control,
-        )?;
-        stream
-            .play()
-            .map_err(|e| EngineError::StreamInit(e.to_string()))?;
-        self.active_pcm_mode
-            .store(if selected.pcm16 { 0 } else { 1 }, Ordering::Relaxed);
-        self.active_bit_perfect_depth
-            .store(selected.bit_perfect_depth, Ordering::Relaxed);
-        *self.stream.lock().unwrap() = Some(OutputStream::CoreAudio(stream));
+        // Opened once, as whichever output is wanted.
         #[cfg(target_os = "macos")]
-        if self.spatial_requested.load(Ordering::Acquire) {
-            if let Err(error) = control.rebuild(false) {
-                log::warn!("Initial Apple Spatial Audio output rebuild failed: {error}");
+        let spatial = control.wants_spatial(0);
+        #[cfg(not(target_os = "macos"))]
+        let spatial = false;
+        if spatial {
+            #[cfg(target_os = "macos")]
+            match OutputStream::open_spatial(sample_rate, consumer, &control) {
+                Ok(stream) => {
+                    stream.begin();
+                    self.output_channels.store(2, Ordering::Relaxed);
+                    self.active_pcm_mode.store(1, Ordering::Relaxed);
+                    self.active_bit_perfect_depth.store(0, Ordering::Relaxed);
+                    *self.stream.lock().unwrap() = Some(stream);
+                }
+                Err(error) => {
+                    log::warn!("Apple Spatial Audio initialization failed: {error}");
+                    control.spatial_failed.store(true, Ordering::Release);
+                    control.rebuild(true)?;
+                }
             }
+        } else {
+            let stream = open_output_stream(
+                &device,
+                sample_rate,
+                channels,
+                selected.pcm16,
+                selected.bit_perfect_depth,
+                consumer,
+                &control,
+            )?;
+            stream
+                .play()
+                .map_err(|e| EngineError::StreamInit(e.to_string()))?;
+            self.active_pcm_mode
+                .store(if selected.pcm16 { 0 } else { 1 }, Ordering::Relaxed);
+            self.active_bit_perfect_depth
+                .store(selected.bit_perfect_depth, Ordering::Relaxed);
+            *self.stream.lock().unwrap() = Some(OutputStream::CoreAudio(stream));
         }
         *self.control.lock().unwrap() = Some(control);
         Ok(())
@@ -699,11 +716,13 @@ impl PlayerEngine {
         self.set_ios_output_running(true)?;
         #[cfg(not(target_os = "ios"))]
         self.output_paused.store(false, Ordering::Release);
+        self.wake_output();
         self.send(Command::Play)
     }
 
     pub fn pause(&self) -> Result<(), EngineError> {
         self.output_paused.store(true, Ordering::Release);
+        self.wake_output();
         self.send(Command::Pause)?;
         #[cfg(target_os = "ios")]
         self.set_ios_output_running(false)?;
@@ -1408,6 +1427,14 @@ impl PlayerEngine {
             if running { "started" } else { "paused" }
         );
         Ok(())
+    }
+
+    /// The spatial output sleeps between top-ups; tell it the transport moved.
+    fn wake_output(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(stream) = self.stream.lock().unwrap().as_ref() {
+            stream.wake();
+        }
     }
 
     pub(super) fn send(&self, cmd: Command) -> Result<(), EngineError> {

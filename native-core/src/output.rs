@@ -31,6 +31,30 @@ impl OutputStream {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_spatial(
+        rate: u32,
+        consumer: rtrb::Consumer<f32>,
+        control: &OutputControl,
+    ) -> Result<Self, EngineError> {
+        apple_spatial::SpatialStream::open(rate, consumer, control.clone()).map(Self::AppleSpatial)
+    }
+
+    /// Starts a spatial output, once nothing else is playing.
+    #[cfg(target_os = "macos")]
+    pub(super) fn begin(&self) {
+        if let Self::AppleSpatial(stream) = self {
+            stream.play();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn wake(&self) {
+        if let Self::AppleSpatial(stream) = self {
+            stream.wake();
+        }
+    }
+
     #[cfg(target_os = "ios")]
     pub(super) fn pause(&self) -> Result<(), cpal::Error> {
         match self {
@@ -94,6 +118,16 @@ pub(super) struct OutputControl {
 }
 
 impl OutputControl {
+    /// Apple's renderer is for the shared output only: a preferred DAC and a
+    /// bit-perfect track both ask for the device itself.
+    #[cfg(target_os = "macos")]
+    pub(super) fn wants_spatial(&self, bit_perfect_depth: u32) -> bool {
+        self.spatial_requested.load(Ordering::Acquire)
+            && !self.spatial_failed.load(Ordering::Acquire)
+            && !self.prefer_usb.load(Ordering::Relaxed)
+            && bit_perfect_depth == 0
+    }
+
     pub(super) fn on_stream_error(&self, err: cpal::Error) {
         match err.kind() {
             ErrorKind::DeviceChanged => {
@@ -223,10 +257,7 @@ impl OutputControl {
             choose_format(&device, requested_rate, requested_channels, prefer_pcm16)?
         };
         #[cfg(target_os = "macos")]
-        let spatial = self.spatial_requested.load(Ordering::Acquire)
-            && !self.spatial_failed.load(Ordering::Acquire)
-            && !self.prefer_usb.load(Ordering::Relaxed)
-            && requested_bp_depth == 0;
+        let spatial = self.wants_spatial(requested_bp_depth);
         #[cfg(not(target_os = "macos"))]
         let spatial = false;
         if spatial {
@@ -290,8 +321,7 @@ impl OutputControl {
         let initial_stream = if spatial {
             #[cfg(target_os = "macos")]
             {
-                apple_spatial::SpatialStream::open(rate, consumer, self.clone())
-                    .map(OutputStream::AppleSpatial)
+                OutputStream::open_spatial(rate, consumer, self)
             }
             #[cfg(not(target_os = "macos"))]
             unreachable!()
@@ -451,8 +481,8 @@ impl OutputControl {
         };
         drop(previous);
         #[cfg(target_os = "macos")]
-        if let Some(OutputStream::AppleSpatial(stream)) = self.stream.lock().unwrap().as_ref() {
-            stream.play();
+        if let Some(stream) = self.stream.lock().unwrap().as_ref() {
+            stream.begin();
         }
         self.output_rate.store(rate, Ordering::Relaxed);
         self.output_channels

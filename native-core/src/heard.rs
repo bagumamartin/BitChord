@@ -37,7 +37,12 @@ pub struct HeardClock {
     /// When the last frame the device took will have been heard, in
     /// microseconds of `origin()`.
     heard_until: AtomicU64,
+    /// Microseconds of music a stopped device is holding, or `MOVING` while it
+    /// plays and `heard_until` counts them down.
+    resting: AtomicU64,
 }
+
+const MOVING: u64 = u64::MAX;
 
 fn origin() -> Instant {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -55,6 +60,7 @@ impl HeardClock {
         Self {
             anchor: Mutex::new(Anchor { end: 0.0, rate: 1.0, sample_rate: 0.0, floor: 0.0, held: true, seeks: 0 }),
             heard_until: AtomicU64::new(0),
+            resting: AtomicU64::new(MOVING),
         }
     }
 
@@ -103,7 +109,18 @@ impl HeardClock {
     /// sounds after `delay`.
     pub fn took(&self, now: Instant, delay: Duration, frames: usize, sample_rate: u32) {
         let length = Duration::from_secs_f64(frames as f64 / sample_rate.max(1) as f64);
-        self.heard_until.store(micros(now + delay + length), Ordering::Release);
+        self.holds(now, delay + length, true);
+    }
+
+    /// An output with a long queue of its own: it holds `queue` of music, and
+    /// is either playing it or stopped on it.
+    pub fn holds(&self, now: Instant, queue: Duration, moving: bool) {
+        if moving {
+            self.heard_until.store(micros(now + queue), Ordering::Release);
+            self.resting.store(MOVING, Ordering::Release);
+        } else {
+            self.resting.store(queue.as_micros() as u64, Ordering::Release);
+        }
     }
 
     pub fn read(&self, buffered_frames: u64) -> f64 {
@@ -116,10 +133,10 @@ impl HeardClock {
             return anchor.floor;
         }
         let queued = buffered_frames as f64 / anchor.sample_rate;
-        let in_device = self
-            .heard_until
-            .load(Ordering::Acquire)
-            .saturating_sub(micros(now)) as f64
+        let in_device = match self.resting.load(Ordering::Acquire) {
+            MOVING => self.heard_until.load(Ordering::Acquire).saturating_sub(micros(now)),
+            held => held,
+        } as f64
             / 1_000_000.0;
         let heard = (anchor.end - (queued + in_device) * anchor.rate).max(0.0);
         if heard > anchor.floor || anchor.floor - heard > MAX_WAIT_SECONDS {
@@ -177,6 +194,26 @@ mod tests {
         near(clock.read_at(11_520, first), 9.75);
         near(clock.read_at(11_520, first + DELAY), 9.75);
         near(clock.read_at(11_520, first + DELAY + Duration::from_millis(10)), 9.76);
+    }
+
+    #[test]
+    fn a_long_queue_stands_still_while_the_device_is_stopped() {
+        let clock = HeardClock::new();
+        let now = Instant::now();
+        let queue = Duration::from_millis(360);
+        clock.publish(10.0, 1.0, RATE);
+        // Starting: queued, but the device has not begun.
+        clock.holds(now, queue, false);
+        near(clock.read_at(12_000, now + Duration::from_millis(100)), 9.39);
+        clock.holds(now, queue, true);
+        near(clock.read_at(12_000, now + Duration::from_millis(100)), 9.49);
+        // Paused with 260 ms still inside it.
+        clock.holds(now, Duration::from_millis(260), false);
+        near(clock.read_at(12_000, now + Duration::from_secs(5)), 9.49);
+        // Back on the ordinary output.
+        let later = now + Duration::from_secs(6);
+        clock.took(later, DELAY, 480, RATE);
+        near(clock.read_at(12_000, later), 9.70);
     }
 
     #[test]

@@ -1,8 +1,10 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#include <math.h>
 #include <stdatomic.h>
 
 @interface BitChordSpatialOutput : NSObject {
+@public
     atomic_bool _needsReprime;
 }
 @property (strong) id automaticFlushObserver;
@@ -82,28 +84,9 @@ void *bch_spatial_create(int32_t rate) {
     }
 }
 
-void bch_spatial_update_transport(void *handle, bool paused, bool flush, bool idle) {
-    @autoreleasepool {
-        BitChordSpatialOutput *output = (__bridge BitChordSpatialOutput *)handle;
-        if (flush) {
-            [output.synchronizer setRate:0 time:kCMTimeZero];
-            [output.renderer flush];
-            output.nextFrame = 0;
-        } else if (paused && output.synchronizer.rate != 0) {
-            output.synchronizer.rate = 0;
-        } else if (idle && output.synchronizer.rate != 0 &&
-                   CMTimeCompare(output.synchronizer.currentTime,
-                                 CMTimeMake(output.nextFrame, output.sampleRate)) >= 0) {
-            output.synchronizer.rate = 0;
-        } else if (!paused && !idle && output.nextFrame > 0 && output.synchronizer.rate == 0) {
-            output.synchronizer.rate = 1;
-        }
-    }
-}
-
-// Spatial Bluetooth output can start with its clock almost 200 ms behind the
-// first sample. Leave room for that delay as well as the renderer's own queue.
-int bch_spatial_ready(void *handle) {
+// The queue's length in seconds and the renderer's own clock, which stands
+// still until the device has really started. -1 failed, 0 full, 1 ready.
+int bch_spatial_state(void *handle, double *lead, double *clock) {
     @autoreleasepool {
         BitChordSpatialOutput *output = (__bridge BitChordSpatialOutput *)handle;
 #pragma clang diagnostic push
@@ -111,9 +94,36 @@ int bch_spatial_ready(void *handle) {
         if (output.renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return -1;
 #pragma clang diagnostic pop
         [output recoverRendererIfNeeded];
-        CMTime lead = CMTimeSubtract(CMTimeMake(output.nextFrame, output.sampleRate),
-                                     output.synchronizer.currentTime);
-        return output.renderer.readyForMoreMediaData && CMTimeCompare(lead, CMTimeMake(360, 1000)) < 0;
+        double current = CMTimeGetSeconds(output.synchronizer.currentTime);
+        if (!isfinite(current)) current = 0;
+        *clock = current;
+        *lead = MAX(0, (double)output.nextFrame / output.sampleRate - current);
+        return output.renderer.readyForMoreMediaData ? 1 : 0;
+    }
+}
+
+void bch_spatial_run(void *handle, bool running) {
+    @autoreleasepool {
+        BitChordSpatialOutput *output = (__bridge BitChordSpatialOutput *)handle;
+        if ((output.synchronizer.rate != 0) != running) output.synchronizer.rate = running ? 1 : 0;
+    }
+}
+
+// Applied by the renderer as it plays, so a change is not behind the queue.
+void bch_spatial_volume(void *handle, float volume) {
+    @autoreleasepool {
+        ((__bridge BitChordSpatialOutput *)handle).renderer.volume = volume;
+    }
+}
+
+// Throws the queue away. The clock keeps its time: it is set asynchronously,
+// and new audio stamped against a stale one would be scheduled far ahead.
+void bch_spatial_flush(void *handle) {
+    @autoreleasepool {
+        BitChordSpatialOutput *output = (__bridge BitChordSpatialOutput *)handle;
+        output.synchronizer.rate = 0;
+        atomic_store(&output->_needsReprime, true);
+        [output recoverRendererIfNeeded];
     }
 }
 
@@ -139,7 +149,6 @@ bool bch_spatial_enqueue(void *handle, const float *samples, int32_t frames) {
         if (status == noErr) {
             [output.renderer enqueueSampleBuffer:buffer];
             output.nextFrame += frames;
-            if (output.synchronizer.rate == 0) output.synchronizer.rate = 1;
         }
         if (buffer) CFRelease(buffer);
         if (block) CFRelease(block);
