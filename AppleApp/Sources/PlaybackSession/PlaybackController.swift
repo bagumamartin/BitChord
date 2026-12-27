@@ -757,6 +757,12 @@ final class PlaybackController {
         // `didSet` does not run for the initial value: without this the engine
         // plays at its own default of full gain until something moves the slider.
         applyOutputGain()
+        #if os(iOS)
+        AudioRouteState.shared.onRefresh = { [engine] route in
+            let delay = route.outputDelay
+            engine.setRouteDelay(usual: delay.usual, longest: delay.longest)
+        }
+        #endif
         // The engine rebuilds the *device* on a route change; only the app can
         // re-activate the session it rebuilds against. See `outputRouteChanged`.
         // Also pause if the old device became unavailable (e.g. headphones unplugged).

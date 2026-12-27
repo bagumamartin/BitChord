@@ -40,6 +40,15 @@ pub struct HeardClock {
     /// Microseconds of music a stopped device is holding, or `MOVING` while it
     /// plays and `heard_until` counts them down.
     resting: AtomicU64,
+    /// The longest delay the present route can have, in microseconds, and what
+    /// to put in the place of a longer one. iOS has said two seconds of a
+    /// Bluetooth headset, and a picture that believed it ran two seconds
+    /// behind the song.
+    longest_delay: AtomicU64,
+    usual_delay: AtomicU64,
+    /// The last impossible delay the device gave, and whether it was logged.
+    refused: AtomicU64,
+    refusal_logged: AtomicU64,
 }
 
 const MOVING: u64 = u64::MAX;
@@ -61,6 +70,10 @@ impl HeardClock {
             anchor: Mutex::new(Anchor { end: 0.0, rate: 1.0, sample_rate: 0.0, floor: 0.0, held: true, seeks: 0 }),
             heard_until: AtomicU64::new(0),
             resting: AtomicU64::new(MOVING),
+            longest_delay: AtomicU64::new(u64::MAX),
+            usual_delay: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
+            refusal_logged: AtomicU64::new(0),
         }
     }
 
@@ -108,8 +121,28 @@ impl HeardClock {
     /// The device callback: it took `frames` of music, the first of which
     /// sounds after `delay`.
     pub fn took(&self, now: Instant, delay: Duration, frames: usize, sample_rate: u32) {
+        let delay = self.believable(delay);
         let length = Duration::from_secs_f64(frames as f64 / sample_rate.max(1) as f64);
         self.holds(now, delay + length, true);
+    }
+
+    /// What the present route usually holds and the longest it can. A longest
+    /// of zero believes the device, for a route such as AirPlay that may
+    /// really hold seconds.
+    pub fn set_route_delay(&self, usual: f64, longest: f64) {
+        let micros = |seconds: f64| (seconds.max(0.0) * 1_000_000.0) as u64;
+        self.usual_delay.store(micros(usual), Ordering::Release);
+        self.longest_delay.store(if longest > 0.0 { micros(longest) } else { u64::MAX }, Ordering::Release);
+    }
+
+    /// Runs in the device callback: no locks, no logging.
+    fn believable(&self, delay: Duration) -> Duration {
+        let given = delay.as_micros() as u64;
+        if given <= self.longest_delay.load(Ordering::Acquire) {
+            return delay;
+        }
+        self.refused.store(given, Ordering::Relaxed);
+        Duration::from_micros(self.usual_delay.load(Ordering::Acquire))
     }
 
     /// An output with a long queue of its own: it holds `queue` of music, and
@@ -124,6 +157,14 @@ impl HeardClock {
     }
 
     pub fn read(&self, buffered_frames: u64) -> f64 {
+        let refused = self.refused.load(Ordering::Relaxed);
+        if refused != self.refusal_logged.swap(refused, Ordering::Relaxed) {
+            log::warn!(
+                "the device says it holds {:.2} s of sound; using {:.2} s",
+                refused as f64 / 1_000_000.0,
+                self.usual_delay.load(Ordering::Relaxed) as f64 / 1_000_000.0
+            );
+        }
         self.read_at(buffered_frames, Instant::now())
     }
 
@@ -166,6 +207,31 @@ mod tests {
         // 250 ms queued, 40 ms of device, 10 ms of buffer.
         near(clock.read_at(12_000, now), 9.70);
         near(clock.read_at(12_000, now + Duration::from_millis(5)), 9.705);
+    }
+
+    #[test]
+    fn an_impossible_delay_is_believed_only_where_it_can_be_true() {
+        let clock = HeardClock::new();
+        let now = Instant::now();
+        let long = Duration::from_millis(2_020);
+        clock.publish(10.0, 1.0, RATE);
+        // AirPlay, or a route nobody described.
+        clock.took(now, long, 480, RATE);
+        near(clock.read_at(12_000, now), 7.72);
+        // A Bluetooth headset.
+        clock.set_route_delay(0.18, 0.6);
+        clock.took(now, long, 480, RATE);
+        near(clock.read_at(12_000, now), 9.56);
+        // What it says is used while it is possible.
+        clock.took(now, Duration::from_millis(160), 480, RATE);
+        near(clock.read_at(12_000, now), 9.58);
+        // The speaker, with the headset's figure not yet replaced.
+        let later = now + Duration::from_secs(1);
+        clock.jump(9.0);
+        clock.publish(10.0, 1.0, RATE);
+        clock.set_route_delay(0.04, 0.12);
+        clock.took(later, Duration::from_millis(180), 480, RATE);
+        near(clock.read_at(12_000, later), 9.70);
     }
 
     #[test]

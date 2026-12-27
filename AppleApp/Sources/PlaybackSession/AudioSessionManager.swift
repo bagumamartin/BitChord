@@ -56,7 +56,8 @@ enum AudioSessionManager {
         let message = "audio session \(event) category=\(session.category.rawValue) "
             + "mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) "
             + "policy=\(session.routeSharingPolicy.rawValue) "
-            + "active=\(isActive) otherAudio=\(session.isOtherAudioPlaying)"
+            + "active=\(isActive) otherAudio=\(session.isOtherAudioPlaying) "
+            + String(format: "outputDelay=%.3f ioBuffer=%.3f", session.outputLatency, session.ioBufferDuration)
         PlaybackDebugLog.shared.record(message)
         NSLog("[BitChord] %@", message)
         #endif

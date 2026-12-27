@@ -192,4 +192,19 @@ class UpstreamPlaybackExtractorTest {
         ).jsonArray
         assertEquals(listOf(480), UpstreamPlaybackExtractor.avcRenditions(formats, maxHeight = 480).map { it.height })
     }
+
+    @Test
+    fun alignmentAudioLeavesHeAacForLast() {
+        fun format(codec: String, bps: Int, name: String) = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"mimeType":"audio/mp4; codecs=\"$codec\"","bitrate":$bps,"url":"https://r1---sn-a.googlevideo.com/videoplayback?id=$name"}"""
+        )
+        val he = format("mp4a.40.5", 49_000, "he")
+        val opus = format("opus", 58_000, "opus")
+        val lc = format("mp4a.40.2", 130_000, "lc")
+        fun picked(vararg formats: kotlinx.serialization.json.JsonElement) =
+            UpstreamPlaybackExtractor.lowBitrateAudioUrl(formats.toList())?.substringAfter("id=")
+        assertEquals("opus", picked(he, opus, lc))
+        assertEquals("lc", picked(he, lc))
+        assertEquals("he", picked(he))
+    }
 }
