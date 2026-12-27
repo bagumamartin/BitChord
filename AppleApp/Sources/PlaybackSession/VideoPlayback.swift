@@ -278,10 +278,11 @@ final class VideoPlayback: NSObject {
         guard let deck = outgoingDeck else { return }
         outgoingDeck = nil
         deckCovered = false
-        // The surfaces fade it out; its last frame stays for that long.
+        // The surfaces fade it out; release the second 1080p AVPlayer promptly
+        // once the crossfade clears so two video decoders do not stack RAM.
         deck.player.pause()
         Task {
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleep(for: .milliseconds(250))
             deck.stop()
         }
     }
@@ -465,7 +466,7 @@ final class VideoPlayback: NSObject {
         gate.setEnabled(on)
         asked = on
         settledOnCover = false
-        if on { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastUsedKey) }
+        if on { RuntimeDefaults.store.set(Date().timeIntervalSince1970, forKey: Self.lastUsedKey) }
         if !on {
             endOutgoingDeck()
             if pictureInPictureActive { pictureInPicture.stop() } else { letPictureGo() }
@@ -491,6 +492,8 @@ final class VideoPlayback: NSObject {
 
     func setTrack(_ videoId: String?) {
         let changed = gate.trackId != videoId
+        let clearsAuto = videoId != gate.autoVideoId && (videoId != nil || gate.trackId == gate.autoVideoId)
+        guard changed || clearsAuto else { return }
         if changed {
             handOffPicture()
             forgetBars()
@@ -521,6 +524,7 @@ final class VideoPlayback: NSObject {
 
     /// Scene phase only. A surface leaving or arriving never writes this.
     func setActive(_ active: Bool) {
+        guard gate.active != active else { return }
         gate.setActive(active)
         // Background: the parked item is released and warming stops.
         if !active {
@@ -532,9 +536,13 @@ final class VideoPlayback: NSObject {
     }
 
     func refreshNetworkPolicy() {
-        let allowed = !NetworkQuality.shared.metered ||
+        let allowed = !NetworkQuality.shared.constrained && (
+            !NetworkQuality.shared.metered ||
             PlatformSettings.shared.getBoolean(key: "video_over_cellular", default: false)
-        networkAllowed = allowed
+        )
+        let allowedChanged = networkAllowed != allowed
+        if allowedChanged { networkAllowed = allowed }
+        let capBefore = controller.heightCap
         // The metered cap is read once per load and when it changes; a change
         // while a picture shows applies from the next load.
         updateHeightCap()
@@ -547,7 +555,9 @@ final class VideoPlayback: NSObject {
             controller.releasePark()
             parkedFor = nil
         }
-        reconcile()
+        if allowedChanged || controller.heightCap != capBefore {
+            reconcile()
+        }
     }
 
     /// The most the automatic choice may open at: the listener's pick when
@@ -686,10 +696,14 @@ final class VideoPlayback: NSObject {
         }
         guard networkAllowed, gate.canRequest, let id = gate.trackId else {
             stop()
-            if networkAllowed && gate.canWarm {
+            // Only do lightweight metadata/index warm while video is off if the
+            // user explicitly enabled "Preload Videos for Instant Toggle" on
+            // Wi-Fi with the player open (never on cellular, background, or
+            // Battery Saver). Otherwise zero video network/CPU work occurs.
+            let preloadWanted = PlatformSettings.shared.getBoolean(key: "preload_videos_for_toggle", default: false)
+            if preloadWanted && networkAllowed && !NetworkQuality.shared.metered && gate.canWarmWhenPreloading {
                 warmWhileOff()
             } else {
-                // A closed player, an inactive scene or a refused network: no work.
                 cancelWarmings(all: true)
                 controller.releasePark()
                 parkedFor = nil
@@ -1059,28 +1073,26 @@ final class VideoPlayback: NSObject {
     /// Listeners who used the switch in the last two weeks get the parked item;
     /// everyone else pays only for the cheap requests.
     private static var recentSwitchUser: Bool {
-        let lastUsed = UserDefaults.standard.double(forKey: Self.lastUsedKey)
+        let stored = RuntimeDefaults.store.double(forKey: Self.lastUsedKey)
+        let lastUsed = stored > 0 ? stored : UserDefaults.standard.double(forKey: Self.lastUsedKey)
         return lastUsed > 0 && Date().timeIntervalSince1970 - lastUsed < 14 * 24 * 3600
     }
 
-    /// While the switch is off but the player is open, the current track's
-    /// picture is warmed ~1 s in: the side, the candidates, the picked side
-    /// and the start variant's segment index. Credits are read after the delay
-    /// and re-checked against the current track.
+    /// While the switch is off and the user opted into "Preload Videos for
+    /// Instant Toggle", wait 3 s (so skips cost nothing) and warm only the
+    /// current track's metadata + start segment index — heavy audio alignment
+    /// and next-track video lookup wait until the listener turns Video on.
     private func warmWhileOff() {
-        guard !warmingBlocked, !gate.enabled, gate.canWarm, networkAllowed,
+        guard !warmingBlocked, !gate.enabled, gate.canWarmWhenPreloading, networkAllowed,
+              !NetworkQuality.shared.metered,
               let id = gate.trackId, !id.isEmpty else { return }
         guard warmTasks[id] == nil else { return }
-        // A fresh prepared choice or a remembered no means there is nothing
-        // to warm.
         if let prepared = preparedAhead[id],
            Date().timeIntervalSince(prepared.saved) < Self.preparedLifetime {
-            // Found already, but closing the player let the item go.
-            if parkedFor != id { park(prepared.pick, map: prepared.map, for: id) }
             return
         }
         if negativeAnswers.contains(id, at: Date()) { return }
-        warm(id: id, credits: nil, delay: 1, align: false)
+        warm(id: id, credits: nil, delay: 3, align: false)
     }
 
     /// The next track's picture is found and lined up while this one plays, so
@@ -1089,7 +1101,11 @@ final class VideoPlayback: NSObject {
     ///
     /// `soon`: a mix into it is planned, so there is no time left to be polite.
     func prepareAhead(soon: Bool = false) {
-        guard !warmingBlocked, networkAllowed, let next = hooks?.next() else { return }
+        guard !warmingBlocked, networkAllowed, !NetworkQuality.shared.metered,
+              !NetworkQuality.shared.constrained,
+              !AnalysisResourceGovernor.shared.isBatterySaverActive,
+              !MusicUnderstandingAnalyzer.isBackgrounded,
+              let next = hooks?.next() else { return }
         guard gate.canRequest else { return }
         if let warm = warmTasks[next.videoId] {
             guard soon else { return }
@@ -1104,7 +1120,7 @@ final class VideoPlayback: NSObject {
         warm(id: next.videoId,
              credits: (title: next.title, artist: next.artist,
                        seconds: next.seconds, durationText: next.durationText),
-             delay: soon ? 0 : (hooks?.mixing() == true ? 20 : 5), align: true, urgent: soon)
+             delay: soon ? 0 : (hooks?.mixing() == true ? 8 : 3), align: true, urgent: soon)
     }
 
     /// One warming pass for a track: the shared pick, the start variant's
@@ -1158,9 +1174,11 @@ final class VideoPlayback: NSObject {
                 _ = try? await VideoIndexCache.shared.index(source: url, headers: pick.side.headers)
             }
             if !align, pick.map?.confident != false { self.park(pick, map: pick.map, for: id) }
-            guard let candidateId = pick.candidateId, pick.map?.confident != true else { return }
-            // Lined up before the switch is touched, for those who use it.
-            guard align || (Self.recentSwitchUser && !NetworkQuality.shared.metered) else { return }
+            // Full audio alignment only runs when video is actually turned on
+            // (`align == true`); preloading while off stops after the cheap
+            // pick + start-variant index so skipped tracks never download
+            // alignment audio.
+            guard align, let candidateId = pick.candidateId, pick.map?.confident != true else { return }
             // Through AnalysisTurns: one heavy analysis at a time.
             let measured = await VideoVersionAlignment.shared.map(songId: id, videoId: candidateId,
                                                                        paired: pick.candidate?.isPairing == true, urgent: urgent)
@@ -1197,11 +1215,10 @@ final class VideoPlayback: NSObject {
     /// picture instead of loading it. One second of buffer, one at a time.
     private func park(_ pick: Pick, map: VideoVersionAlignment.Map?, for id: String) {
         guard Self.recentSwitchUser, !NetworkQuality.shared.metered, networkAllowed,
-              !gate.canRequest, gate.canWarm, gate.trackId == id else { return }
+              !gate.canRequest, gate.canWarmWhenPreloading, gate.trackId == id else { return }
         controller.park(pick.side, timeMap: map)
         parkedFor = id
         PlaybackDebugLog.shared.record("video: parked the prepared item", about: id)
-        findNextWhileOff()
     }
 
     /// The next track's video is found, never loaded, while the switch is off:
@@ -1220,6 +1237,8 @@ final class VideoPlayback: NSObject {
     /// warning: drop the present preparation and start no new warming.
     private var warmingBlocked: Bool {
         memoryWarningLatched
+            || MusicUnderstandingAnalyzer.isBackgrounded
+            || AnalysisResourceGovernor.shared.isBatterySaverActive
             || ProcessInfo.processInfo.isLowPowerModeEnabled
             || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     }
@@ -1228,8 +1247,10 @@ final class VideoPlayback: NSObject {
     /// up (or the picture was requested), the scene is active and the network
     /// allows it.
     private func warmingAllowed(for id: String) -> Bool {
-        guard !warmingBlocked, networkAllowed, gate.canWarm || gate.canRequest else { return false }
-        return id == gate.trackId || id == hooks?.next()?.videoId
+        let offPreload = PlatformSettings.shared.getBoolean(key: "preload_videos_for_toggle", default: false)
+            && !NetworkQuality.shared.metered && gate.canWarmWhenPreloading
+        guard !warmingBlocked, networkAllowed, offPreload || gate.canRequest else { return false }
+        return id == gate.trackId || (gate.canRequest && id == hooks?.next()?.videoId)
     }
 
     /// Keeps the prepared choice for the current and the next track — two

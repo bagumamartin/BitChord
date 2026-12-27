@@ -171,6 +171,7 @@ struct ResolvedVideoSide: Sendable {
 final class VideoThroughput: @unchecked Sendable {
     static let shared = VideoThroughput()
     private static let key = "video_line_bits"
+    private static let store = UserDefaults(suiteName: "app.bitchord.BitChord.runtime") ?? .standard
     private let lock = NSLock()
     private var bits = 0.0
     /// Whether what is measured is also what the next launch starts from.
@@ -185,14 +186,18 @@ final class VideoThroughput: @unchecked Sendable {
             bits = bits == 0 ? sample : bits * 0.5 + sample * 0.5
             return keeps ? bits : nil
         }
-        if let kept { UserDefaults.standard.set(kept, forKey: Self.key) }
+        if let kept { Self.store.set(kept, forKey: Self.key) }
     }
     /// The network at launch. An unmetered one starts from half of what the
     /// last measured there, so the first picture opens at its size too.
     func launched(metered: Bool) {
         lock.withLock {
             keeps = !metered
-            if keeps, bits == 0 { bits = UserDefaults.standard.double(forKey: Self.key) / 2 }
+            if keeps, bits == 0 {
+                let stored = Self.store.double(forKey: Self.key)
+                let fallback = stored > 0 ? stored : UserDefaults.standard.double(forKey: Self.key)
+                bits = fallback / 2
+            }
         }
     }
     /// The picture ran dry: whatever was measured was too hopeful.

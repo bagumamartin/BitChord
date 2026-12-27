@@ -30,10 +30,17 @@ struct VideoSurfaceState: Equatable {
             (active || pictureInPictureActive) && !(trackId ?? "").isEmpty
     }
 
-    /// Whether the picture may be warmed while the switch is off: the player is
-    /// open with its Video button in reach, the scene is active, and a track
-    /// with a videoId is playing. A closed player costs nothing.
+    /// Whether the picture may be warmed ahead of playback. Strictly requires
+    /// video intent (`enabled` or one-shot `autoVideoId`): when "Show Music
+    /// Videos" is off, zero video lookups, thumbnails, segment indices, or
+    /// alignments are performed unless the user explicitly enables preloading.
     var canWarm: Bool {
+        (enabled || autoVideoId == trackId) && players > 0 && surfaces > 0 && active && !(trackId ?? "").isEmpty
+    }
+
+    /// Surface/scene prerequisite when the user explicitly opts into
+    /// "Preload Videos for Instant Toggle" while the video switch is off.
+    var canWarmWhenPreloading: Bool {
         players > 0 && surfaces > 0 && active && !(trackId ?? "").isEmpty
     }
 

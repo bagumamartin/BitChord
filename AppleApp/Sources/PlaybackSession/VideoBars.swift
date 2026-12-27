@@ -14,7 +14,9 @@ import QuartzCore
 final class VideoBarFinder {
     /// The part of the frame's height that is picture, by YouTube id.
     private static var known: [String: Double] =
-        UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Double] ?? [:]
+        (RuntimeDefaults.store.dictionary(forKey: storeKey) as? [String: Double])
+        ?? (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Double])
+        ?? [:]
     private static let storeKey = "VideoPictureShares"
     private static var asking: [String: Task<Double?, Never>] = [:]
 
@@ -113,7 +115,7 @@ final class VideoBarFinder {
     private static func remember(_ share: Double, for key: String) {
         if known.count > 400 { known.removeAll() }
         known[key] = share
-        UserDefaults.standard.set(known, forKey: storeKey)
+        RuntimeDefaults.store.set(known, forKey: storeKey)
     }
 }
 
