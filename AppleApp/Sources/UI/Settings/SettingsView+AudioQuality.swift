@@ -53,9 +53,21 @@ extension SettingsView {
             ))
         }
         #endif
+        #if os(macOS)
+        rows.row("Apple Spatial Audio", "airpods", "spatialize stereo", "head tracked") {
+            SettingsToggle("Apple Spatial Audio",
+                detail: preferUsbDac ? "Turn off Prefer USB DAC to use this output."
+                    : "Choose Fixed or Head Tracked in Control Center while audio plays.",
+                isOn: $appleSpatialAudio)
+                .onChange(of: appleSpatialAudio) { _, enabled in controller.updateAppleSpatialAudio(enabled) }
+        }
+        #endif
         rows.row("Spatial Effect", "spatial audio", "head tracking", "widening", "stereo", "airpods") {
             SettingsToggle("Spatial Effect", detail: "Widens stereo and follows your head", isOn: $spatial)
                 .disabled(controller.soundMode != "ENHANCED")
+                #if os(macOS)
+                .disabled(appleSpatialAudio && !preferUsbDac)
+                #endif
         }
         rows.row("Dolby Atmos", "surround", "immersive") {
             SettingsToggle(
