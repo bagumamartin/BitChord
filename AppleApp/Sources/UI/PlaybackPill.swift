@@ -1120,8 +1120,13 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View, Actions: View>: View
     @ViewBuilder var actions: Actions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var hovering = false
     @State private var dragging = false
+    @State private var overCover = false
+    @State private var slotWidth: CGFloat = 0
+
+    private static var coverSide: CGFloat { 40 }
 
     init(
         @ViewBuilder artwork: () -> Artwork,
@@ -1135,12 +1140,27 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View, Actions: View>: View
 
     private var scrubbing: Bool { (hovering || dragging) && controller.duration > 0 }
 
+    /// The cover says it opens the player while the pointer is on it. The seek
+    /// line wins wherever the two meet: its strip grows over the cover's foot,
+    /// and the cover has faded behind the times by then.
+    private var invitesOpening: Bool {
+        overCover && !scrubbing && controller.current != nil && !appModel.nowPlayingPresented
+    }
+
+    /// Whether a point in the slot is on the cover, at the leading edge.
+    private func isOnCover(_ point: CGPoint) -> Bool {
+        let x = layoutDirection == .rightToLeft ? slotWidth - point.x : point.x
+        return x >= 0 && x < Self.coverSide && point.y >= 0 && point.y < Self.coverSide
+    }
+
     var body: some View {
         let plain = MacPillMotion.plain(reduceMotion)
         return ZStack(alignment: .bottom) {
             HStack(alignment: .top, spacing: 10) {
                 HStack(spacing: 10) {
                     artwork
+                        .overlay { openHint(plain: plain) }
+                        .help("Open Player")
                     info
                     Spacer(minLength: 0)
                 }
@@ -1202,6 +1222,31 @@ private struct MacNowPlayingSlot<Artwork: View, Info: View, Actions: View>: View
         .frame(height: 48)
         .clipped()
         .animation(Motion.once(plain, curve: .easeInOut(duration: 0.3)), value: scrubbing)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { slotWidth = $0 })
+        // Followed from the slot, not from the cover: the cover stops taking
+        // the pointer while the seek line is up, so a hover of its own would
+        // miss the pointer leaving and stay lit, or miss it coming back.
+        .onContinuousHover { phase in
+            var on = false
+            if case .active(let point) = phase { on = isOnCover(point) }
+            if on != overCover { overCover = on }
+        }
+    }
+
+    /// Shade and the expand arrows over the cover. The cover keeps its size:
+    /// the slot clips at its top edge, and the player grows out of its frame.
+    private func openHint(plain: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.45))
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .scaleEffect(invitesOpening || plain ? 1 : 0.6)
+        }
+        .opacity(invitesOpening ? 1 : 0)
+        .animation(.easeOut(duration: 0.16), value: invitesOpening)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func clock(_ seconds: Double, remaining: Bool = false) -> String {
