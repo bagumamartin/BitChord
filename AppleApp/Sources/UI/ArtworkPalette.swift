@@ -80,7 +80,28 @@ enum ArtworkPalette {
     }
 
     static func pageTint(from data: Data?, seed: Int, dark: Bool = true) -> PageTint {
-        let colors = from(data: data, seed: seed)
+        pageTint(colors: from(data: data, seed: seed), dark: dark)
+    }
+
+    static func color(rgb: Int) -> Color {
+        Color(red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    /// Relative luminance, 0 black to 1 white.
+    static func luminance(rgb: Int) -> Double {
+        func linear(_ byte: Int) -> Double {
+            let c = Double(byte & 255) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+    }
+
+    /// Whether a colour has a hue worth tinting a page with.
+    static func isColourful(rgb: Int) -> Bool { saturation(color(rgb: rgb)) > 0.08 }
+
+    /// The tint from colours already sampled, for a page that redraws often:
+    /// sampling decodes the picture.
+    static func pageTint(colors: [Color], dark: Bool) -> PageTint {
         let accent = vibrant(in: colors) ?? colors.first ?? Color.accentColor
         let wash = washed(accent, dark: dark)
         return PageTint(

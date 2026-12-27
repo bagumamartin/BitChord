@@ -57,6 +57,12 @@ extension SettingsView {
         rows.row("Animated Cover Art", "canvas", "motion", "video", "loop") {
             Toggle("Animated Cover Art", isOn: $canvas.animation())
         }
+        rows.row("Artist Videos", "artist", "motion", "loop", "photo", when: canvas) {
+            SettingsToggle(
+                "Artist Videos", detail: "Plays a looping video at the top of an artist’s page",
+                isOn: Binding(get: { !artistVideoOff }, set: { artistVideoOff = !$0 })
+            )
+        }
         rows.row("Animate over Cellular", "canvas", "hotspot", "mobile data", when: canvas) {
             Toggle(MeteredNetwork.covers, isOn: $canvasCellular)
         }

@@ -6,7 +6,7 @@ import BitChordShared
 /// Port of upstream `DetailScreen.kt`:
 /// Three-layer architecture:
 /// 1. Page background: Artwork wash tint + edge-to-edge hero sleeve/photo cropped across top.
-/// 2. MergeBand: Glass blur across the artwork foot, dissolving the cover into the wash.
+/// 2. An artist's photo fades out at its foot, so the wash carries on from it.
 /// 3. Scrollable content: Centered title, accent credit, metadata, and a clean action row
 ///    of circular controls (Save/Subscribe, Shuffle, Play pill, Search, More), followed
 ///    by the search filter, track list, and playtime summary.
@@ -26,6 +26,16 @@ struct DetailView: View {
     @State private var error: String?
     @State private var loading = true
     @State private var headerArt: Data?
+    /// The header picture's colours, sampled once when it arrives.
+    @State private var headerColors: [Color]?
+    /// The artist photo, decoded once at the size the page draws it.
+    @State private var heroPhoto: PlatformImage?
+    /// Apple Music's portrait, title logo and looping video for this artist,
+    /// when it has them (upstream's `AppleArtistArt`).
+    @State private var appleArt: AppleArtistArt?
+    @State private var titleLogo: PlatformImage?
+    @AppStorage("disable_artist_video") private var artistVideoOff = false
+    @State private var aboutExpanded = false
     @State private var filter = ""
     /// Owned-playlist reordering. A real mode with a control, not a forced
     /// `.active` — see `NowPlayingView.UpNextPane`.
@@ -134,7 +144,8 @@ struct DetailView: View {
             Button("Cancel", role: .cancel) {}
         }
         .task(id: auth.sessionEpoch) {
-            page = nil; continuation = nil; headerArt = nil
+            page = nil; continuation = nil; headerArt = nil; headerColors = nil; heroPhoto = nil
+            appleArt = nil; titleLogo = nil
             saving = false; subscribing = false; subscriptionOverride = nil
             pinned = PlaylistPinning.pinnedIds().contains(browseId)
             await load()
@@ -190,8 +201,12 @@ struct DetailView: View {
     }
 
     private func loadedPage(_ page: DetailPageModel) -> some View {
-        let tint = ArtworkPalette.pageTint(from: headerArt, seed: page.title.hashValue, dark: colorScheme == .dark)
+        let tint = ArtworkPalette.pageTint(
+            colors: headerColors ?? ArtworkPalette.hashPalette(seed: page.title.hashValue),
+            dark: colorScheme == .dark
+        )
         let isArtist = kind(of: page) == .artist
+        let latest = isArtist ? latestRelease(page) : nil
 
         return GeometryReader { geo in
             let width = geo.size.width
@@ -202,19 +217,20 @@ struct DetailView: View {
             // Where the title takes over the navigation bar. The release header
             // is a stack rather than a fixed box, so its height is estimated from
             // the sleeve it just laid out.
-            let headerHeight = isArtist ? artHeight + 44 : releaseSleeve(width) + 170
+            let headerHeight = isArtist ? artHeight + artistHeaderDrop(page) : releaseSleeve(width) + 170
 
             ScrollView {
                 VStack(spacing: 0) {
                     if isArtist {
-                        artistHeader(page, tint: tint, artHeight: artHeight)
+                        artistHeader(page, tint: tint, width: width, artHeight: artHeight)
                     } else {
                         releaseHeader(page, tint: tint, width: width)
                     }
 
-                    if isArtist, let shelf = latestReleaseShelf(page), let card = shelf.items.first {
+                    if let card = latest?.card {
                         latestReleaseCard(card)
                             .padding(.horizontal, 16)
+                            .frame(maxWidth: Self.artistColumn)
                             .padding(.bottom, 10)
                             .task(id: card.browseId) {
                                 await loadLatestReleaseLibrary(card)
@@ -268,11 +284,11 @@ struct DetailView: View {
                         }
 
                         if !isArtist {
-                            aboutSection(page, isArtist: false)
+                            aboutSection(page, tint: tint, isArtist: false)
                         }
 
                         ForEach(page.sections) { shelf in
-                            let cards = carouselItems(shelf, page: page)
+                            let cards = carouselItems(shelf, announced: latest?.shelf)
                             if !cards.isEmpty {
                                 // An artist shelf stops at five cards and offers
                                 // the rest as a grid (upstream ARTIST_ROW_MAX_ITEMS);
@@ -294,10 +310,10 @@ struct DetailView: View {
                         // On an artist page About closes the page, after the
                         // shelves, with the counts under the text (upstream).
                         if isArtist {
-                            aboutSection(page, isArtist: true)
+                            aboutSection(page, tint: tint, isArtist: true)
                         }
                     }
-                    .frame(maxWidth: 860)
+                    .frame(maxWidth: isArtist ? Self.artistColumn : 860)
                     .frame(maxWidth: .infinity)
                 }
                 .padding(.bottom, 36)
@@ -311,17 +327,26 @@ struct DetailView: View {
                     }
                 }
             }
-            #if os(iOS)
-            // Only the artist's hero runs under the status bar; a release header
-            // is a centred stack, and it starts below the navigation bar.
-            .ignoresSafeArea(edges: isArtist ? .top : [])
+            #if os(macOS)
+            // The photo reaches the window's top edge until it scrolls away.
+            .toolbarBackgroundVisibility(isArtist && !scrolledPastHeader ? .hidden : .automatic, for: .windowToolbar)
             #endif
+            // Only the artist's hero runs under the bar at the top; a release
+            // header is a centred stack, and it starts below it.
+            .ignoresSafeArea(edges: isArtist ? .top : [])
             .background {
-                pageWash(tint: tint)
+                pageWash(tint: tint, isArtist: isArtist)
             }
         }
         .task(id: page.thumbnailUrl) {
-            headerArt = await loadHeaderArt(page.thumbnailUrl)
+            if isArtist {
+                await loadArtistArt(page)
+                return
+            }
+            let art = await loadHeaderArt(page.thumbnailUrl)
+            guard !Task.isCancelled else { return }
+            headerArt = art
+            headerColors = await sampledColors(art, seed: page.title.hashValue)
             await loadCanvas(page)
         }
     }
@@ -385,90 +410,174 @@ struct DetailView: View {
         }
     }
 
-    /// The artist page's hero: the photo edge to edge, dissolved into the page
-    /// wash at its foot, with the name and controls sitting on the join.
+    /// How far the artist's name and controls reach below the photo's foot:
+    /// less when there is no row of controls under the name.
+    private func artistHeaderDrop(_ page: DetailPageModel) -> CGFloat {
+        page.songs.isEmpty && isWide ? 36 : 96
+    }
+
+    /// The width an artist's page keeps its content to. The name, the buttons,
+    /// the release card and every shelf start on this column's edge.
+    static let artistColumn: CGFloat = 1100
+
+    /// The artist page's hero: the photo edge to edge, fading away at its foot
+    /// into the page's own colour, with the name and controls on the join.
     ///
-    /// Upstream's `ArtistHeader` plus `PageBackground`: an artist's picture is
-    /// the page's colour story rather than a framed sleeve, which is what tells
-    /// an artist page apart from a release at a glance.
+    /// The photo itself fades rather than being painted over, so there is no
+    /// seam in either appearance, and the name stands on the page's colour
+    /// where the ordinary text colour is always readable.
     private func artistHeader(
         _ page: DetailPageModel,
         tint: ArtworkPalette.PageTint,
+        width: CGFloat,
         artHeight: CGFloat
     ) -> some View {
         let title = page.title.isEmpty ? initialTitle : page.title
 
         return ZStack(alignment: .bottom) {
-            ZStack(alignment: .top) {
-                heroImage(url: page.thumbnailUrl, data: headerArt, height: artHeight)
-
-                if let canvasURL {
-                    CanvasPlayer(url: canvasURL, fallbackURL: canvasFallbackURL, isPlaying: true)
-                        .frame(height: artHeight)
-                        .clipped()
+            heroImage(url: page.thumbnailUrl, width: width, height: artHeight)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.48),
+                            .init(color: .black.opacity(0.84), location: 0.6),
+                            .init(color: .black.opacity(0.5), location: 0.72),
+                            .init(color: .black.opacity(0.16), location: 0.84),
+                            .init(color: .clear, location: 0.96),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 }
+                // Pulling the page down stretches the photo to the top edge
+                // instead of opening a gap above it.
+                .visualEffect { content, proxy in
+                    let pull = max(0, proxy.frame(in: .scrollView).minY)
+                    return content.scaleEffect(1 + pull / max(proxy.size.height, 1), anchor: .bottom)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .accessibilityHidden(true)
 
-                // Upstream's gradient: settling the foot of the picture onto the
-                // wash colour the page is painted in.
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.35),
-                        .init(color: tint.wash.opacity(0.92), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: artHeight)
-                .allowsHitTesting(false)
-            }
-            .frame(height: artHeight)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .overlay(alignment: .bottom) {
-                mergeBand(tint: tint)
-                    .frame(height: 80)
-                    .offset(y: 20)
-                    .allowsHitTesting(false)
-            }
-
-            VStack(spacing: 6) {
-                if let signature = artistSignature, signature.artistName == title {
-                    VStack(spacing: 3) {
-                        AsyncImage(url: signature.imageURL) { image in
-                            image.resizable()
-                                .renderingMode(.template)
-                                .scaledToFit()
-                                .foregroundStyle(.white)
-                        } placeholder: {
-                            Text(title).font(.largeTitle.bold())
+            if isWide {
+                // A wide window reads from its leading edge, as the sections
+                // below do: the name, then what to do with it. Subscribing is
+                // the lesser action, so it stands apart at the far end.
+                HStack(alignment: .bottom, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        artistName(title, tint: tint, width: width, artHeight: artHeight)
+                        if !page.songs.isEmpty {
+                            HStack(spacing: 12) {
+                                PlayPill(
+                                    iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(browseId),
+                                    fill: playColor(tint), label: colorScheme == .dark ? .black : .white
+                                ) { playContext(page) }
+                                ShufflePill { playContext(page, shuffled: true) }
+                            }
                         }
-                        .frame(maxWidth: 320, maxHeight: 84)
-                        .accessibilityLabel("Artist signature for \(title)")
-                        Text("Signed by \(title)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 24)
-                } else {
-                    Text(title)
-                        .font(.largeTitle.bold())
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    if auth.signedIn, page.subscription != nil {
+                        subscribeCircle(page, tint: tint, size: 46)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.bottom, 20)
+                .frame(maxWidth: Self.artistColumn)
+            } else {
+                VStack(spacing: 20) {
+                    artistName(title, tint: tint, width: width, artHeight: artHeight)
                         .padding(.horizontal, 24)
+                    compactArtistActions(page, tint: tint)
                 }
-
-                // Upstream's header is the name (or its logo) alone: the
-                // subscriber and listener counts close the page, in About.
-                if !page.songs.isEmpty {
-                    actionRow(page, tint: tint, isArtist: true)
-                        .padding(.top, 14)
-                }
+                .padding(.bottom, 12)
             }
-            .padding(.bottom, 12)
-            .frame(maxWidth: 860)
         }
-        .frame(height: artHeight + 44) // Upstream's HEADER_DROP = 44dp
+        .frame(height: artHeight + artistHeaderDrop(page))
+    }
+
+    /// The artist's name: Apple's title logo, a signature, or plain text.
+    @ViewBuilder
+    private func artistName(
+        _ title: String, tint: ArtworkPalette.PageTint, width: CGFloat, artHeight: CGFloat
+    ) -> some View {
+        let size: CGFloat = isWide ? 52 : 36
+        if let titleLogo, let logo = appleArt?.logo {
+            artistLogo(titleLogo, logo: logo, title: title, width: width, artHeight: artHeight)
+        } else if let signature = artistSignature, signature.artistName == title {
+            VStack(alignment: isWide ? .leading : .center, spacing: 3) {
+                signatureImage(signature) {
+                    Text(title).scaledFont(size: size, weight: .bold, relativeTo: .largeTitle)
+                }
+                .frame(maxWidth: 320, maxHeight: 84, alignment: isWide ? .leading : .center)
+                .accessibilityLabel("Artist signature for \(title)")
+                Text("Signed by \(title)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        } else {
+            Text(title)
+                .scaledFont(size: size, weight: .bold, relativeTo: .largeTitle)
+                .multilineTextAlignment(isWide ? .leading : .center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .accessibilityAddTraits(.isHeader)
+                // A two-line name reaches up into the photo.
+                .shadow(color: tint.wash.opacity(0.9), radius: 14)
+        }
+    }
+
+    /// The phone's controls: a large Play in the middle with Shuffle and
+    /// Subscribe either side, as upstream and Apple Music have them. With
+    /// nothing to play, Subscribe is the one action, so it is spelled out
+    /// rather than left as a lone star.
+    @ViewBuilder
+    private func compactArtistActions(_ page: DetailPageModel, tint: ArtworkPalette.PageTint) -> some View {
+        if !page.songs.isEmpty {
+            HStack(spacing: 24) {
+                CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle"), size: 52, glass: true) {
+                    playContext(page, shuffled: true)
+                }
+                PlayCircle(
+                    isPlaying: controller.isPlaybackContextPlaying(browseId), size: 70, color: playColor(tint)
+                ) { playContext(page) }
+                // A guest sees Subscribe dimmed rather than missing, so Play
+                // keeps the middle.
+                subscribeCircle(page, tint: tint, size: 52)
+            }
+        } else if auth.signedIn, let subscription = page.subscription {
+            let subscribed = subscriptionOverride ?? subscription.subscribed
+            Button {
+                Task { await toggleSubscription(subscription, artistName: page.title) }
+            } label: {
+                Label(subscribed ? "Unsubscribe" : "Subscribe", systemImage: subscribed ? "star.fill" : "star")
+                    .font(.body.weight(.semibold))
+                    .padding(.horizontal, 22)
+                    .frame(height: 46)
+                    .chromeGlass(in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(subscribing)
+        }
+    }
+
+    private func subscribeCircle(_ page: DetailPageModel, tint: ArtworkPalette.PageTint, size: CGFloat) -> some View {
+        let subscription = auth.signedIn ? page.subscription : nil
+        let subscribed = subscription.map { subscriptionOverride ?? $0.subscribed } ?? false
+        return CircleIconButton(
+            icon: Image(systemName: subscribed ? "star.fill" : "star"),
+            label: subscribed ? String(localized: "Unsubscribe") : String(localized: "Subscribe"),
+            size: size,
+            glass: true,
+            active: subscribed,
+            activeColor: tint.accent,
+            disabled: subscription == nil || subscribing
+        ) {
+            if let subscription {
+                Task { await toggleSubscription(subscription, artistName: page.title) }
+            }
+        }
     }
 
     /// A release header: the sleeve centred on its own shadow, the title, a
@@ -542,7 +651,7 @@ struct DetailView: View {
             .padding(.horizontal, 8)
 
             if !page.songs.isEmpty {
-                actionRow(page, tint: tint, isArtist: false)
+                actionRow(page, tint: tint)
                     .padding(.top, 6)
             } else if kind(of: page) == .playlist {
                 // Nothing to play, but an empty playlist is still one to
@@ -562,93 +671,53 @@ struct DetailView: View {
     ///
     /// A release on a wide window gets the two capsules Apple Music uses; a
     /// phone gets the circular pair, which keeps the row inside a 375pt screen
-    /// at any text size. The artist page keeps its labelled Play beside
-    /// Subscribe, Follow's equivalent.
+    /// at any text size. An artist's page has its own (`artistHeader`).
     private func actionRow(
         _ page: DetailPageModel,
-        tint: ArtworkPalette.PageTint,
-        isArtist: Bool
+        tint: ArtworkPalette.PageTint
     ) -> some View {
-        // Upstream's artist ActionRow: Shuffle and Subscribe (52) either side
-        // of a 70pt Play circle, 24 apart, centred. The page's overflow is the
-        // navigation bar's, so the row carries no menu of its own.
-        HStack(spacing: isArtist ? 24 : 12) {
-            if isArtist {
-                CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle"), size: 52, veiled: true) {
-                    controller.play(
-                        page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) },
-                        context: page.title, contextID: browseId, shuffleRequested: true, shuffleStart: true,
-                        boundedContext: true, continuationToken: handoffContinuation(page)
-                    )
+        HStack(spacing: 12) {
+            if isWide {
+                ShufflePill {
+                    playContext(page, shuffled: true)
                 }
-
-                PlayCircle(isPlaying: controller.isPlaybackContextPlaying(browseId), size: 70) {
-                    let entries = page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) }
-                    controller.togglePlaybackContext(
-                        entries, title: page.title, contextID: browseId,
-                        shuffleRequested: controller.shuffleEnabled,
-                        continuationToken: handoffContinuation(page)
-                    )
-                }
-
-                // A guest sees Subscribe dimmed rather than missing, so the row
-                // keeps its shape (upstream's disabled star).
-                let subscription = auth.signedIn ? page.subscription : nil
-                let isSub = subscription.map { subscriptionOverride ?? $0.subscribed } ?? false
-                CircleIconButton(
-                    icon: Image(systemName: isSub ? "star.fill" : "star"),
-                    label: isSub ? String(localized: "Unsubscribe") : String(localized: "Subscribe"),
-                    size: 52,
-                    veiled: true,
-                    disabled: subscription == nil || subscribing
-                ) {
-                    if let subscription {
-                        Task { await toggleSubscription(subscription, artistName: page.title) }
-                    }
+                PlayPill(iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
+                    playContext(page)
                 }
             } else {
-                if isWide {
-                    ShufflePill {
-                        playContext(page, shuffled: true)
-                    }
-                    PlayPill(iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
-                        playContext(page)
-                    }
-                } else {
-                    CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle")) {
-                        playContext(page, shuffled: true)
-                    }
-                    PlayPill(iconOnly: true, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
-                        playContext(page)
-                    }
+                CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle")) {
+                    playContext(page, shuffled: true)
                 }
-
-                if auth.signedIn, page.libraryPlaylistId != nil {
-                    CircleIconButton(
-                        icon: Image(systemName: saved ? "checkmark" : "plus"),
-                        label: saved ? String(localized: "Remove from Library") : String(localized: "Add to Library"),
-                        active: saved,
-                        activeColor: tint.accent,
-                        disabled: saving
-                    ) {
-                        Task { await toggleSave(page) }
-                    }
+                PlayPill(iconOnly: true, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
+                    playContext(page)
                 }
-
-                CircleIconButton(
-                    icon: Image(systemName: searching ? "xmark" : "magnifyingglass"),
-                    label: searching ? String(localized: "Close search") : String(localized: "Search this list"),
-                    active: searching,
-                    activeColor: tint.accent
-                ) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if searching { filter = "" }
-                        searching.toggle()
-                    }
-                }
-
-                releaseMoreMenu(page)
             }
+
+            if auth.signedIn, page.libraryPlaylistId != nil {
+                CircleIconButton(
+                    icon: Image(systemName: saved ? "checkmark" : "plus"),
+                    label: saved ? String(localized: "Remove from Library") : String(localized: "Add to Library"),
+                    active: saved,
+                    activeColor: tint.accent,
+                    disabled: saving
+                ) {
+                    Task { await toggleSave(page) }
+                }
+            }
+
+            CircleIconButton(
+                icon: Image(systemName: searching ? "xmark" : "magnifyingglass"),
+                label: searching ? String(localized: "Close search") : String(localized: "Search this list"),
+                active: searching,
+                activeColor: tint.accent
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if searching { filter = "" }
+                    searching.toggle()
+                }
+            }
+
+            releaseMoreMenu(page)
         }
         .frame(maxWidth: .infinity, alignment: .center)
     }
@@ -802,34 +871,39 @@ struct DetailView: View {
     /// the subscriber and listener counts, so a page with no blurb still gets
     /// it; the signature goes here only when the header could not show it.
     @ViewBuilder
-    private func aboutSection(_ page: DetailPageModel, isArtist: Bool) -> some View {
+    private func aboutSection(_ page: DetailPageModel, tint: ArtworkPalette.PageTint, isArtist: Bool) -> some View {
         let desc = page.description.flatMap { $0.isEmpty ? nil : $0 }
         let hasStats = isArtist && (page.subscriberCountText != nil || page.monthlyListenerCount != nil)
         let title = page.title.isEmpty ? initialTitle : page.title
-        let footerSignature = isArtist ? artistSignature.flatMap { $0.artistName == title ? nil : $0 } : nil
+        let footerSignature = isArtist && titleLogo != nil ? artistSignature : nil
         if kind(of: page) != .playlist, desc != nil || hasStats || footerSignature != nil {
             VStack(alignment: .leading, spacing: 10) {
                 Text(isArtist ? "About the artist" : "About the album")
                     .font(Theme.Fonts.sectionTitle)
                 if let desc {
+                    // A biography runs to screens of text; an artist's opens on
+                    // request, as an album's shorter note need not.
+                    let collapses = isArtist && desc.count > 280
                     Text(desc)
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .lineLimit(collapses && !aboutExpanded ? 5 : nil)
                         .textSelection(.enabled)
+                    if collapses {
+                        Button(aboutExpanded ? "Less" : "More") {
+                            withAnimation(.easeInOut(duration: 0.2)) { aboutExpanded.toggle() }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(tint.accent)
+                    }
                 }
                 if hasStats {
                     artistStatsRow(page: page)
                         .padding(.top, 2)
                 }
                 if let signature = footerSignature {
-                    AsyncImage(url: signature.imageURL) { image in
-                        image.resizable()
-                            .renderingMode(.template)
-                            .scaledToFit()
-                            .foregroundStyle(.primary)
-                    } placeholder: {
-                        Color.clear
-                    }
+                    signatureImage(signature) { Color.clear }
                     .frame(maxWidth: 260, maxHeight: 100, alignment: .leading)
                     .accessibilityLabel("Artist signature for \(signature.artistName)")
                 }
@@ -840,115 +914,170 @@ struct DetailView: View {
         }
     }
 
-    /// Upstream's `ArtistStatsRow`: the two counts stacked and left-aligned
-    /// with the About text above them. YouTube's count already says
-    /// "1.2M subscribers", so only the number is kept and the label re-said.
+    /// Upstream's `ArtistStatsRow`: the two counts under the About text.
+    ///
+    /// YouTube sends either the bare count or the count with its label, in the
+    /// listener's language. Keeping only the first word turned "1,2 Mio.
+    /// Abonnenten" into "1,2", so a labelled count is shown as it came.
     private func artistStatsRow(page: DetailPageModel) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let sub = page.subscriberCountText, !sub.isEmpty {
-                let text = sub.components(separatedBy: " ").first ?? sub
-                statChip(icon: "person.2.fill", text: "\(text) subscribers")
+                statLine(
+                    icon: "person.2.fill",
+                    text: isBareCount(sub) ? String(localized: "\(sub) subscribers") : sub
+                )
             }
             if let monthly = page.monthlyListenerCount, !monthly.isEmpty {
-                let text = monthly.components(separatedBy: " ").first ?? monthly
-                statChip(icon: "waveform", text: String(localized: "\(text) monthly listeners"))
+                let count = monthly.replacingOccurrences(of: "monthly audience", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                statLine(
+                    icon: "waveform",
+                    text: isBareCount(count) ? String(localized: "\(count) monthly listeners") : monthly
+                )
             }
         }
     }
 
-    private func statChip(icon: String, text: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(text)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background {
-            Capsule()
-                .fill(.clear)
-                .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-        }
-        .chromeGlass(in: Capsule())
+    /// "12.3M" or "1,2 Mio.", rather than "1.2M subscribers".
+    private func isBareCount(_ text: String) -> Bool {
+        text.filter(\.isLetter).count <= 5
     }
 
-    @ViewBuilder
-    private func heroImage(url: String?, data: Data?, height: CGFloat) -> some View {
-        Group {
-            if let data, let image = PlatformImage(data: data) {
-                #if os(iOS)
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                #else
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
-                #endif
-            } else if let url, let image = ArtworkCache.shared.get(url) {
-                #if os(iOS)
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                #else
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
-                #endif
-            } else if let url, let imageURL = URL(string: SharedArtwork.sized(url, 720) ?? url) {
-                AsyncImage(url: imageURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Rectangle().fill(Color.secondary.opacity(0.15))
-                    }
+    private func statLine(icon: String, text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+
+    /// The artist photo filling the page's width, and Apple's looping video
+    /// over it once it has a frame to show.
+    private func heroImage(url: String?, width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            Color.secondary.opacity(heroPhoto == nil ? 0.15 : 0)
+            if let photo = heroPhoto ?? url.flatMap({ ArtworkCache.shared.get($0) }) {
+                heroFill(aspect: photo.size.width / max(photo.size.height, 1), width: width, height: height) {
+                    #if os(iOS)
+                    Image(uiImage: photo).resizable()
+                    #else
+                    Image(nsImage: photo).resizable()
+                    #endif
                 }
-            } else {
-                Rectangle().fill(Color.secondary.opacity(0.15))
+                .id(ObjectIdentifier(photo))
+                .transition(.opacity)
+            }
+            if let video = appleArt?.video, artistVideoAllowed {
+                heroFill(aspect: 1, width: width, height: height) {
+                    CanvasPlayer(url: video, isPlaying: heroOnScreen)
+                }
             }
         }
         .frame(height: height)
         .clipped()
     }
 
-    /// One pane of glass across the artwork/page join, masked to arrive from
-    /// nothing and leave to nothing so neither of its own edges shows.
-    /// Skipped with Reduce Motion's blur sibling (`reduce_dynamic_blur`), like
-    /// upstream, leaving the wash gradient to settle the join on its own.
-    private func mergeBand(tint: ArtworkPalette.PageTint) -> some View {
-        Group {
-            if PlatformSettings.shared.getBoolean(key: "reduce_dynamic_blur", default: false) {
-                EmptyView()
+    /// Fills the hero from a picture of any shape. What a wide window has to
+    /// cut comes mostly off the foot: a portrait's face is in its upper half.
+    private func heroFill<Content: View>(
+        aspect: CGFloat, width: CGFloat, height: CGFloat, @ViewBuilder content: () -> Content
+    ) -> some View {
+        let full = width / aspect >= height
+            ? CGSize(width: width, height: width / aspect)
+            : CGSize(width: height * aspect, height: height)
+        return content()
+            .frame(width: full.width, height: full.height)
+            .offset(y: (full.height - height) * 0.2)
+            .frame(width: width, height: height)
+    }
+
+    private var artistVideoAllowed: Bool { !artistVideoOff && NetworkQuality.shared.canvasAllowed }
+
+    /// The video rests once it is scrolled away or the Mac's player covers it.
+    private var heroOnScreen: Bool {
+        #if os(macOS)
+        !scrolledPastHeader && !appModel.nowPlayingPresented
+        #else
+        !scrolledPastHeader
+        #endif
+    }
+
+    /// Apple's title logo in place of the name. Bounded in height as well as
+    /// width: a logo set on three lines would otherwise cover the photo.
+    private func artistLogo(
+        _ image: PlatformImage, logo: AppleArtistArt.Picture,
+        title: String, width: CGFloat, artHeight: CGFloat
+    ) -> some View {
+        let widest = min(width * (isWide ? 0.5 : 0.82), 520)
+        let height = min(widest / logo.aspect, artHeight * 0.3)
+        // Most logos are white, made for a dark photo. One that would vanish
+        // into the page takes the text colour instead.
+        let light = logo.background.map { ArtworkPalette.luminance(rgb: $0) } ?? 1
+        let recolour = colorScheme == .dark ? light < 0.2 : light > 0.35
+        return Group {
+            #if os(iOS)
+            Image(uiImage: image).renderingMode(recolour ? .template : .original).resizable()
+            #else
+            Image(nsImage: image).renderingMode(recolour ? .template : .original).resizable()
+            #endif
+        }
+        .foregroundStyle(.primary)
+        .frame(width: height * logo.aspect, height: height)
+        .shadow(color: tintShadow, radius: 14)
+        .accessibilityElement()
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isHeader)
+        .transition(.opacity)
+    }
+
+    private var tintShadow: Color { (colorScheme == .dark ? Color.black : .white).opacity(0.35) }
+
+    /// A signature drawn in the page's text colour. A drawing is recoloured; a
+    /// scan has paper behind the ink, which blending removes.
+    private func signatureImage<Placeholder: View>(
+        _ signature: ArtistSignature, @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) -> some View {
+        AsyncImage(url: signature.imageURL) { image in
+            if signature.isSVG {
+                image.resizable().renderingMode(.template).scaledToFit().foregroundStyle(.primary)
+            } else if colorScheme == .dark {
+                image.resizable().scaledToFit().grayscale(1).colorInvert().blendMode(.screen)
             } else {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.5),
-                                .init(color: .clear, location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                image.resizable().scaledToFit().grayscale(1).blendMode(.multiply)
             }
+        } placeholder: {
+            placeholder()
         }
     }
 
-    private func pageWash(tint: ArtworkPalette.PageTint) -> some View {
+    /// Apple's own colour for the artist's Play button on a dark page. On a
+    /// pale one that colour is often white, a hole in the page, so light mode
+    /// takes the photo's.
+    private func playColor(_ tint: ArtworkPalette.PageTint) -> Color {
+        guard colorScheme == .dark else { return tint.accent }
+        guard let key = appleArt?.keyColor, ArtworkPalette.luminance(rgb: key) > 0.18 else { return .white }
+        return ArtworkPalette.color(rgb: key)
+    }
+
+    private func pageWash(tint: ArtworkPalette.PageTint, isArtist: Bool) -> some View {
         ZStack(alignment: .top) {
             Rectangle().fill(.background)
             LinearGradient(
-                colors: [tint.wash, tint.wash.opacity(0.35), Color.clear],
+                colors: isArtist
+                    ? [tint.wash, tint.wash, tint.wash.opacity(0.7)]
+                    : [tint.wash, tint.wash.opacity(0.35), Color.clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 520)
+            // An artist's photo fades into this colour halfway down the window,
+            // so there it runs the whole height rather than fading first.
+            .frame(height: isArtist ? nil : 520)
+            // Over a whole window a light wash is a coloured page; a trace of
+            // it keeps the text and the accent readable.
+            .opacity(isArtist && colorScheme == .light ? 0.38 : 1)
             .allowsHitTesting(false)
         }
         .ignoresSafeArea()
@@ -1007,28 +1136,36 @@ struct DetailView: View {
         return Duration.seconds(seconds / 60 * 60).formatted(.units(allowed: units, width: .wide))
     }
 
-    /// An artist's "Latest release" carousel, which the header promotes to a
-    /// card of its own when there is one.
-    private func latestReleaseShelf(_ page: DetailPageModel) -> FeedShelf? {
+    /// The release an artist's page opens with, and the shelf it came from when
+    /// that shelf exists only to announce it.
+    private func latestRelease(_ page: DetailPageModel) -> (card: ShelfCard, shelf: FeedShelf?)? {
         if let named = page.sections.first(where: {
             !$0.items.isEmpty && $0.title.localizedCaseInsensitiveContains("latest release")
-        }) { return named }
+        }) { return (named.items[0], named) }
         // In another language, by its shape: one release on its own, ahead of
         // the shelves that list them all.
         let releases = page.sections.filter { $0.items.first?.browseId?.hasPrefix("MPRE") == true }
-        guard releases.count > 1, releases[0].items.count == 1 else { return nil }
-        return releases[0]
+        if releases.count > 1, releases[0].items.count == 1 { return (releases[0].items[0], releases[0]) }
+        // Otherwise the newest by the year on its card. Ties keep YouTube's own
+        // order, which lists albums first.
+        var newest: (card: ShelfCard, year: Int)?
+        for card in page.sections.flatMap(\.items) where card.browseId?.hasPrefix("MPRE") == true {
+            let year = releaseYear(card)
+            if year > (newest?.year ?? -1) { newest = (card, year) }
+        }
+        return newest.map { ($0.card, nil) }
     }
 
-    /// The cards a shelf should draw.
-    ///
-    /// An artist's latest release is promoted to the card under the header, so
-    /// its first card is not drawn twice — but only that card. The shelf itself
-    /// keeps its title and the rest of its releases, which used to disappear
-    /// with it.
-    private func carouselItems(_ shelf: FeedShelf, page: DetailPageModel) -> [ShelfCard] {
-        guard shelf.id == latestReleaseShelf(page)?.id else { return shelf.items }
-        return Array(shelf.items.dropFirst())
+    private func releaseYear(_ card: ShelfCard) -> Int {
+        guard let match = card.subtitle?.firstMatch(of: #/\b(19|20)\d{2}\b/#) else { return 0 }
+        return Int(match.0) ?? 0
+    }
+
+    /// The cards a shelf should draw. A shelf that only announces the latest
+    /// release does not repeat the card under the header; the shelves that
+    /// list every release still do, because the listener looks for it there.
+    private func carouselItems(_ shelf: FeedShelf, announced: FeedShelf?) -> [ShelfCard] {
+        shelf.id == announced?.id ? Array(shelf.items.dropFirst()) : shelf.items
     }
 
     /// The promoted latest release: sleeve, title, credit, tappable through to
@@ -1061,15 +1198,19 @@ struct DetailView: View {
             }
         }
         .padding(12)
-        .frame(maxWidth: 860)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        }
+        .shelfCardContextMenu(card)
     }
 
     private func latestReleaseBody(_ card: ShelfCard) -> some View {
         HStack(spacing: 14) {
-            ArtworkView(url: card.thumbnailUrl, data: nil, side: 72)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
+            ArtworkView(url: card.thumbnailUrl, data: nil, side: 88)
+                // Concentric with the panel: its corner less the inset.
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text("Latest Release")
                     .font(.caption.weight(.semibold))
@@ -1078,7 +1219,7 @@ struct DetailView: View {
                     .textCase(.uppercase)
                 Text(card.title)
                     .font(.headline)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 if let subtitle = card.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.subheadline)
@@ -1238,10 +1379,18 @@ struct DetailView: View {
         fallback: String?
     ) -> some View {
         let top = Array(songs.prefix(20))
-        let columns = stride(from: 0, to: top.count, by: 4).map { Array(top[$0..<min($0 + 4, top.count)]) }
+        let room = min(width, Self.artistColumn) - 32
         // One column fills the width minus a peek on a phone; wider layouts
-        // fit as many 360 pt columns as there is room for.
-        let columnWidth = min(max(width - 32 - 36, 260), 360)
+        // fit as many as there is room for. When they all fit, the songs are
+        // shared evenly between them and the columns fill the width, so five
+        // songs are three and two rather than four and one.
+        let fitting = max(1, Int((room + 12) / 340))
+        let allFit = fitting > 1 && top.count <= fitting * 4
+        let rows = allFit ? max(1, Int((Double(top.count) / Double(fitting)).rounded(.up))) : 4
+        let columns = stride(from: 0, to: top.count, by: rows).map { Array(top[$0..<min($0 + rows, top.count)]) }
+        let columnWidth = allFit
+            ? (room - 12 * CGFloat(fitting - 1)) / CGFloat(fitting)
+            : min(max(room - 36, 260), 360)
         let queue = top.map { toEntry($0, fallbackArt: fallback) }
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 12) {
@@ -1252,7 +1401,7 @@ struct DetailView: View {
                                 entry: toEntry(song, fallbackArt: fallback),
                                 play: {
                                     controller.play(
-                                        queue, at: columnIndex * 4 + rowIndex,
+                                        queue, at: columnIndex * rows + rowIndex,
                                         context: page.title, contextID: browseId,
                                         shuffleRequested: controller.shuffleEnabled,
                                         boundedContext: true, continuationToken: handoffContinuation(page)
@@ -1431,6 +1580,66 @@ struct DetailView: View {
         return (credit, meta)
     }
 
+    /// The artist photo fills the page's width, so a sleeve's 720 is soft on it.
+    private static var heroPixels: Int { NetworkQuality.shared.constrained ? 720 : 1440 }
+
+    /// Shows the artist's picture: Apple's portrait when it is known to be
+    /// this artist, YouTube's photo until then and otherwise.
+    private func loadArtistArt(_ page: DetailPageModel) async {
+        let repository = AppleArtistArtRepository.shared
+        var art = await repository.cached(browseId)
+        if art == nil { await showHero(page.thumbnailUrl.map { SharedArtwork.sized($0, Self.heroPixels) ?? $0 }, page: page) }
+        if !NetworkQuality.shared.constrained {
+            let releases = page.sections.flatMap(\.items).filter { $0.browseId?.hasPrefix("MPRE") == true }
+            art = await repository.art(
+                browseId: browseId, name: page.title.isEmpty ? initialTitle : page.title,
+                titles: page.songs.map(\.title) + releases.map(\.title)
+            ) ?? art
+        }
+        guard !Task.isCancelled else { return }
+        if let art {
+            // The logo first, so the name changes with the photo and not after.
+            var logo: PlatformImage?
+            if let source = art.logo, let data = await ArtworkRequests.shared.data(url: source.url(width: 1000, format: "png"), headers: [:]) {
+                logo = await ArtworkCache.shared.decode(data, key: ArtworkCache.key(for: data, pixels: 1000), pixels: 1000)
+            }
+            guard !Task.isCancelled else { return }
+            if await showHero(art.hero.url(width: Self.heroPixels, format: "jpg"), page: page, art: art, logo: logo) { return }
+        }
+        if heroPhoto == nil, !Task.isCancelled {
+            await showHero(page.thumbnailUrl.map { SharedArtwork.sized($0, Self.heroPixels) ?? $0 }, page: page)
+        }
+    }
+
+    @discardableResult
+    private func showHero(
+        _ url: String?, page: DetailPageModel, art: AppleArtistArt? = nil, logo: PlatformImage? = nil
+    ) async -> Bool {
+        guard let url, let data = await ArtworkRequests.shared.data(url: url, headers: [:]) else { return false }
+        let pixels = Self.heroPixels
+        guard let photo = await ArtworkCache.shared.decode(data, key: ArtworkCache.key(for: data, pixels: pixels), pixels: pixels) else { return false }
+        var colors = await sampledColors(data, seed: page.title.hashValue)
+        // The video is a different picture from the photo; the page matches
+        // whichever is showing. A black or grey one says nothing about colour.
+        if let background = art?.videoBackground, artistVideoAllowed, ArtworkPalette.isColourful(rgb: background) {
+            colors = [ArtworkPalette.color(rgb: background)]
+        }
+        guard !Task.isCancelled else { return false }
+        withAnimation(heroPhoto == nil ? nil : .easeInOut(duration: 0.35)) {
+            headerArt = data
+            headerColors = colors
+            heroPhoto = photo
+            appleArt = art
+            titleLogo = logo
+        }
+        return true
+    }
+
+    private func sampledColors(_ data: Data?, seed: Int) async -> [Color]? {
+        guard let data else { return nil }
+        return await Task.detached { ArtworkPalette.from(data: data, seed: seed) }.value
+    }
+
     private func loadHeaderArt(_ url: String?) async -> Data? {
         guard let url else { return nil }
         let sized = SharedArtwork.sized(url, 720) ?? url
@@ -1463,10 +1672,12 @@ struct DetailView: View {
                 let result = try await InnertubeDetail.shared.browseArtist(browseId: browseId, force: force)
                 guard generation == PageSession.generation(), pageRequestID == request, !Task.isCancelled else { return }
                 page = result
-                if page?.songs.isEmpty == true {
+                // An artist with releases but no songs is still an artist's
+                // page; only an empty one is worth asking about another way.
+                if result.songs.isEmpty, result.sections.isEmpty {
                     let result = try await InnertubeDetail.shared.browse(browseId: browseId, params: params, force: force)
-                guard generation == PageSession.generation(), pageRequestID == request, !Task.isCancelled else { return }
-                page = result
+                    guard generation == PageSession.generation(), pageRequestID == request, !Task.isCancelled else { return }
+                    page = result
                 }
             } else {
                 let result = try await InnertubeDetail.shared.browse(browseId: browseId, params: params, force: force)
@@ -1719,9 +1930,7 @@ private struct DetailSkeleton: View {
                     release(width: width)
                 }
             }
-            #if os(iOS)
             .ignoresSafeArea(edges: isArtist ? .top : [])
-            #endif
             .scrollDisabled(true)
         }
         .accessibilityElement()
@@ -1729,25 +1938,45 @@ private struct DetailSkeleton: View {
     }
 
     /// `artistHeader`'s box: the hero at its real height, the name and the
-    /// Shuffle / Play / Subscribe circles on its foot, then "Top songs".
+    /// buttons where each width puts them, then "Top songs".
     private func artist(width: CGFloat, height: CGFloat) -> some View {
         let artHeight = min(width / 0.95, height * 0.55)
         return VStack(spacing: 0) {
             ZStack(alignment: .bottom) {
                 SkeletonBlock(height: artHeight, cornerRadius: 0)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                VStack(spacing: 14) {
-                    SkeletonBlock(height: 30, cornerRadius: 8)
-                        .frame(width: min(width * 0.5, 260))
-                    HStack(spacing: 24) {
-                        Circle().fill(.quaternary).frame(width: 52, height: 52)
-                        Circle().fill(.quaternary).frame(width: 70, height: 70)
-                        Circle().fill(.quaternary).frame(width: 52, height: 52)
+                    .mask {
+                        LinearGradient(
+                            stops: [.init(color: .black, location: 0.48), .init(color: .clear, location: 0.96)],
+                            startPoint: .top, endPoint: .bottom
+                        )
                     }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                if wide {
+                    VStack(alignment: .leading, spacing: 18) {
+                        SkeletonBlock(height: 52, cornerRadius: 8)
+                            .frame(width: min(width * 0.4, 320))
+                        HStack(spacing: 12) {
+                            Capsule().fill(.quaternary).frame(width: 112, height: 46)
+                            Capsule().fill(.quaternary).frame(width: 124, height: 46)
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: DetailView.artistColumn, alignment: .leading)
+                } else {
+                    VStack(spacing: 20) {
+                        SkeletonBlock(height: 36, cornerRadius: 8)
+                            .frame(width: min(width * 0.5, 260))
+                        HStack(spacing: 24) {
+                            Circle().fill(.quaternary).frame(width: 52, height: 52)
+                            Circle().fill(.quaternary).frame(width: 70, height: 70)
+                            Circle().fill(.quaternary).frame(width: 52, height: 52)
+                        }
+                    }
+                    .padding(.bottom, 12)
                 }
-                .padding(.bottom, 12)
             }
-            .frame(height: artHeight + 44)
+            .frame(height: artHeight + 96)
 
             VStack(alignment: .leading, spacing: 8) {
                 SkeletonBlock(height: 20, cornerRadius: 6).frame(width: 110)
@@ -1758,7 +1987,7 @@ private struct DetailSkeleton: View {
                 }
             }
             .padding(.horizontal, 16)
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: DetailView.artistColumn, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
@@ -1805,9 +2034,8 @@ private struct CircleIconButton: View {
     let icon: Image
     let label: String
     var size: CGFloat = 46
-    /// Upstream's artist-row look: a light veil with a hairline edge rather
-    /// than the flat grey disc.
-    var veiled: Bool = false
+    /// Glass rather than the flat grey disc, for a circle standing over a photo.
+    var glass: Bool = false
     var active: Bool = false
     var activeColor: Color? = nil
     var disabled: Bool = false
@@ -1816,12 +2044,7 @@ private struct CircleIconButton: View {
     var body: some View {
         Button(action: action) {
             Circle()
-                .fill(active ? (activeColor ?? .accentColor) : Color.primary.opacity(veiled ? 0.10 : 0.12))
-                .overlay {
-                    if veiled {
-                        Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                    }
-                }
+                .fill(active ? (activeColor ?? .accentColor) : Color.primary.opacity(glass ? 0.04 : 0.12))
                 .overlay {
                     icon
                         .renderingMode(.template)
@@ -1831,12 +2054,23 @@ private struct CircleIconButton: View {
                         .foregroundStyle(active ? Color.white : Color.primary)
                 }
                 .frame(width: size, height: size)
+                .modifier(OptionalGlass(on: glass && !active))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+private struct OptionalGlass: ViewModifier {
+    let on: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if on { content.chromeGlass(in: Circle()) } else { content }
     }
 }
 
@@ -1874,6 +2108,8 @@ private struct PlayPill: View {
     var iconOnly: Bool = true
     var size: CGFloat = 46
     var isPlaying: Bool = false
+    var fill: Color = .white
+    var label: Color = .black
     let action: () -> Void
 
     var body: some View {
@@ -1881,28 +2117,28 @@ private struct PlayPill: View {
             Group {
                 if iconOnly {
                     Circle()
-                        .fill(Color.white)
+                        .fill(fill)
                         .overlay {
                             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                                 .resizable()
                                 .scaledToFit()
                                 .frame(width: size * 0.40, height: size * 0.40)
                                 .offset(x: isPlaying ? 0 : 1.5)
-                                .foregroundStyle(Color.black)
+                                .foregroundStyle(label)
                         }
                         .frame(width: size, height: size)
                 } else {
                     HStack(spacing: 8) {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.body.weight(.bold))
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(label)
                         Text(isPlaying ? "Pause" : "Play")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(label)
                     }
                     .padding(.horizontal, 24)
                     .frame(height: size)
-                    .background(Color.white, in: Capsule())
+                    .background(fill, in: Capsule())
                 }
             }
             .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
