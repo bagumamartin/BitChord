@@ -56,7 +56,23 @@ enum MusicUnderstandingAnalyzer {
         return false
 #endif
     }()
+    /// How often GPU work was suspended, to tell a session cut off by that from
+    /// one that hung.
+    private static var suspensions = 0
     private static let gpuSuspendLock = NSLock()
+
+    /// Far longer than a session takes, some 5 s of CPU at most.
+    private static let longestWait = 60.0
+    /// The OS version a session was last seen to hang on.
+    private static let hungKey = "music_understanding_hung_on"
+
+    /// A session that never answers used to be waited for without end, by a
+    /// caller holding the analysis turn that every transition plan needs. The
+    /// models are prepared by the system outside this process, so what is stuck
+    /// there can also outlive the app. It is not tried again on that OS version.
+    private static var hangsHere: Bool {
+        UserDefaults.standard.string(forKey: hungKey) == ProcessInfo.processInfo.operatingSystemVersionString
+    }
 
     /// Call from the scene's `.inactive` transition so GPU/MPS sessions stop
     /// before iOS suspends graphics execution at screen lock, without marking
@@ -87,6 +103,12 @@ enum MusicUnderstandingAnalyzer {
         return gpuSuspended
     }
 
+    private static func suspensionCount() -> Int {
+        gpuSuspendLock.lock()
+        defer { gpuSuspendLock.unlock() }
+        return suspensions
+    }
+
     /// True ONLY while the scene is actually backgrounded on iOS (not merely
     /// `.inactive` for Control Center or system alerts). Used to defer
     /// background-only work and keep Core ML out of background execution.
@@ -107,6 +129,7 @@ enum MusicUnderstandingAnalyzer {
         gpuSuspendLock.lock()
         defer { gpuSuspendLock.unlock() }
         gpuSuspended = gpu
+        if gpu { suspensions += 1 }
         if let bg { sceneBackgrounded = bg }
     }
 
@@ -161,7 +184,7 @@ enum MusicUnderstandingAnalyzer {
         // Completed, unchanged files already have the needed result. Reusing
         // it avoids an entire GPU analysis on each queue/transport update.
         if AutomixOverlayCache.seedCached(forFilePath: path) { return true }
-        guard allowAccelerator else { return false }
+        guard allowAccelerator, !hangsHere else { return false }
         // A background stretch goes straight to the disk cache without an
         // await: no MainActor hop, no race with the lock button.
         if isGpuSuspended() {
@@ -173,11 +196,19 @@ enum MusicUnderstandingAnalyzer {
            await isForeground()
         {
             let key = "\(path)|\(fingerprint.size)|\(fingerprint.modified)"
-            if await MusicAnalysisQueue.shared.perform(key: key, operation: {
-                if AutomixOverlayCache.seedCached(forFilePath: path) { return true }
-                return await analyzeAvailable(path: path, decode: decode)
-            }) {
-                return true
+            let suspended = suspensionCount()
+            let answer = await Deadline.run(longestWait) {
+                await MusicAnalysisQueue.shared.perform(key: key, operation: {
+                    if AutomixOverlayCache.seedCached(forFilePath: path) { return true }
+                    return await analyzeAvailable(path: path, decode: decode)
+                })
+            }
+            if answer == true { return true }
+            if answer == nil, !Task.isCancelled, suspensionCount() == suspended {
+                UserDefaults.standard.set(ProcessInfo.processInfo.operatingSystemVersionString, forKey: hungKey)
+                PlaybackDebugLog.shared.record(
+                    "automix: Music Understanding gave no answer in \(Int(longestWait)) s; not used on this OS version"
+                )
             }
         }
         return AutomixOverlayCache.seedCached(forFilePath: path)
