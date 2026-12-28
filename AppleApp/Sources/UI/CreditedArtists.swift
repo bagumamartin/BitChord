@@ -88,7 +88,7 @@ struct OpenArtistAction: View {
             }
         } else if let artistId {
             Button("Open Artist", systemImage: "person.crop.circle") {
-                appModel.pendingDetail = .detail(browseId: artistId, title: artist)
+                appModel.openPage(browseId: artistId, title: artist)
             }
         }
     }

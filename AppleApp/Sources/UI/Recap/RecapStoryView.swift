@@ -474,7 +474,7 @@ struct RecapStoryView: View {
     private func openSeason(_ season: RecapEntry) {
         dismiss()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            appModel.pendingDetail = .detail(browseId: season.browseId, title: season.title)
+            appModel.openPage(browseId: season.browseId, title: season.title)
         }
     }
 }

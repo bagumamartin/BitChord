@@ -56,7 +56,8 @@ enum AudioSessionManager {
         let message = "audio session \(event) category=\(session.category.rawValue) "
             + "mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) "
             + "policy=\(session.routeSharingPolicy.rawValue) "
-            + "active=\(isActive) otherAudio=\(session.isOtherAudioPlaying)"
+            + "active=\(isActive) otherAudio=\(session.isOtherAudioPlaying) "
+            + String(format: "outputDelay=%.3f ioBuffer=%.3f", session.outputLatency, session.ioBufferDuration)
         PlaybackDebugLog.shared.record(message)
         NSLog("[BitChord] %@", message)
         #endif
@@ -103,6 +104,15 @@ enum AudioSessionManager {
         }
     }
 
+#if os(iOS)
+    static let mixingKey = "mix_with_other_audio"
+    /// Off until the listener asks for it: iOS gives the Lock Screen and
+    /// Control Center controls to an app whose audio does not mix (#35).
+    static var mixesWithOtherAudio: Bool {
+        PlatformSettings.shared.getBoolean(key: mixingKey, default: false)
+    }
+#endif
+
     private static func activateSynchronously(preferredSampleRate: Double?) throws -> Format? {
 #if os(iOS)
         let session = AVAudioSession.sharedInstance()
@@ -110,9 +120,7 @@ enum AudioSessionManager {
             try readiness.activate {
                 // Playback already supports AirPlay and Bluetooth A2DP without
                 // the category options intended for play-and-record sessions.
-                let mixing = PlatformSettings.shared.getBoolean(
-                    key: "mix_with_other_audio", default: true
-                )
+                let mixing = mixesWithOtherAudio
                 let options: AVAudioSession.CategoryOptions = mixing ? [.mixWithOthers] : []
                 // Long-form routing rejects mixWithOthers with OSStatus -50.
                 // Use the default routing policy when the user wants mixing;

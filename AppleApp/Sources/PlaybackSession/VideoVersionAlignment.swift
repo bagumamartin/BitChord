@@ -245,7 +245,8 @@ actor VideoVersionAlignment {
                 return try await InnertubeStreamResolver.shared.resolve(
                     videoId: videoId,
                     maxKbps: 64,
-                    codecPreference: codecPref
+                    // The small AAC is HE-AAC, which decodes about 40 ms late.
+                    codecPreference: "OPUS"
                 )
             } catch is CancellationError {
                 throw CancellationError()

@@ -820,12 +820,6 @@ struct ArtistCreditText: View {
     var marquee: (enabled: Bool, startDelay: Double)? = nil
     @Environment(AppModel.self) private var appModel
 
-    private var names: [String] {
-        credit.split(whereSeparator: { $0 == "," || $0 == "&" || $0 == "/" })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
-
     var body: some View {
         if let marquee {
             Marquee(enabled: marquee.enabled, startDelay: marquee.startDelay) {
@@ -859,20 +853,24 @@ struct ArtistCreditText: View {
 
     private var attributed: AttributedString {
         var out = AttributedString()
-        let parts = names.isEmpty ? [credit] : names
-        for (index, name) in parts.enumerated() {
-            var piece = AttributedString(name)
+        // The byline reads as it was written; only the names in it are links.
+        var cursor = credit.startIndex
+        for (index, artist) in CreditedArtists.split(credit, primaryArtistId: artistId).enumerated() {
+            guard let range = credit.range(of: artist.name, range: cursor..<credit.endIndex) else { continue }
+            out += AttributedString(String(credit[cursor..<range.lowerBound]))
+            var piece = AttributedString(artist.name)
             var components = URLComponents()
             components.scheme = "bitchord"
             components.host = "artist"
             components.queryItems = [
-                URLQueryItem(name: "name", value: name),
+                URLQueryItem(name: "name", value: artist.name),
                 URLQueryItem(name: "index", value: String(index))
             ]
             piece.link = components.url
             out += piece
-            if index < parts.count - 1 { out += AttributedString(", ") }
+            cursor = range.upperBound
         }
+        out += AttributedString(String(credit[cursor...]))
         if let suffix, !suffix.isEmpty {
             out += AttributedString(suffix)
         }

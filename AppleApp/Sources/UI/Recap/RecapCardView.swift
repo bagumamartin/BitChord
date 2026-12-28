@@ -89,7 +89,7 @@ struct RecapCardActions: View {
             Task { await addToQueue() }
         }
         Button("Open Playlist", systemImage: "arrow.up.right.square") {
-            appModel.pendingDetail = .detail(browseId: entry.browseId, title: entry.title)
+            appModel.openPage(browseId: entry.browseId, title: entry.title)
         }
         ShareLink(item: URL(string: "https://music.youtube.com/playlist?list=\(entry.browseId.hasPrefix("VL") ? String(entry.browseId.dropFirst(2)) : entry.browseId)")!) {
             Label("Share", systemImage: "square.and.arrow.up")

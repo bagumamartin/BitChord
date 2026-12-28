@@ -41,7 +41,7 @@ extension SettingsView {
         }
         #if os(iOS)
         rows.row("Play Alongside Other Apps", "mix", "background audio", "interrupt") {
-            Toggle("Play Alongside Other Apps", isOn: Binding(
+            SettingsToggle("Play Alongside Other Apps", detail: "Other apps keep their sound while BitChord plays. iOS may then hide BitChord's controls on the Lock Screen and in Control Center.", isOn: Binding(
                 get: { controller.mixWithOtherAudio }, set: { controller.setMixWithOtherAudio($0) }
             ))
         }

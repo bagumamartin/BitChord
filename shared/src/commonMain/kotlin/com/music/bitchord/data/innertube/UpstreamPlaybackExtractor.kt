@@ -392,10 +392,13 @@ internal object UpstreamPlaybackExtractor {
      * Picks the best low-bitrate ready audio-only URL from an already-fetched
      * `adaptiveFormats` array (<= 64 kbps preferred, else lowest bitrate) so
      * video-timeline alignment avoids a redundant `/youtubei/v1/player` RTT.
+     * HE-AAC (`mp4a.40.5`) only when there is nothing else: it decodes about
+     * 40 ms later than the other renditions, which puts the picture off.
      */
     internal fun lowBitrateAudioUrl(formats: List<JsonElement>): String? {
         var bestUnderCap: Pair<Int, String>? = null
         var lowestAny: Pair<Int, String>? = null
+        var lowestLate: Pair<Int, String>? = null
         for (element in formats) {
             val format = element as? kotlinx.serialization.json.JsonObject ?: continue
             val mime = format["mimeType"]?.jsonPrimitive?.contentOrNull ?: continue
@@ -403,12 +406,16 @@ internal object UpstreamPlaybackExtractor {
             val url = format["url"]?.jsonPrimitive?.contentOrNull ?: continue
             if (!isReadyMediaUrl(url)) continue
             val bps = format["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
+            if (mime.contains("mp4a.40.5", ignoreCase = true)) {
+                if (bps > 0 && (lowestLate == null || bps < lowestLate.first)) lowestLate = bps to url
+                continue
+            }
             if (bps in 1..64_000) {
                 if (bestUnderCap == null || bps > bestUnderCap.first) bestUnderCap = bps to url
             }
             if (bps > 0 && (lowestAny == null || bps < lowestAny.first)) lowestAny = bps to url
         }
-        return bestUnderCap?.second ?: lowestAny?.second
+        return (bestUnderCap ?: lowestAny ?: lowestLate)?.second
     }
 
     internal fun rememberAlignmentAudio(

@@ -18,6 +18,8 @@ final class AudioRouteState {
     /// Capability alone does not establish whether Apple is spatializing audio.
     private(set) var systemSpatialEnabled: Bool?
     private var uid = ""
+    /// Told of the route after every refresh.
+    @ObservationIgnored var onRefresh: (@MainActor (AudioRouteState) -> Void)?
     var earbudSide = EarbudIcon.Side.automatic
     var earbuds: EarbudIcon? { EarbudIcon(name) }
 
@@ -44,7 +46,22 @@ final class AudioRouteState {
         if kind != oldKind { previousKind = oldKind }
         // Addons that declare `checkValidLossless` sit out while this is false.
         PlaybackCodecCapabilities.shared.setLosslessOutput(value: carriesLossless)
+        onRefresh?(self)
     }
+
+    #if os(iOS)
+    /// How long this route usually holds sound before it is heard, and the
+    /// longest it can. iOS has given a Bluetooth headset two seconds; the
+    /// engine then uses the usual figure. A longest of zero is a route where
+    /// seconds can be real (AirPlay, a car) or that is none of these.
+    var outputDelay: (usual: Double, longest: Double) {
+        switch AVAudioSession.Port(rawValue: kind) {
+        case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: return (0.18, 0.6)
+        case .builtInSpeaker, .builtInReceiver, .headphones, .usbAudio, .lineOut: return (0.04, 0.12)
+        default: return (0, 0)
+        }
+    }
+    #endif
 
     /// Whether this route can carry lossless audio. Bluetooth (AAC/SBC) is the
     /// one common route that cannot; wired, USB, built-in, HDMI and AirPlay can.

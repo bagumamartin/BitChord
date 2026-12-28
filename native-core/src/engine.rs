@@ -833,6 +833,13 @@ impl PlayerEngine {
         self.mix_cell.heard.read(self.buffered_frames.load(Ordering::Relaxed))
     }
 
+    /// How long the present output route usually holds sound, and the longest
+    /// it can: a longer figure from the device is not believed. A longest of
+    /// zero is a route such as AirPlay, where seconds are real.
+    pub fn set_route_delay(&self, usual: f64, longest: f64) {
+        self.mix_cell.heard.set_route_delay(usual, longest);
+    }
+
     pub fn duration_seconds(&self) -> f64 {
         self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0
     }

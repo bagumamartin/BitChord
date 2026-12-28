@@ -1520,11 +1520,10 @@ private struct PlayerNavigationStack: View {
             NowPlayingView()
                 .songInfoSheetHost()
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: BrowseDestination.self) { destination in
-                    switch destination {
-                    case .detail(let browseId, let title):
-                        DetailView(browseId: browseId, initialTitle: title)
-                    }
+                .navigationDestination(for: PushRoute.self) { route in
+                    // Links on these pages push onto the same path, so a page
+                    // opened from a page keeps its place under the next one.
+                    route.make().environment(\.inBrowseStack, true)
                 }
         }
         // On the stack, so pages pushed over the player can raise it too.
