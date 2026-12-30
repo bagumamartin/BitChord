@@ -10,6 +10,62 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <language>en</language>
         <sparkle:bundleIdentifier>app.bitchord.BitChord</sparkle:bundleIdentifier>
         <item>
+            <title>1.3.3</title>
+            <pubDate>Wed, 30 Dec 2026 18:21:33 +0000</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.3.3</sparkle:fullReleaseNotesLink>
+            <sparkle:version>30</sparkle:version>
+            <sparkle:shortVersionString>1.3.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[BitChord 1.3.3 gives the player a page of its own to explore, puts words on screen sooner and adds playlist sorting, keyboard shortcuts and an easier queue. Install it over your existing copy with the same signing team and bundle ID to keep your data.
+
+## What's new
+
+**The player**
+
+- **Scroll the player to learn more about the song.** Beneath the controls are cards for what plays next, music videos, the artist, who made the song and what to explore from there. The controls fold into a small bar as you scroll.
+- **A new queue pill** holds your history, Save as Playlist, the sleep timer and Clear.
+- **Lyrics and the queue open beside the player** on the Mac.
+- **See the artist instead of the cover** on the Mac: choose Show Artist Photo in the player's More menu.
+- **Keyboard shortcuts on Mac and iPad.** Space plays and pauses, the left and right arrows change song, F opens the player, M mutes and L shows lyrics.
+- **Scroll over the volume to change it**, with a mouse or trackpad.
+
+**Lyrics and Automix**
+
+- **Words light up sooner**, including when the lyrics were timed for another version of the song, such as one with a longer intro.
+- **Word Timing and Automix keep working in Low Power Mode** when Battery Saver is set to Auto. If you turn Battery Saver on yourself, it still holds them back, and the lyrics page says so.
+
+**Library and sound**
+
+- **Sort playlists** by title, artist, album or length, or in reverse order.
+- **Playlists and albums can be shown as a list.**
+- **YouTube Music quality is one simple list** in Settings, under Audio. It has a new choice for 256 kbps sound, which needs a YouTube Premium membership.
+- **Radio from a music video plays more music videos.**
+- **Karaoke on more devices.** Devices that cannot separate every instrument now lower the vocals alone.
+
+**Connect and accounts**
+
+- **Control a connected device from here.** The player's controls work on the connected device, and songs you tap play there.
+- **A tidier Accounts page.** Tap your profile to manage accounts or sign out.
+- **Discord offers to sign you in again** when it refuses your session.
+- **Listening history is safer.** A month that cannot be read is set aside and never saved over.
+
+## First time here? Start here
+
+**iPhone or iPad (iOS 18 or later)**
+
+1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
+2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
+3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
+
+**Mac (macOS 15 or later)**
+
+Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **mac-intel** for Intel. **About This Mac** in the Apple menu shows which you have. Then open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
+
+**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
+]]></description>
+            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.3.3/BitChord-1.3.3-build30-mac-intel.dmg" length="27504629" type="application/octet-stream" sparkle:edSignature="tkxqPNsoboat8LySfQV9HuucxRTSqt7TR0AJcoM9T5bZHjEQpwaP2fBFgLfOPFxagtB5jdx46751LriR6YOACQ=="/>
+        </item>
+        <item>
             <title>1.3.2</title>
             <pubDate>Wed, 30 Dec 2026 12:04:18 +0000</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.3.2</sparkle:fullReleaseNotesLink>
@@ -102,91 +158,9 @@ Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **ma
 ]]></description>
             <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.3.1/BitChord-1.3.1-build28-mac-intel.dmg" length="26026656" type="application/octet-stream" sparkle:edSignature="O7Sdr1pFrRCB2m48VYXZrcUT1/E1hBl8IjBEXzIsA8VTYjHDUJB2ynWRxbVNfPQ/KUtQXw/gs5+3wkWgc465Aw=="/>
         </item>
-        <item>
-            <title>1.3.0</title>
-            <pubDate>Thu, 24 Dec 2026 10:55:05 +0000</pubDate>
-            <sparkle:fullReleaseNotesLink>https://github.com/bagumamartin/BitChord/releases/tag/nightly-v1.3.0</sparkle:fullReleaseNotesLink>
-            <sparkle:version>27</sparkle:version>
-            <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[BitChord 1.3.0 is the biggest update since 1.2.1. Install it over your existing copy with the same signing team and bundle ID to keep your data.
-
-## What's new
-
-**Listening**
-
-- **Songs keep playing.** When YouTube stops serving a stream part way through, BitChord finds another source and carries on from the same place. Signed-in songs that were refused now play.
-- **Cleaner mixes.** Blends start on the beat they were planned for, and songs with different sample rates no longer disturb each other or crash the app.
-- **Karaoke** turns the vocals down in the song that is playing, using an optional download.
-- **Mood tiles** such as Feeling Blue, Love and Party play again.
-- **Lower processor and memory use** while playing and analysing songs.
-
-**Lyrics**
-
-- **Every word lights as it is sung, in any language.** The new Word Timing option listens to the song on your device. It is off by default, needs a one-time 245 MB download, and works on iPhone, iPad and Apple silicon Macs.
-- **Backing vocals stay on screen** while they are sung, and now show on the player's lyric line too.
-- **Fewer wrong lyrics**, and a clearer Lyrics Source page for choosing between the ones that were found.
-
-**Videos and Recap**
-
-- **More official music videos**, which start sooner and blend into the next one during a mix. Picture in Picture stays open from song to song.
-- **Videos stay in step with the sound**, through mixes and after a pause.
-- **Recap** is YouTube Music's own: the year's playlists, and a story with music.
-
-**Design**
-
-- **A reworked Mac player** that grows out of the playback pill, and a single main window that opens faster.
-- **Redesigned** welcome, Account, Settings, Downloads and lyrics pages.
-- **20 languages** across the whole app, with Korean, Swedish and Persian new.
-
-**Mac**
-
-- **BitChord for Intel Macs.** Intel Macs now have their own app and their own updates. Neural Engine beat detection, Apple's music analysis and Word Timing need Apple silicon and are not in it.
-- **No more "access data from other apps" request** each time BitChord opens.
-- **Fewer Keychain requests.** After an update, macOS asks once instead of once for every saved sign-in.
-
-**Everywhere else**
-
-- **Chromecast and AirPlay** share one output picker. Spotify links open and play, and a song opened from a YouTube Music link shows its real name.
-- **Network shares (SMB)**, automatic backups, playlists that stay downloaded, SOCKS5 proxies and DAC hardware volume.
-- **Redesigned widgets** in the colors of the cover, with working controls. They show what is playing and follow as songs change; before, they stayed empty in many copies.
-- On iPhone and iPad, a reminder before a free signing certificate runs out.
-- **Choose your updates.** Stay on Stable, or pick Nightly in Version & Updates to get new features early.
-
-## First time here? Start here
-
-**iPhone or iPad (iOS 18 or later)**
-
-1. Open the [BitChord installation guide](https://bagumamartin.github.io/BitChord/) on your phone. The IPA is the app file. Apple requires a signing app to authorize it before it can run.
-2. **Already set up with ESign Reborn?** Tap **Open IPA in ESign Reborn**, check that the download is from GitHub, then choose **Download & Sign** and confirm installation.
-3. **No signing app yet?** Use a computer for [SideStore setup](https://docs.sidestore.io/docs/installation/install) with your Apple account. Complete its first refresh. On your phone, download the **unsigned IPA** from this release's Assets. In SideStore, open **My Apps**, tap **+** and choose the file in Downloads. With a free account, refresh before the seven days expire.
-
-**Mac (macOS 15 or later)**
-
-Download the DMG for your Mac from Assets: **mac-arm64** for Apple silicon, **mac-intel** for Intel. **About This Mac** in the Apple menu shows which you have. Then open it and drag BitChord into Applications. If macOS blocks the first launch, follow the [Mac instructions](https://github.com/bagumamartin/BitChord#mac). You can ignore both Source code downloads.
-
-**Updating?** On iPhone or iPad, install over your existing copy with the same signing team and bundle ID. Deleting the app removes local data. On Mac, use **BitChord → Check for Updates**.
-
-## Thank you, and happy New Year! 🎶
-
-As 2026 comes to an end, I want to say thank you.
-
-To everyone who listens with BitChord: thank you for making it part of your day. To those who tried the early builds, reported a problem, sent a log or came back to say "it works now": you made this app better for everyone. Many of this year's fixes began with one of your messages.
-
-To everyone who contributed code, ideas, translations, testing or a kind word, and to the original BitChord project and the open-source work this app is built on: none of this would exist without you.
-
-This year BitChord came to Intel Macs, learned 20 languages, and now lights up lyrics word by word as they're sung. There's plenty more to come.
-
-I wish you and the people you love a peaceful holiday and a new year full of good music.
-
-Happy New Year!
-**Martin**
-]]></description>
-            <enclosure url="https://github.com/bagumamartin/BitChord/releases/download/nightly-v1.3.0/BitChord-1.3.0-build27-mac-intel.dmg" length="25806519" type="application/octet-stream" sparkle:edSignature="7eUODUFLF1876JR8ECN2d0u/pCBYw35ynKF/hR+BIMJ+medcAW4Ye0lGKJwmOEN1LIRXhnzjgpiehMgt2IAuAg=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 77vZOz59p21YKyvgBPbCzwr0+kCxUyC8uppTSdkkdNyxeCdNhGyRqNMiyzvAJJtUYxEFeb8Db6bGgAQlTvwLDw==
-length: 15304
+edSignature: nVZHr/RZU9NG9PLeQ7htGbd6Endp6eJhumA1vAnmqbBZ3tJvRxZHwHnTqGxPF9+P0R7emJ3dwZd5T4ylO7MuDA==
+length: 13845
 -->
