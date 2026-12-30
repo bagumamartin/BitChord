@@ -258,11 +258,12 @@ extension PlaybackController {
         lyricsAlignmentState = .analyzing
         lyricsAlignmentTask = Task { @MainActor [weak self] in
             if !allowPermissionRequest {
-                // Wait briefly so rapid skips never load Core ML (~700 MB) for
-                // tracks the listener immediately skips past, and never stack
-                // on top of an active Automix transition or music video load.
-                try? await Task.sleep(for: .seconds(3))
-                while let self, !Task.isCancelled,
+                // A song skipped at once is never heard. On the CPU it also
+                // stays clear of a transition or a music video loading; on the
+                // GPU it is light enough not to miss the first lines for them.
+                let light = LyricListener.isLight
+                try? await Task.sleep(for: .seconds(light ? 1 : 3))
+                while !light, let self, !Task.isCancelled,
                       self.smartMixInProgress || VideoPlayback.shared.isLoading {
                     try? await Task.sleep(for: .milliseconds(500))
                 }

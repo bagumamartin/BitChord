@@ -90,7 +90,7 @@ struct LicenseAcknowledgementsView: View {
         ),
         .init(
             name: "Automix and Karaoke model weights",
-            detail: "The Beat This! and open-unmix vocal graphs, and the Core ML compilation of the same Beat This! checkpoint, are downloaded on demand from the project's GitHub releases, and the SCNet graph for Karaoke from upstream BitChord's; all are MIT-licensed. Beat This! notes that some training data may carry separate terms.",
+            detail: "The Beat This! and open-unmix vocal graphs, the Core ML compilation of the same Beat This! checkpoint, and the SCNet graph for Karaoke are downloaded on demand from the project's GitHub releases; all are MIT-licensed. Beat This! notes that some training data may carry separate terms.",
             license: "MIT",
             file: "MIT-Model-Weights.txt",
             url: "https://github.com/bagumamartin/BitChord/blob/main/THIRD_PARTY_NOTICES.md"

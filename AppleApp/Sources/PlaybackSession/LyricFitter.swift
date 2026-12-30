@@ -85,26 +85,37 @@ enum LyricFitter {
         }
     }
 
+    enum Opening {
+        /// Nothing sung in it needs times.
+        case nothing
+        /// The lyric with its opening lines timed.
+        case timed([LyricLineDto])
+        /// The opening alone does not say where the words fall.
+        case needsWhole
+    }
+
     /// The next song's share of the work, done while this one plays. Usually
     /// only its opening is heard: the rest is heard, faster than it is sung,
-    /// once the song is on, and never for a song that is skipped. True when the
-    /// whole of it is better done now, because its opening alone does not say
-    /// where the words fall.
+    /// once the song is on, and never for a song that is skipped.
     static func prepare(
         _ lines: [LyricLineDto], song: String, durationSeconds: Double, decode: @escaping LyricsAudioAligner.Decode
-    ) async -> Bool {
+    ) async -> Opening {
         // Its words can light at once with the times they came with.
-        guard lines.contains(where: LyricsAudioAligner.needsWords) else { return false }
-        guard let alphabet = await LyricListener.shared.letters() else { return false }
+        guard lines.contains(where: LyricsAudioAligner.needsWords) else { return .nothing }
+        guard let alphabet = await LyricListener.shared.letters() else { return .nothing }
         let letters = LyricLetters(lines: slots(lines), alphabet: alphabet)
-        guard letters.letters.count >= 12 else { return false }
-        guard letters.lines.allSatisfy({ $0.startMs >= 0 }) else { return true }
+        guard letters.letters.count >= 12 else { return .nothing }
+        guard letters.lines.allSatisfy({ $0.startMs >= 0 }) else { return .needsWhole }
         guard let hearing = await LyricListener.shared.hear(
-            letters.columns, song: song, window: 0, durationSeconds: durationSeconds, soon: false, decode: decode
-        ), let some = whole(letters, within: 0..<min(LyricListener.step, Int(durationSeconds.rounded(.up)))) else { return false }
+            letters.columns, song: song, windows: 0..<LyricListener.openingWindows,
+            durationSeconds: durationSeconds, soon: false, decode: decode
+        ), let some = whole(
+            letters, within: 0..<min(LyricListener.openingWindows * LyricListener.step, Int(durationSeconds.rounded(.up)))
+        ) else { return .nothing }
         // Timed for another recording: only the whole song tells where its
         // lines go.
-        return await trusted(some, in: hearing, from: 0) == nil
+        guard let fit = await trusted(some, in: hearing, from: 0) else { return .needsWhole }
+        return .timed(timed(lines, letters: some, by: fit).lines)
     }
 
     /// Where the lines of a part of the song fall, when enough of them agree

@@ -15,6 +15,8 @@ struct LyricsAhead {
     var states: [String: LyricsSourceState] = [:]
     var results: [String: [LyricLineDto]] = [:]
     var looked = false
+    /// The same lyric with its opening lines timed, once they have been heard.
+    var opening: [LyricLineDto]?
 }
 
 extension PlaybackController {
@@ -55,6 +57,8 @@ extension PlaybackController {
         if LyricModelFile.compiled != nil { Task(priority: .userInitiated) { await LyricListener.shared.warm() } }
         debugLog.record("lyrics: found before the song", about: entry.id)
         applyLyrics(ahead.lines, label: ahead.label ?? "", entry: entry, generation: generation)
+        // Its first words light with the first note; the rest are being heard.
+        if lyricsAligning, let opening = ahead.opening { lyrics = opening }
         return true
     }
 
@@ -109,9 +113,9 @@ extension PlaybackController {
         )
     }
 
-    /// Prefetches the next track's lyrics text and caches already word-synced
-    /// provider lyrics immediately, without running speculative Core ML
-    /// inference (~700 MB workspace) for a future song the listener may skip.
+    /// Times the next track's opening lines once its audio is here, so their
+    /// words light with the first note. The rest waits until it plays: it may
+    /// be skipped. A lyric that came with word times is only kept.
     func timeLyricsAhead(for entry: QueueEntry, source: String, headers: [String: String], duration: Double) {
         findLyricsAhead(for: entry)
         guard !MusicUnderstandingAnalyzer.isBackgrounded,
@@ -120,8 +124,11 @@ extension PlaybackController {
               lyricsAheadTask == nil, duration > 0,
               let settings = lyricsAhead?.settings, lyricsAhead?.id == entry.id,
               LyricsAlignmentCache.finished(for: entry.id, settings: settings) == nil else { return }
+        let decode = Self.lyricsDecode(engine: engine, source: source, headers: headers, soon: false)
         lyricsAheadTask = Task(priority: .utility) { @MainActor [weak self] in
-            defer { if !Task.isCancelled { self?.lyricsAheadTask = nil } }
+            // Left in place when cancelled: it is another track's by then.
+            var again = false
+            defer { if !Task.isCancelled, !again { self?.lyricsAheadTask = nil } }
             for _ in 0..<30 {
                 guard let self, !Task.isCancelled, self.lyricsAhead?.id == entry.id else { return }
                 if self.lyricsAhead?.looked == true { break }
@@ -134,6 +141,51 @@ extension PlaybackController {
             if !ahead.lines.contains(where: LyricsAudioAligner.needsWords) {
                 LyricsAlignmentCache.finish(
                     .init(label: ahead.label, seconds: duration, coverage: .init(timed: 0, total: 0), lines: ahead.lines),
+                    for: entry.id, settings: settings
+                )
+                return
+            }
+            // Only where hearing it is light, and after the song playing now.
+            guard source.hasPrefix("/") else { return }
+            for _ in 0..<60 {
+                guard let self, !Task.isCancelled, self.lyricsAhead?.id == entry.id else { return }
+                if !self.lyricsAligning, !Self.holdsEarlyAnalysis { break }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            guard self?.lyricsAligning == false, LyricListener.isLight, !Self.holdsEarlyAnalysis else { return }
+            let began = Date()
+            let opening = await LyricFitter.prepare(
+                ahead.lines, song: entry.id, durationSeconds: duration, decode: decode
+            )
+            MemoryRelief.soon()
+            guard let self, !Task.isCancelled, self.lyricsAhead?.id == entry.id,
+                  self.lyricsAhead?.settings == settings else { return }
+            switch opening {
+            case .nothing:
+                return
+            case .timed(let lines):
+                self.lyricsAhead?.opening = lines
+                self.debugLog.record(
+                    String(format: "lyrics: opening timed ahead in %.1f s", Date().timeIntervalSince(began)), about: entry.id
+                )
+            case .needsWhole:
+                let fitted = await LyricFitter.fit(
+                    ahead.lines, song: entry.id, durationSeconds: duration, soon: false, decode: decode
+                )
+                MemoryRelief.soon()
+                guard let fitted, !Task.isCancelled else { return }
+                self.debugLog.record("lyrics: ahead of time, \(fitted.note)", about: entry.id)
+                if fitted.coverage.anotherSong, LyricsSetAside.add(ahead.lines, label: ahead.label, for: entry.id) {
+                    // The next source's, while there is still time.
+                    again = true
+                    self.lyricsAheadTask = nil
+                    self.lyricsAhead = nil
+                    self.timeLyricsAhead(for: entry, source: source, headers: headers, duration: duration)
+                    return
+                }
+                guard fitted.coverage.timed > 0 || fitted.coverage.anotherSong || fitted.coverage.total == 0 else { return }
+                LyricsAlignmentCache.finish(
+                    .init(label: ahead.label, seconds: duration, coverage: fitted.coverage, lines: fitted.lines),
                     for: entry.id, settings: settings
                 )
             }

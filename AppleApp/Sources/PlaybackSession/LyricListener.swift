@@ -21,6 +21,31 @@ actor LyricListener {
     static var step: Int { LyricModelFile.isGGUF ? 10 : 26 }
     private static let framesPerSecond = 50
     static let frameMs = 20.0
+    /// How many windows of the next song are heard ahead: about its first half
+    /// minute, enough lines to be believed without the rest.
+    static var openingWindows: Int { LyricModelFile.isGGUF ? 3 : 1 }
+
+    /// Whether a window is a moment's work for the GPU. Then it neither takes a
+    /// turn among the heavy CPU analyses nor needs long rests between windows.
+    static var isLight: Bool {
+        #if arch(arm64)
+        LyricModelFile.isGGUF && !MusicUnderstandingAnalyzer.isBackgrounded
+            && AnalysisResourceGovernor.shared.budget.allowCoreMLAccelerator
+        #else
+        false
+        #endif
+    }
+
+    /// The pause after a window. The verse being sung comes without any.
+    private func rest(after heard: Int, soon: Bool) async {
+        let pause: Int
+        if Self.isLight {
+            pause = soon && heard <= 3 ? 0 : 250
+        } else {
+            pause = soon && heard <= 1 ? 0 : loadedComputeUnits == .cpuOnly ? 900 : 400
+        }
+        if pause > 0 { try? await Task.sleep(for: .milliseconds(pause)) }
+    }
 
     struct Hearing: Sendable {
         /// Little-endian `f32`, a row per frame.
@@ -112,9 +137,9 @@ actor LyricListener {
     /// Hears the whole song, beginning where the listener is. Nil when it could
     /// not be read or the model gave no answer.
     ///
-    /// `soFar` is given what has been heard in one piece from there, after the
-    /// first window and the third: enough for the verse being sung
-    /// while the rest is still being heard, or is still arriving.
+    /// `soFar` is given what has been heard in one piece from there, a few
+    /// times as it grows: enough for the verse being sung while the rest is
+    /// still being heard, or is still arriving.
     func hear(
         _ columns: [[Int]],
         song: String? = nil,
@@ -133,6 +158,8 @@ actor LyricListener {
         if let opening, opening.song == song, opening.window == first - 1 { first -= 1 }
         let order = Array(first..<count) + Array(0..<first)
         var parts = [Data?](repeating: nil, count: count)
+        let shown: Set<Int> = LyricModelFile.isGGUF ? [2, 3, 5, 8, 12] : [1, 3]
+        var heardNow = 0
         // Decode each window sequentially rather than overlapping PCM decoding
         // with Core ML inference, so CPU never stacks decode + BNNS together.
         defer {
@@ -141,31 +168,31 @@ actor LyricListener {
         }
         for (index, window) in order.enumerated() {
             if Task.isCancelled { return nil }
+            let fresh = needsAudio(window, columns: columns, song: song, seconds: seconds)
             guard let part = await part(
                 window, columns: columns, song: song, durationSeconds: durationSeconds, soon: soon,
                 decode: decode, reading: nil
             ) else { return nil }
             parts[window] = part
-            if window >= first, index + 1 < order.count, [1, 3].contains(index + 1) {
+            // Not while more is already known: that is shown in one go.
+            if window >= first, index + 1 < order.count, shown.contains(index + 1),
+               needsAudio(order[index + 1], columns: columns, song: song, seconds: seconds) {
                 let piece = parts[first...window].reduce(into: Data()) { $0.append($1 ?? Data()) }
                 await soFar(
                     Hearing(values: piece, columns: columns.count),
                     first * Self.step..<min(seconds, (window + 1) * Self.step)
                 )
             }
-            // Pace subsequent 26 s windows after the opening verse lands so
-            // alignment stays ~20-30% CPU (still >25x faster than real-time)
-            // instead of pegging CPU/thermal budgets back-to-back.
-            if index > 0, index + 1 < order.count {
-                let restMs = loadedComputeUnits == .cpuOnly ? 900 : 400
-                try? await Task.sleep(for: .milliseconds(restMs))
-            }
+            // Once the verse being sung is in, the rest is spread out so it
+            // never holds a core or the GPU for long.
+            if fresh { heardNow += 1 }
+            if fresh, index + 1 < order.count { await rest(after: heardNow, soon: soon) }
         }
         return Hearing(values: parts.reduce(into: Data()) { $0.append($1 ?? Data()) }, columns: columns.count)
     }
 
-    /// Hears a contiguous range of 26 s windows without synthesizing blank
-    /// rows for skipped spans (used for partial word-synced documents).
+    /// Hears a contiguous range of windows without synthesizing blank
+    /// rows for skipped spans: a partly word-synced lyric, or a song's opening.
     func hear(
         _ columns: [[Int]],
         song: String? = nil,
@@ -187,15 +214,13 @@ actor LyricListener {
         }
         for (index, window) in slice.enumerated() {
             if Task.isCancelled { return nil }
+            let fresh = needsAudio(window, columns: columns, song: song, seconds: seconds)
             guard let part = await part(
                 window, columns: columns, song: song, durationSeconds: durationSeconds, soon: soon,
                 decode: decode, reading: nil
             ) else { return nil }
             parts[index] = part
-            if index + 1 < slice.count {
-                let restMs = loadedComputeUnits == .cpuOnly ? 900 : 400
-                try? await Task.sleep(for: .milliseconds(restMs))
-            }
+            if fresh, index + 1 < slice.count { await rest(after: index + 1, soon: soon) }
         }
         return Hearing(values: parts.reduce(into: Data()) { $0.append($1 ?? Data()) }, columns: columns.count)
     }
@@ -218,20 +243,24 @@ actor LyricListener {
     /// twice: the next song's opening, or a song returned to half way.
     private struct Heard {
         let song: String
-        let seconds: Int
         let columns: [[Int]]
         var parts: [Int: Data] = [:]
     }
     private var heard: [Heard] = []
 
+    /// The song's length is only rounded the same way once it is playing, so
+    /// what counts is that the window holds as much of the song.
     private func known(_ window: Int, columns: [[Int]], song: String?, seconds: Int) -> Data? {
-        heard.first { $0.song == song && $0.seconds == seconds && $0.columns == columns }?.parts[window]
+        guard let part = heard.first(where: { $0.song == song && $0.columns == columns })?.parts[window],
+              part.count == Self.frames(in: window, of: seconds) * columns.count * MemoryLayout<Float>.size
+        else { return nil }
+        return part
     }
 
-    private func remember(_ part: Data, window: Int, columns: [[Int]], song: String?, seconds: Int) {
+    private func remember(_ part: Data, window: Int, columns: [[Int]], song: String?) {
         guard let song else { return }
-        var entry = Heard(song: song, seconds: seconds, columns: columns)
-        if let at = heard.firstIndex(where: { $0.song == song && $0.seconds == seconds && $0.columns == columns }) {
+        var entry = Heard(song: song, columns: columns)
+        if let at = heard.firstIndex(where: { $0.song == song && $0.columns == columns }) {
             entry = heard.remove(at: at)
         }
         entry.parts[window] = part
@@ -259,7 +288,7 @@ actor LyricListener {
             if self.opening?.id == opening.id { self.opening = nil }
             if Task.isCancelled, made == nil { return nil }
             if let made, let part = Self.pick(columns, from: made, frames: frames) {
-                remember(part, window: window, columns: columns, song: song, seconds: seconds)
+                remember(part, window: window, columns: columns, song: song)
                 return Task.isCancelled ? nil : part
             }
         }
@@ -274,14 +303,19 @@ actor LyricListener {
             try? await Task.sleep(for: .seconds(2))
             if Task.isCancelled { return nil }
         }
-        // A second's work for a lyric being read now: it does not queue behind
-        // the minute a transition can take to plan.
+        if Self.isLight {
+            guard let part = predict(audio, columns: columns, frames: frames) else { return nil }
+            remember(part, window: window, columns: columns, song: song)
+            return Task.isCancelled ? nil : part
+        }
+        // On the CPU it takes turns with the other analyses. A lyric being read
+        // now goes to the front of that queue.
         let turn = UUID()
         if soon { await AnalysisTurns.shared.hurry(turn) }
         guard let part = await AnalysisTurns.take(id: turn, {
             await Task.isCancelled ? nil : self.predict(audio, columns: columns, frames: frames)
         }) else { return nil }
-        remember(part, window: window, columns: columns, song: song, seconds: seconds)
+        remember(part, window: window, columns: columns, song: song)
         return Task.isCancelled ? nil : part
     }
 
@@ -340,12 +374,7 @@ actor LyricListener {
             }
         }
         guard !unique.isEmpty else { return nil }
-        #if arch(arm64)
-        let useGPU = !MusicUnderstandingAnalyzer.isBackgrounded
-            && AnalysisResourceGovernor.shared.budget.allowCoreMLAccelerator
-        #else
-        let useGPU = false
-        #endif
+        let useGPU = Self.isLight
         let threads: UInt32 = MusicUnderstandingAnalyzer.isBackgrounded ? 1 : 4
         guard let flat = lyricsModelInfer(
             path: url.path,

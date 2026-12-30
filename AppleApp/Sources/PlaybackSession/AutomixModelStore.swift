@@ -159,7 +159,7 @@ final class AutomixModelStore {
             detail: String(localized: "Splits a song into vocals, drums, bass and other."),
             byteCount: 26_844_182,
             sha256: "2b7ea1b451dc18a4c51d25ffbd4e4b3d4570bd9a1798425ba421f05b29abede5",
-            url: URL(string: "https://github.com/kushagrasinghx/BitChord/releases/download/v1.11.1/model_stems_scnet_q8.onnx")!
+            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-scnet-stems-v1/model_stems_scnet_q8.onnx")!
         )
 
         // Meta's Omnilingual ASR CTC 300M v2 (Apache-2.0), converted to

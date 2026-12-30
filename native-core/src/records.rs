@@ -587,7 +587,7 @@ impl AutomixTier {
     /// planner leaves room for the interface and the mixer and the plan lands
     /// a few seconds later, long before the transition it is for.
     pub(crate) fn analysis_duty(self) -> Option<f64> {
-        match self { Self::Efficient => Some(0.2), Self::Balanced => Some(0.25), Self::Performance => Some(0.6) }
+        match self { Self::Efficient => Some(0.2), Self::Balanced => Some(0.4), Self::Performance => Some(0.6) }
     }
     pub(super) fn parse(mode: &str) -> Self {
         match mode {

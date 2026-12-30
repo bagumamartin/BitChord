@@ -438,6 +438,9 @@ extension PlaybackController {
         // Studied while the last song played: nothing heavy is left to do, so
         // the transition is planned, and its place shown, right away.
         let studied = automix && studiedAheadID == nextId
+        // Late enough for a busy opening, early enough that the plan is ready
+        // well before anyone skips to the next song. Longer during a blend.
+        let settledAt: Double = studied ? 3 : smartMixInProgress ? 12 : 8
         let prefs = ResolvePrefs.current()
         // `.utility` is deferrable. The scheduler was holding this until the
         // song was nearly over, so the next download — and the plan that waits
@@ -458,7 +461,7 @@ extension PlaybackController {
                 // artwork all compete too. Let the opening settle first; a
                 // short track or a late queue change skips the wait.
                 try await Self.waitForOpeningToSettle(
-                    engine: engine, settledAt: studied ? 3 : 15, outgoingDuration: outgoingDuration,
+                    engine: engine, settledAt: settledAt, outgoingDuration: outgoingDuration,
                     transitionSeconds: fadeSeconds
                 )
                 // Retry transient next-track preparation failures with backoff
@@ -622,7 +625,7 @@ extension PlaybackController {
                 // ResolveSource returns when the progressive intro is on disk.
                 // Analyze it now against the queued safety overlap, then refresh
                 // the plan as more of either file arrives while the mixer is arming.
-                let quietUntil = Date().addingTimeInterval(studied ? 0 : 4)
+                let quietUntil = Date().addingTimeInterval(studied ? 0 : 2)
                 var attempt = 0
                 var muOutgoingDone = false
                 var muIncomingDone = false
@@ -654,7 +657,7 @@ extension PlaybackController {
                         let remaining = outgoingDuration - engine.positionSeconds()
                         if outgoingDuration <= 0 || remaining < safetyFade + 60 { break }
                         if PageSession.generation() != accountGeneration { return }
-                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
                     }
                     // C's instrumentation: a transition is being armed against
                     // an outgoing track whose analysed tail is unknown. One line
@@ -731,8 +734,11 @@ extension PlaybackController {
                     let allowEffects = self.pacing.allowsEffect(for: transitionPair)
                     let incomingSource = resolved.source
                     let incomingHeaders = resolved.headers
-                    let rawPlan = await AnalysisTurns.take {
-                        engine.planAutomix(
+                    let rawPlan = try await AnalysisTurns.take {
+                        // Skipped past while it waited its turn: the pair
+                        // playing now must not wait for this one's analysis.
+                        try Task.checkCancellation()
+                        return engine.planAutomix(
                             outgoingPath: currentSource,
                             incomingPath: incomingSource,
                             outgoingText: currentText,
