@@ -182,7 +182,6 @@ struct PlaybackPill: View {
     @State private var volumeCloseTask: Task<Void, Never>?
     @State private var volumeOpenTask: Task<Void, Never>?
     @State private var volumeOpenedAt = Date.distantPast
-    @State private var lastAudibleVolume: Double = 0.9
 
     private var macOSPill: some View {
         // Below these widths the right cluster drops the star, then the
@@ -330,6 +329,9 @@ struct PlaybackPill: View {
         .frame(width: controller.hideVolumeBar ? (tight ? 120 : 154) : tight ? (volumeExpanded ? 176 : 154) : 188,
                alignment: .trailing)
         .modifier(MacVolumePane(active: volumeExpanded && !controller.hideVolumeBar))
+        .scrollsVolume(when: volumeExpanded && !controller.hideVolumeBar && !appModel.nowPlayingPresented) {
+            controller.nudgeSliderVolume(by: $0)
+        }
         .contentShape(.rect)
         .onHover { hovering in
             volumeHovering = hovering
@@ -356,7 +358,7 @@ struct PlaybackPill: View {
             } else if Date().timeIntervalSince(volumeOpenedAt) > 0.4 {
                 // A click that lands just as hovering opens the slider meant
                 // to open it, not to mute.
-                toggleMute()
+                controller.toggleMute()
             }
         } label: {
             Image(systemName: speakerIcon)
@@ -369,6 +371,7 @@ struct PlaybackPill: View {
         .buttonStyle(.plain)
         .foregroundStyle(controller.sliderVolume == 0 ? .secondary : .primary)
         .disabled(controller.volumeSliderDisabled)
+        .scrollsVolume(when: !volumeExpanded && !appModel.nowPlayingPresented) { controller.nudgeSliderVolume(by: $0) }
         .help(controller.volumeSliderDisabledReason ?? (volumeExpanded ? muteHelpText : String(localized: "Volume")))
         .accessibilityLabel(volumeExpanded ? muteHelpText : "Volume")
         .accessibilityValue("\(Int(controller.sliderVolume * 100)) percent")
@@ -477,24 +480,6 @@ struct PlaybackPill: View {
         }
         #endif
         return controller.sliderVolume == 0 ? String(localized: "Unmute") : String(localized: "Mute")
-    }
-
-    /// Mute restores the volume the slider sat at before it was muted, so
-    /// unmuting never blasts full scale. While bit-perfect output owns the
-    /// device the DAC's own mute (or its minimum level) is used instead.
-    private func toggleMute() {
-        #if os(macOS)
-        if controller.dacVolumeActive && controller.remoteSpeaker == nil {
-            controller.toggleDacMute()
-            return
-        }
-        #endif
-        if controller.volume > 0 {
-            lastAudibleVolume = controller.volume
-            controller.volume = 0
-        } else {
-            controller.volume = lastAudibleVolume > 0 ? lastAudibleVolume : 0.9
-        }
     }
 
     #endif

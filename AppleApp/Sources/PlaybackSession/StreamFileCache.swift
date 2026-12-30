@@ -49,7 +49,9 @@ actor StreamFileCache {
         let cellular = PlatformSettings.shared.getString(key: "audio_quality_cellular", default: "HIGH")
         let musicOnly = PlatformSettings.shared.getBoolean(key: "prefer_music_only", default: false)
         let codec = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
-        return "\(wifi)|\(cellular)|\(musicOnly)|\(codec)"
+        // Added only when on, so what is already cached stays good without it.
+        let premium = PlatformSettings.shared.getBoolean(key: "youtube_premium_audio", default: false) ? "|premium" : ""
+        return "\(wifi)|\(cellular)|\(musicOnly)|\(codec)\(premium)"
     }
     private func manifestURL(_ path: String) -> URL { URL(fileURLWithPath: path).appendingPathExtension("json") }
     private func hashFile(_ path: String) -> String? {

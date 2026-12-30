@@ -21,7 +21,7 @@ enum PlaylistSuggestions {
     /// Videos are already filtered out by the bridge.
     static func radio(videoId: String) async -> [DetailPageModel.SongPayload] {
         await withCheckedContinuation { continuation in
-            AutoPlayBridge.shared.related(videoId: videoId, callback: AutoPlayAdapter { json, _ in
+            AutoPlayBridge.shared.related(videoId: videoId, followsVideo: false, callback: AutoPlayAdapter { json, _ in
                 guard let json, let data = json.data(using: .utf8),
                       let songs = try? JSONDecoder().decode([RadioSongDTO].self, from: data) else {
                     continuation.resume(returning: [])

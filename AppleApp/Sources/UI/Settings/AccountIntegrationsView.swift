@@ -7,7 +7,6 @@ struct AccountIntegrationsView: View {
     @Environment(AuthController.self) private var auth
     @Binding var loginPresented: Bool
     @Binding var discordPresented: Bool
-    @State private var showingSignOutConfirmation = false
     /// What each service row says, re-read whenever this page comes back.
     @State private var services = ServiceStatus()
 
@@ -27,16 +26,22 @@ struct AccountIntegrationsView: View {
 
             Section("YouTube Music") {
                 if auth.signedIn {
-                    HStack(spacing: 14) {
-                        Avatar(url: auth.accountPhotoUrl, name: auth.accountName ?? "", side: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(auth.accountName ?? String(localized: "Signed In")).font(.headline)
-                            if let email = auth.accountEmail, !email.isEmpty {
-                                Text(email).font(.footnote).foregroundStyle(.secondary)
+                    // The account is its own way in: who else is saved here, and
+                    // signing out, are a page behind it.
+                    PushLink(destination: { ManageAccountsView { loginPresented = true }.settingsPage() }) {
+                        HStack(spacing: 14) {
+                            Avatar(url: auth.accountPhotoUrl, name: auth.accountName ?? "", side: 52)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(auth.accountName ?? String(localized: "Signed In")).font(.headline)
+                                if let email = auth.accountEmail, !email.isEmpty {
+                                    Text(email).font(.footnote).foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Manage Accounts")
                     }
-                    .padding(.vertical, 4)
                     // With one channel there is nothing to choose.
                     if let account = auth.listeningAs, account.profiles.count > 1 {
                         SettingsPicker("Channel", selection: Binding(
@@ -46,8 +51,6 @@ struct AccountIntegrationsView: View {
                             ForEach(account.profiles) { Text($0.name).tag($0.id) }
                         }
                     }
-                    SettingsLink("Manage Accounts") { ManageAccountsView { loginPresented = true } }
-                    Button("Sign Out", role: .destructive) { showingSignOutConfirmation = true }
                 } else {
                     Button("Sign In…") { loginPresented = true }
                 }
@@ -71,16 +74,6 @@ struct AccountIntegrationsView: View {
         .navigationTitle("Accounts")
         .onAppear { services = ServiceStatus() }
         .onChange(of: discordPresented) { _, _ in services = ServiceStatus() }
-        .confirmationDialog(
-            "Sign Out of YouTube Music?",
-            isPresented: $showingSignOutConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Sign Out", role: .destructive, action: auth.signOut)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This also removes the sign-in from iCloud Keychain. Devices that already adopted it may remain signed in.")
-        }
     }
 }
 

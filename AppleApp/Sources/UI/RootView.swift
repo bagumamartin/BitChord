@@ -245,6 +245,10 @@ struct RootView: View {
             macInspector = .lyrics
             appModel.lyricsRevealRequested = false
         }
+        .onChange(of: appModel.lyricsKeyPresses) { _, _ in
+            guard !appModel.nowPlayingPresented else { return }
+            macInspector = macInspector == .lyrics ? nil : .lyrics
+        }
         // A page opened from the player (an artist from the credit line, the
         // album from the title) is pushed on the window's browse stack with
         // the player as the step back: back, or ⌘[, reopens the player rather

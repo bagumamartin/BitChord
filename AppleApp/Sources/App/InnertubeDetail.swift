@@ -220,6 +220,9 @@ struct DetailPageModel: Codable {
             self.isExplicit = isExplicit
         }
 
+        /// A playlist may hold the same song twice.
+        var rowID: String { setVideoId ?? videoId }
+
         func asEntry(fallbackArt: String? = nil) -> QueueEntry {
             QueueEntry.youtube(
                 videoId: videoId, title: title, artist: artist,

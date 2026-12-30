@@ -338,7 +338,7 @@ private struct ArtistCard: View {
                     .frame(height: photoHeight)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .top) {
-                        ArtworkView(url: page.thumbnailUrl, data: nil, side: 460, fill: true)
+                        ArtworkView(url: model.portrait ?? page.thumbnailUrl, data: nil, side: 460, fill: true)
                             .aspectRatio(1, contentMode: .fill)
                     }
                     .clipped()

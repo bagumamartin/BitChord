@@ -315,17 +315,19 @@ struct MacDownloadsButton: View {
 
 // MARK: - Bare-key transport
 
-/// Space plays and pauses, ← and → step the queue — for the whole window, from
-/// wherever the listener is.
+/// Space plays and pauses, ← and → step the queue, and F, M and L are the full
+/// player, mute and lyrics: for the whole window, from wherever the listener is.
 ///
 /// Keep these out of menu key equivalents, which take precedence over text
 /// editing. Also check the native field editor: toolbar text input can still
 /// reach this handler while SwiftUI's content focus is catching up.
 struct MacTransportKeys: ViewModifier {
     let controller: PlaybackController
+    let appModel: AppModel
 
     func body(content: Content) -> some View {
         content
+            .background { MacBareKeys(controller: controller, appModel: appModel) }
             .onKeyPress(.space, phases: .down) { press in
                 guard press.modifiers.isEmpty, !MacKeyboardInput.isEditingText else { return .ignored }
                 controller.togglePlayPause()
@@ -341,6 +343,68 @@ struct MacTransportKeys: ViewModifier {
                 controller.next()
                 return .handled
             }
+    }
+}
+
+/// SwiftUI hands a key press to what has the focus, and after a click on a
+/// button or an empty part of the window nothing has. Then these keys come
+/// from the window itself, as the letters always do.
+private struct MacBareKeys: NSViewRepresentable {
+    let controller: PlaybackController
+    let appModel: AppModel
+
+    func makeNSView(context: Context) -> Catcher { Catcher(controller: controller, appModel: appModel) }
+    func updateNSView(_ view: Catcher, context: Context) {}
+    static func dismantleNSView(_ view: Catcher, coordinator: ()) { view.stop() }
+
+    final class Catcher: NSView {
+        private let controller: PlaybackController
+        private let appModel: AppModel
+        private var monitor: Any?
+
+        init(controller: PlaybackController, appModel: AppModel) {
+            self.controller = controller
+            self.appModel = appModel
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.take(event) == true ? nil : event }
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func take(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, window.attachedSheet == nil,
+                  event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+                  !MacKeyboardInput.isEditingText, !VideoTheaterHost.shared.presented else { return false }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "f": if !event.isARepeat { PlayerKeys.fullPlayer(appModel, controller) }
+            case "m": if !event.isARepeat { controller.toggleMute() }
+            case "l": if !event.isARepeat { PlayerKeys.lyrics(appModel, controller) }
+            default:
+                guard window.firstResponder === window else { return false }
+                switch event.keyCode {
+                case 49: if !event.isARepeat { controller.togglePlayPause() }
+                case 123: controller.previous()
+                case 124: controller.next()
+                default: return false
+                }
+            }
+            return true
+        }
     }
 }
 

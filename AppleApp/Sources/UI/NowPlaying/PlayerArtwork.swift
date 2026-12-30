@@ -50,6 +50,8 @@ struct SleeveArt: View {
     var side: CGFloat
     /// Another shape for the cover to take, which it fills: a music video's.
     var size: CGSize? = nil
+    /// The artist, in the cover's place.
+    var artist: ArtistPhoto? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The square header shows the square motion cover when the provider
@@ -71,8 +73,9 @@ struct SleeveArt: View {
                 url: effectiveCanvasURL,
                 fallbackURL: fallbackURL,
                 identityToken: canvasToken,
-                isPlaying: isPlaying && canvasActive
+                isPlaying: isPlaying && canvasActive && artist?.url == nil
             )
+            if let artist { ArtistPhotoLayer(photo: artist, side: side) }
         }
         .frame(width: side, height: side)
         .scaleEffect(max(shape.width, shape.height) / max(side, 1))
@@ -89,6 +92,39 @@ struct SleeveArt: View {
     }
 
     private var shape: CGSize { size ?? CGSize(width: side, height: side) }
+}
+
+struct ArtistPhoto: Equatable {
+    let name: String
+    let url: String?
+    /// Still being looked up.
+    let waiting: Bool
+}
+
+/// The artist's photo over the cover. Between two songs of one artist it stays
+/// put, rather than showing the cover for as long as the second is looked up.
+private struct ArtistPhotoLayer: View {
+    let photo: ArtistPhoto
+    let side: CGFloat
+    @State private var held: ArtistPhoto?
+
+    private var url: String? {
+        photo.url ?? (photo.waiting && held?.name == photo.name ? held?.url : nil)
+    }
+
+    var body: some View {
+        ZStack {
+            if let url {
+                ArtworkView(url: url, data: nil, side: side, fill: true)
+                    .frame(width: side, height: side)
+                    .clipped()
+                    .id(url)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: url)
+        .onChange(of: photo, initial: true) { _, photo in if photo.url != nil { held = photo } }
+    }
 }
 
 /// The cover in the full-screen player, for a song without a video: at the size

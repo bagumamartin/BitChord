@@ -17,19 +17,22 @@ extension SettingsView {
                 AudioQualityOption.choices(AudioQualityOption.stream)
             }
         }
-        rows.row("YouTube Music Codec", "opus", "aac", "ytm", "format") {
-            SettingsPicker("YouTube Music Codec", selection: $ytmCodecPreference) {
-                Text("Automatic").tag("AUTO")
-                Text("Opus").tag("OPUS")
-                Text("AAC").tag("AAC")
+        rows.row("YouTube Music", "codec", "opus", "aac", "ytm", "format", "premium", "256", "bitrate") {
+            SettingsLink("YouTube Music", value: YouTubeAudio.current(
+                codec: ytmCodecPreference, premium: youtubePremium, signedIn: auth.signedIn
+            ).name) {
+                YouTubeAudioPage(
+                    codec: $ytmCodecPreference, premium: $youtubePremium,
+                    capped: [wifiQuality, cellQuality].contains { $0 == "LOW" || $0 == "MEDIUM" }
+                )
             }
         }
         rows.row("Apply to Current Song", "refresh", "reload", "current track", "quality", when: canReapplyQuality) {
-            Button(qualityAppliedTo == controller.current?.id ? "Applied to Current Song" : "Apply to Current Song") {
+            Button(qualityAppliedTo == qualityToApply ? "Applied to Current Song" : "Apply to Current Song") {
                 controller.applySavedQualityToCurrentTrack()
-                qualityAppliedTo = controller.current?.id
+                qualityAppliedTo = qualityToApply
             }
-            .disabled(qualityAppliedTo == controller.current?.id)
+            .disabled(qualityAppliedTo == qualityToApply)
         }
 
         rows.group("Sound", footer: soundFooter(readout))
@@ -117,6 +120,11 @@ extension SettingsView {
         )
     }
 
+    /// The song with the choices above it, so changing one offers it again.
+    private var qualityToApply: String {
+        [controller.current?.id ?? "", wifiQuality, cellQuality, ytmCodecPreference, "\(youtubePremium)"].joined(separator: "|")
+    }
+
     /// A streamed song can be fetched again at the quality just chosen. A
     /// local file, or anything while offline, has only the copy it has.
     private var canReapplyQuality: Bool {
@@ -130,6 +138,83 @@ extension SettingsView {
         if readout.processingBypass != nil { return "Sound effects are off while output is bit-perfect." }
         if controller.soundMode != "ENHANCED" { return "The equalizer and spatial effect need the Enhanced sound mode." }
         return nil
+    }
+}
+
+/// What YouTube Music is asked for: one question, stored as a codec and a switch.
+enum YouTubeAudio: CaseIterable {
+    case automatic, opus, aac, premium
+
+    static func current(codec: String, premium: Bool, signedIn: Bool) -> YouTubeAudio {
+        // The same rule the stream itself is chosen by.
+        if premium, signedIn, codec != "AAC" { return .premium }
+        switch codec {
+        case "OPUS": return .opus
+        case "AAC": return .aac
+        default: return .automatic
+        }
+    }
+
+    var codec: String {
+        switch self {
+        case .automatic: return "AUTO"
+        case .opus, .premium: return "OPUS"
+        case .aac: return "AAC"
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .automatic: return String(localized: "Automatic")
+        case .opus: return "Opus"
+        case .aac: return "AAC"
+        case .premium: return "Premium"
+        }
+    }
+
+    func detail(signedIn: Bool) -> LocalizedStringKey {
+        switch self {
+        case .automatic: return "The best sound your connection allows"
+        case .opus: return "Always Opus, the format YouTube Music prefers"
+        case .aac: return "Always AAC, for speakers and headphones that play it best"
+        case .premium:
+            return signedIn ? "256 kbps Opus, with a YouTube Premium membership"
+                : "Sign in to an account with YouTube Premium to use this"
+        }
+    }
+}
+
+struct YouTubeAudioPage: View {
+    @Environment(AuthController.self) private var auth
+    @Binding var codec: String
+    @Binding var premium: Bool
+    /// A connection held to Low or Medium has no room for Premium's bitrate.
+    let capped: Bool
+
+    var body: some View {
+        let current = YouTubeAudio.current(codec: codec, premium: premium, signedIn: auth.signedIn)
+        Form {
+            Section {
+                ForEach(YouTubeAudio.allCases, id: \.self) { choice in
+                    let locked = choice == .premium && !auth.signedIn
+                    SettingsChoice(
+                        title: LocalizedStringKey(choice.name), detail: choice.detail(signedIn: auth.signedIn),
+                        selected: current == choice
+                    ) {
+                        codec = choice.codec
+                        premium = choice == .premium
+                    }
+                    .disabled(locked)
+                    .opacity(locked ? 0.5 : 1)
+                }
+            } footer: {
+                if current == .premium, capped {
+                    Text("Premium needs streaming quality set to High or Highest Available.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("YouTube Music")
     }
 }
 

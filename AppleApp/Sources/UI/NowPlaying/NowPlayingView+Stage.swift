@@ -344,10 +344,24 @@ extension NowPlayingView {
                 isPlaying: controller.isPlaying || up,
                 canvasActive: moves,
                 side: side,
-                size: size
+                size: size,
+                artist: artistPhoto
             )
             .modifier(NextArtworkWarmer(next: controller.upNextEntry, side: side))
         }
+    }
+
+    /// On the Mac the cover's place can show who is playing instead.
+    private var artistPhoto: ArtistPhoto? {
+        #if os(macOS)
+        guard showsArtistPhoto, let current = controller.current, SongInfoLoader.supports(current) else { return nil }
+        let known = feed.songId == current.id
+        return ArtistPhoto(
+            name: current.artist, url: known ? feed.portrait : nil, waiting: !known || feed.loadingPortrait
+        )
+        #else
+        return nil
+        #endif
     }
 
     /// The selected content pane, filling the portrait stage or the requested

@@ -15,6 +15,7 @@ import com.metrolist.innertubex.models.YouTubeClient
 import com.music.bitchord.data.DebugLog
 import com.music.bitchord.data.proxy.ProxyHttpClients
 import com.music.bitchord.data.proxy.ProxyRouter
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.YtmCodecPreference
 import io.ktor.client.statement.bodyAsText
 import kotlin.concurrent.atomics.AtomicReference
@@ -291,6 +292,17 @@ internal object UpstreamPlaybackExtractor {
             stream.headers, stream.loudnessDb, stream.mediaMetadata?.durationSeconds?.takeIf { it > 0 },
             stream.profileId)
     }
+
+    /**
+     * Whether to ask as a Premium account, which YouTube serves its 256 kbps
+     * Opus without the proof it wants from everyone else. A budget under that
+     * could not keep it, and AAC has a rung of its own that needs none of this.
+     */
+    internal fun premiumRoute(
+        premium: Boolean, authenticated: Boolean, maxKbps: Int, codec: YtmCodecPreference,
+    ): Boolean = premium && authenticated && maxKbps >= PREMIUM_OPUS_KBPS && codec != YtmCodecPreference.AAC
+
+    private const val PREMIUM_OPUS_KBPS = 256
 
     internal fun withinBudget(bitrateBps: Int?, maxKbps: Int): Boolean {
         if (maxKbps == Int.MAX_VALUE) return true
@@ -723,6 +735,8 @@ internal object UpstreamPlaybackExtractor {
                 wantVideo = false,
                 maxAudioKbps = maxKbps,
                 audioCodecPreference = codecPreference.toVendor(),
+            ).withPremium(
+                premiumRoute(AppSettings.youtubePremiumAudio.value, authenticated, maxKbps, codecPreference),
             ).withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
             excludedClients = excludedProfiles(session.generation, videoId) - CleanVisionClient.PROFILE,
             audioQuality = when {

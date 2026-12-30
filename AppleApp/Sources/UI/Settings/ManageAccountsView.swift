@@ -17,6 +17,7 @@ struct ManageAccountsView: View {
 
     @State private var accountPendingRemoval: AccountSummary?
     @State private var showingRemoveConfirm = false
+    @State private var showingSignOutConfirm = false
     @State private var isRefreshing = false
 
     private var accounts: [AccountSummary] {
@@ -78,6 +79,23 @@ struct ManageAccountsView: View {
                 } label: {
                     Label("Add Account…", systemImage: "person.badge.plus")
                         .foregroundStyle(Color.accentColor)
+                }
+            }
+
+            if auth.signedIn {
+                Section {
+                    // On the dialog's own button, so it opens beside it.
+                    Button("Sign Out", role: .destructive) { showingSignOutConfirm = true }
+                        .confirmationDialog(
+                            "Sign Out of YouTube Music?",
+                            isPresented: $showingSignOutConfirm,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Sign Out", role: .destructive, action: auth.signOut)
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This also removes the sign-in from iCloud Keychain. Devices that already adopted it may remain signed in.")
+                        }
                 }
             }
         }

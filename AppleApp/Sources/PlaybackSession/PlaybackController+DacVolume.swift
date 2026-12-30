@@ -76,6 +76,31 @@ extension PlaybackController {
         return true
     }
 
+    /// A little at a time, from a scroll over the slider.
+    func nudgeSliderVolume(by change: Double) {
+        guard !volumeSliderDisabled else { return }
+        let next = min(max(sliderVolume + change, 0), 1)
+        if next != sliderVolume { sliderVolume = next }
+    }
+
+    /// Mute restores the volume the slider sat at before it was muted, so
+    /// unmuting never blasts full scale. While bit-perfect output owns the
+    /// device the DAC's own mute (or its minimum level) is used instead.
+    func toggleMute() {
+        #if os(macOS)
+        if dacVolumeActive, remoteSpeaker == nil {
+            toggleDacMute()
+            return
+        }
+        #endif
+        if volume > 0 {
+            lastAudibleVolume = volume
+            volume = 0
+        } else {
+            volume = lastAudibleVolume > 0 ? lastAudibleVolume : 0.9
+        }
+    }
+
     /// Remote volume from Connect. Routes to the DAC while bit-perfect is
     /// active on macOS, to the receiver while casting, and to the app's own
     /// gain otherwise.

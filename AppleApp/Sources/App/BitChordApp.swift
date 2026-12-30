@@ -303,9 +303,11 @@ struct BitChordApp: App {
                     DownloadSync.shared.ratingChanged()
                 }
                 #if os(macOS)
-                // Bare Space / ← / → live here rather than in the menu: see
+                // Bare Space, ←, →, F, M and L live here rather than in the menu: see
                 // `MacTransportKeys`.
-                .modifier(MacTransportKeys(controller: controller))
+                .modifier(MacTransportKeys(controller: controller, appModel: appModel))
+                #else
+                .modifier(HardwareKeys(controller: controller, appModel: appModel))
                 #endif
                 .onOpenURL { url in
                     if SettingsDeepLink.handle(url) {
@@ -541,6 +543,8 @@ final class AppModel {
     /// so holding ⌘U does not keep re-toggling.
     var queueRevealRequested = false
     var lyricsRevealRequested = false
+    /// Counts presses of the L key, which puts the lyrics away again too.
+    var lyricsKeyPresses = 0
     var themeMode = PlatformSettings.shared.getString(key: "theme_mode", default: "dark")
     var appLanguage = PlatformSettings.shared.getString(key: "app_language", default: "")
     var pinLimitAlert = false

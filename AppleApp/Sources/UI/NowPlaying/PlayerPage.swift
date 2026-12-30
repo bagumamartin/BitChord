@@ -11,6 +11,8 @@ final class PlayerScroll {
     private(set) var offset: CGFloat = 0
     /// Under way, so the cards below are wanted.
     private(set) var started = false
+    /// The first card is in view, which is where what comes up now belongs.
+    private(set) var reading = false
     /// The play controls have wholly left the top, and the bar stands in for
     /// them. Never the two at once.
     private(set) var folded = false
@@ -32,6 +34,9 @@ final class PlayerScroll {
         let near = min(y, Self.reach)
         if near != offset { offset = near }
         if (y > 4) != started { started = y > 4 }
+        // Two places to cross, so that resting on one does not flicker.
+        let reads = y > (reading ? 16 : 40)
+        if reads != reading { reading = reads }
     }
 
     func controls(gone: Bool) {
@@ -139,10 +144,19 @@ extension NowPlayingView {
         .onChange(of: pane) { _, pane in
             if pane != .main { side = nil }
         }
-        .onChange(of: FeedRequest(song: controller.current?.id, wanted: pageScroll.started), initial: true) { _, request in
+        .onChange(of: FeedRequest(song: controller.current?.id, wanted: pageScroll.started || wantsArtist), initial: true) { _, request in
             guard request.wanted, let current = controller.current else { return }
             feed.want(current, signedIn: auth.signedIn)
         }
+    }
+
+    /// The photo in the cover's place is the one the cards beneath use.
+    private var wantsArtist: Bool {
+        #if os(macOS)
+        showsArtistPhoto
+        #else
+        false
+        #endif
     }
 
     /// The queue without leaving the page: a sheet on a phone, and beside the
@@ -162,9 +176,10 @@ extension NowPlayingView {
         }
     }
 
-    /// The card that has come up, if this pane has one to show.
+    /// The card that has come up, if this pane has one to show. Once the page
+    /// is under way the same card leads it, and twice is once too many.
     var peeking: PlayerCard? {
-        pane == .main && hasFeed && pageScroll.showsLead ? pageScroll.lead : nil
+        pane == .main && hasFeed && pageScroll.showsLead && !pageScroll.reading ? pageScroll.lead : nil
     }
 
     /// Over the player's pill, so that nothing has to move for it.
@@ -429,10 +444,10 @@ private struct PeekPill: View {
                 title: next.artist.isEmpty ? next.title : "\(next.title) · \(next.artist)"
             )
         case .artist:
-            return Look(picture: model.artist?.thumbnailUrl, round: true, caption: String(localized: "About the artist"), title: artist)
+            return Look(picture: model.portrait ?? model.artist?.thumbnailUrl, round: true, caption: String(localized: "About the artist"), title: artist)
         case .together:
             guard let together = model.together else { return nil }
-            return Look(picture: model.artist?.thumbnailUrl, round: true, caption: String(localized: "You and \(artist)"), title: together.length)
+            return Look(picture: model.portrait ?? model.artist?.thumbnailUrl, round: true, caption: String(localized: "You and \(artist)"), title: together.length)
         case .videos:
             guard let video = model.videos?.items.first else { return nil }
             return Look(picture: video.thumbnailUrl, wide: true, caption: String(localized: "Music Videos"), title: video.title)

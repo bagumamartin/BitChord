@@ -146,6 +146,10 @@ final class PlayerFeedModel {
     private(set) var hands: Hands?
     private(set) var together: ListeningStore.Together?
     private(set) var loadingArtist = false
+    /// The artist's own picture. YouTube's is whatever the channel wears, which
+    /// can be a record's cover; Apple's is a portrait, where it has one.
+    private(set) var portrait: String?
+    private(set) var loadingPortrait = false
     private(set) var loadingMakers = false
     struct Hands: Equatable {
         let person: GeniusSong.Person
@@ -231,12 +235,16 @@ final class PlayerFeedModel {
         year = nil
         guard SongInfoLoader.supports(entry) else {
             artist = nil
+            portrait = nil
+            loadingPortrait = false
             loadingArtist = false
             loadingMakers = false
             return
         }
         let byline = CreditedArtists.split(entry.artist, primaryArtistId: entry.artistId)
         artist = nil
+        portrait = nil
+        loadingPortrait = true
         loadingArtist = true
         loadingMakers = true
 
@@ -247,6 +255,7 @@ final class PlayerFeedModel {
         guard current(entry) else { return }
         artist = page
         loadingArtist = false
+        Task { await findPortrait(page, for: entry) }
         let history = ListeningStore.shared.together(with: byline.first?.name ?? entry.artist, songId: entry.videoId)
         // Below this it is not much of a story.
         together = history.plays >= 5 && history.seconds >= 600 ? history : nil
@@ -306,6 +315,23 @@ final class PlayerFeedModel {
         guard songId == entry.id else { return false }
         if Task.isCancelled { songId = nil; return false }
         return true
+    }
+
+    /// On its own, as nothing else waits for it.
+    private func findPortrait(_ page: DetailPageModel?, for entry: QueueEntry) async {
+        var art: AppleArtistArt?
+        if let page {
+            art = await AppleArtistArtRepository.shared.cached(page.browseId)
+            if art == nil, !NetworkQuality.shared.constrained {
+                let releases = page.sections.flatMap(\.items).filter { $0.browseId?.hasPrefix("MPRE") == true }
+                art = await AppleArtistArtRepository.shared.art(
+                    browseId: page.browseId, name: page.title, titles: page.songs.map(\.title) + releases.map(\.title)
+                )
+            }
+        }
+        guard songId == entry.id else { return }
+        portrait = art?.hero.url(width: 1200, format: "jpg") ?? page?.thumbnailUrl
+        loadingPortrait = false
     }
 
     private static func artistPage(_ credit: ArtistCredit?) async -> DetailPageModel? {

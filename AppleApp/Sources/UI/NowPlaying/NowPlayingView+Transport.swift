@@ -190,6 +190,7 @@ extension NowPlayingView {
                 .frame(width: 16, height: 16, alignment: hugsGlyphs ? .trailing : .center)
                 .playerGlyph()
         }
+        .scrollsVolume { controller.nudgeSliderVolume(by: $0) }
         .leftToRightAlways()
         .accessibilityElement()
         .accessibilityLabel("Volume")

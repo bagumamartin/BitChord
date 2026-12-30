@@ -5,6 +5,7 @@ import com.music.bitchord.data.http.ProbeResult
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.http.RawHttpBytes
 import com.music.bitchord.data.proxy.ProxyHttpClients
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.YtmCodecPreference
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -42,7 +43,8 @@ object StreamResolver {
         codecPreference: YtmCodecPreference = YtmCodecPreference.AUTO,
     ): ResolvedStream? {
         val generation = Innertube.sessionGeneration
-        val key = "$generation|$videoId|$maxKbps|$codecPreference"
+        // The Premium route gets other links than the ordinary one.
+        val key = "$generation|$videoId|$maxKbps|$codecPreference|${AppSettings.youtubePremiumAudio.value}"
         recent.snapshot()[key]?.takeIf { it.at.elapsedNow() < RECENT_TTL }?.let { return it.stream }
         botCheckedUntil.load()?.takeIf { it.hasNotPassedNow() }?.let { throw BotCheckException(signedIn = Innertube.cookie != null) }
         val failureKey = if (maxKbps == Int.MAX_VALUE) videoId else "$videoId|$maxKbps"

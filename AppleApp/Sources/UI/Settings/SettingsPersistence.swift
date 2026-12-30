@@ -63,6 +63,7 @@ struct SettingsQualityPersist: ViewModifier {
     @Binding var wifiQuality: String
     @Binding var cellQuality: String
     @Binding var ytmCodecPreference: String
+    @Binding var youtubePremium: Bool
     @Binding var downloadQuality: String
     @Binding var wifiOnlyDownloads: Bool
     @Binding var outputPcm: String
@@ -77,6 +78,7 @@ struct SettingsQualityPersist: ViewModifier {
             .onChange(of: wifiQuality) { _, value in AppSettings.shared.setAudioQualityWifi(value: value) }
             .onChange(of: cellQuality) { _, value in AppSettings.shared.setAudioQualityCellular(value: value) }
             .onChange(of: ytmCodecPreference) { _, value in AppSettings.shared.setYtmCodecPreference(value: value) }
+            .onChange(of: youtubePremium) { _, value in AppSettings.shared.setYoutubePremiumAudio(value: value) }
             .onChange(of: downloadQuality) { _, value in AppSettings.shared.setDownloadQuality(value: value) }
             .onChange(of: wifiOnlyDownloads) { _, value in
                 AppSettings.shared.setWifiOnlyDownloads(value: value)

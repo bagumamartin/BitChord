@@ -41,6 +41,11 @@ struct DetailView: View {
     @AppStorage("disable_artist_video") private var artistVideoOff = false
     @State private var aboutExpanded = false
     @State private var filter = ""
+    @State private var sort = TrackSort.playlist
+    /// The whole playlist in the chosen order; nil while it is in its own.
+    @State private var sortedSongs: [DetailPageModel.SongPayload]?
+    /// The rest of a long playlist is being read, to be put in order with it.
+    @State private var sorting = false
     /// Owned-playlist reordering. A real mode with a control, not a forced
     /// `.active` — see `NowPlayingView.UpNextPane`.
     ///
@@ -171,9 +176,11 @@ struct DetailView: View {
             page = nil; continuation = nil; headerArt = nil; headerColors = nil; heroPhoto = nil
             appleArt = nil; titleLogo = nil
             saving = false; subscribing = false; subscriptionOverride = nil
+            sort = .playlist; sortedSongs = nil
             pinned = PlaylistPinning.pinnedIds().contains(browseId)
             await load()
         }
+        .task(id: SortRequest(sort: sort, page: pageRequestID, songs: page?.songs.count ?? 0)) { await arrange() }
         .onAppear { mirrorPlaybackContext() }
         .onChange(of: controller.playbackContextRevision) { _, _ in mirrorPlaybackContext() }
         .task(id: signatureLookupKey) {
@@ -716,14 +723,14 @@ struct DetailView: View {
                 ShufflePill {
                     playContext(page, shuffled: true)
                 }
-                PlayPill(iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
+                PlayPill(iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(listID)) {
                     playContext(page)
                 }
             } else {
                 CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle")) {
                     playContext(page, shuffled: true)
                 }
-                PlayPill(iconOnly: true, isPlaying: controller.isPlaybackContextPlaying(browseId)) {
+                PlayPill(iconOnly: true, isPlaying: controller.isPlaybackContextPlaying(listID)) {
                     playContext(page)
                 }
             }
@@ -752,25 +759,100 @@ struct DetailView: View {
                 }
             }
 
+            // A phone's row is full; there it is in the menu beside this.
+            if isWide, canSort(page) {
+                CircleMenuButton(
+                    label: String(localized: "Sort"), icon: "arrow.up.arrow.down",
+                    busy: sorting, activeColor: sort == .playlist ? nil : tint.accent
+                ) { sortPicker }
+            }
+
             releaseMoreMenu(page)
         }
         .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    /// Only a playlist: an album's running order is part of it.
+    private func canSort(_ page: DetailPageModel) -> Bool {
+        kind(of: page) == .playlist && !isDevice && (page.songs.count > 1 || hasMoreSongs)
+    }
+
+    private var sortPicker: some View {
+        Picker("Sort by", selection: $sort) {
+            ForEach(TrackSort.allCases) { Text($0.rawValue.localizedLabel).tag($0) }
+        }
+        // The menu it is in already says what it is for.
+        .pickerStyle(.inline)
+        .labelsHidden()
+    }
+
+    /// The songs as they are shown and played.
+    private func arranged(_ page: DetailPageModel) -> [DetailPageModel.SongPayload] {
+        sortedSongs ?? page.songs
+    }
+
+    /// What this list plays as. In another order it is a list of its own: the
+    /// player keeps the one it is playing, and this page follows that.
+    private var listID: String { sortedSongs == nil ? browseId : "\(browseId)#\(sort.rawValue)" }
+
+    private struct SortRequest: Hashable {
+        let sort: TrackSort
+        let page: UUID
+        let songs: Int
+    }
+
+    /// Puts the playlist in the chosen order, reading the rest of a long one
+    /// first: the first page sorted would be neither its start nor its end.
+    private func arrange() async {
+        guard sort != .playlist, let page, canSort(page) else {
+            sortedSongs = nil
+            return
+        }
+        let request = pageRequestID
+        let generation = PageSession.generation()
+        var songs = page.songs
+        var known = Set(songs.map(\.videoId))
+        var token = continuation
+        sorting = token?.isEmpty == false
+        defer { if !Task.isCancelled { sorting = false } }
+        while let next = token, !next.isEmpty {
+            do {
+                let extra = try await InnertubeDetail.shared.more(token: next)
+                guard !Task.isCancelled, request == pageRequestID, generation == PageSession.generation() else { return }
+                let additions = extra.songs.filter { known.insert($0.videoId).inserted }
+                songs += additions
+                token = extra.continuation == next || additions.isEmpty ? nil : extra.continuation
+            } catch {
+                guard !Task.isCancelled, request == pageRequestID else { return }
+                toast.show(String(localized: "Couldn't load \(page.title)"), kind: .failure)
+                sort = .playlist
+                return
+            }
+        }
+        withAnimation(.easeInOut(duration: 0.2)) { sortedSongs = sort.applied(to: songs) }
+        // The page has them all now, unless the player is the one filling it.
+        if songs.count > page.songs.count, !controller.ownsPlaybackContextWindow(browseId), var whole = self.page {
+            whole.songs = songs
+            whole.continuation = nil
+            continuation = nil
+            self.page = whole
+        }
     }
 
     /// Plays or pauses this page as a context, with the current shuffle state.
     private func playContext(_ page: DetailPageModel, shuffled: Bool = false) {
         let entries = isDevice
             ? deviceTracks.map(QueueEntry.from)
-            : page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) }
+            : arranged(page).map { toEntry($0, fallbackArt: fallbackArt(page)) }
         if shuffled {
             controller.play(
-                entries, context: page.title, contextID: browseId,
+                entries, context: page.title, contextID: listID,
                 shuffleRequested: true, shuffleStart: true,
                 boundedContext: true, continuationToken: handoffContinuation(page)
             )
         } else {
             controller.togglePlaybackContext(
-                entries, title: page.title, contextID: browseId,
+                entries, title: page.title, contextID: listID,
                 shuffleRequested: controller.shuffleEnabled,
                 continuationToken: handoffContinuation(page)
             )
@@ -786,17 +868,21 @@ struct DetailView: View {
     private func releaseMoreMenu(_ page: DetailPageModel) -> some View {
         CircleMenuButton(label: String(localized: "More actions")) {
             Button("Play Next") {
-                controller.playNext(page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) })
+                controller.playNext(arranged(page).map { toEntry($0, fallbackArt: fallbackArt(page)) })
                 toast.queueNotice(String(localized: "Playing next: \(page.title)"))
             }
             .disabled(page.songs.isEmpty)
             Button("Add to Queue") {
-                for entry in page.songs.map({ toEntry($0, fallbackArt: fallbackArt(page)) }) {
+                let songs = arranged(page)
+                for entry in songs.map({ toEntry($0, fallbackArt: fallbackArt(page)) }) {
                     controller.addToQueue(entry)
                 }
-                toast.queueNotice(String(localized: "Added \(page.songs.count) tracks to the queue"))
+                toast.queueNotice(String(localized: "Added \(songs.count) tracks to the queue"))
             }
             .disabled(page.songs.isEmpty)
+            if !isWide, canSort(page) {
+                Menu("Sort by", systemImage: "arrow.up.arrow.down") { sortPicker }
+            }
             if auth.signedIn, !page.songs.isEmpty,
                kind(of: page) == .album || kind(of: page) == .playlist {
                 Button("Add to Playlist…", systemImage: "music.note.list") {
@@ -823,6 +909,7 @@ struct DetailView: View {
                 // list reorders by click-to-move and needs no door to it.
                 #if os(iOS)
                 Button("Reorder Songs") {
+                    sort = .playlist
                     editMode = .active
                 }
                 .disabled(page.songs.isEmpty)
@@ -1303,10 +1390,11 @@ struct DetailView: View {
     @ViewBuilder
     private func trackList(_ page: DetailPageModel, width: CGFloat) -> some View {
         let fallback = page.thumbnailUrl
-        let songs = page.songs.filter {
+        let all = arranged(page)
+        let songs = all.filter {
             filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) || $0.artist.localizedCaseInsensitiveContains(filter)
         }
-        let owned = page.playlistOwned == true && filter.isEmpty
+        let owned = page.playlistOwned == true && filter.isEmpty && sortedSongs == nil
 
         if isDevice {
             deviceSongList
@@ -1380,14 +1468,14 @@ struct DetailView: View {
                 .rowKeyboardNavigation(ids: songs.map { toEntry($0, fallbackArt: fallback).id })
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(songs.enumerated()), id: \.element.videoId) { index, song in
+                    ForEach(Array(songs.enumerated()), id: \.element.rowID) { index, song in
                         SongRow(
                             entry: toEntry(song, fallbackArt: fallback),
                             play: {
                                 controller.play(
-                                    page.songs.map { toEntry($0, fallbackArt: fallback) },
-                                    at: page.songs.firstIndex(where: { $0.videoId == song.videoId }) ?? index,
-                                    context: page.title, contextID: browseId,
+                                    all.map { toEntry($0, fallbackArt: fallback) },
+                                    at: all.firstIndex(where: { $0.rowID == song.rowID }) ?? index,
+                                    context: page.title, contextID: listID,
                                     shuffleRequested: controller.shuffleEnabled,
                                     boundedContext: true, continuationToken: handoffContinuation(page)
                                 )
@@ -1398,7 +1486,7 @@ struct DetailView: View {
                             playlistOwned: page.playlistOwned == true
                         )
                         .onAppear {
-                            if song.videoId == songs.last?.videoId {
+                            if sortedSongs == nil, song.videoId == songs.last?.videoId {
                                 requestMoreIfNeeded()
                             }
                         }
@@ -1889,7 +1977,8 @@ struct DetailView: View {
         loadMoreTask?.cancel()
         loadMoreTask = nil
         loadingMore = false
-        return continuation
+        // Sorted, the list already has all of it.
+        return sortedSongs == nil ? continuation : nil
     }
 
     private func mirrorPlaybackContext() {
@@ -2333,7 +2422,11 @@ private struct ShufflePill: View {
 
 private struct CircleMenuButton<Content: View>: View {
     let label: String
+    var icon = "ellipsis"
     var size: CGFloat = 46
+    var busy = false
+    /// Filled with it while the menu's choice is not the usual one.
+    var activeColor: Color?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -2341,11 +2434,15 @@ private struct CircleMenuButton<Content: View>: View {
             content()
         } label: {
             Circle()
-                .fill(Color.primary.opacity(0.12))
+                .fill(activeColor ?? Color.primary.opacity(0.12))
                 .overlay {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.primary)
+                    if busy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(activeColor == nil ? Color.primary : .white)
+                    }
                 }
                 .frame(width: size, height: size)
         }

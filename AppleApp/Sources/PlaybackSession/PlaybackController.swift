@@ -257,6 +257,9 @@ final class PlaybackController {
         }
     }
 
+    /// Where unmuting goes back to.
+    @ObservationIgnored var lastAudibleVolume = 0.9
+
     /// The amplitude a slider position stands for.
     ///
     /// Linear amplitude put half the slider at only −6 dB, so most of its travel

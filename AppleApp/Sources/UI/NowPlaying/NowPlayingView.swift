@@ -68,6 +68,9 @@ struct NowPlayingView: View {
     /// The same switch as Settings ▸ Playback ▸ Show Music Videos, flipped
     /// from the pill while the track plays.
     @AppStorage("show_music_videos") var showMusicVideos = false
+    #if os(macOS)
+    @AppStorage("player_shows_artist") var showsArtistPhoto = false
+    #endif
     /// The one sung line under the title. Off leaves the player to the
     /// artwork, credits and controls; the lyrics pane is untouched.
     @AppStorage("player_lyric_line") private var playerLyricLineEnabled = true
@@ -242,6 +245,11 @@ struct NowPlayingView: View {
                 else { withAnimation(.easeInOut(duration: 0.2)) { pane = .lyrics } }
                 appModel.lyricsRevealRequested = false
             }
+        }
+        .onChange(of: appModel.lyricsKeyPresses) { _, _ in
+            guard appModel.nowPlayingPresented else { return }
+            if pane == .main, pageScroll.folded { openBeside(.lyrics); return }
+            withAnimation(motionReduced ? nil : .easeInOut(duration: 0.2)) { pane = pane == .lyrics ? .main : .lyrics }
         }
         .onChange(of: pane) { _, value in
             PlatformSettings.shared.putString(key: "last_player_screen", value: value.persistedValue)

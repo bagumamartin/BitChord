@@ -48,6 +48,7 @@ struct SettingsView: View {
     @AppStorage(BackgroundAnalysisMode.key) var backgroundAnalysisMode = BackgroundAnalysisMode.cachedOnly.rawValue
     @AppStorage("lock_screen_animated_artwork") var lockScreenAnimatedArtwork = true
     @State var ytmCodecPreference = PlatformSettings.shared.getString(key: "ytm_codec_preference", default: "AUTO")
+    @State var youtubePremium = PlatformSettings.shared.getBoolean(key: "youtube_premium_audio", default: false)
     @State var downloadQuality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
     @State var wifiOnlyDownloads = PlatformSettings.shared.getBoolean(key: "wifi_only_downloads", default: true)
     @State var nerdStats = PlatformSettings.shared.getBoolean(key: "show_nerd_stats", default: false)
@@ -258,6 +259,7 @@ struct SettingsView: View {
             wifiQuality: $wifiQuality,
             cellQuality: $cellQuality,
             ytmCodecPreference: $ytmCodecPreference,
+            youtubePremium: $youtubePremium,
             downloadQuality: $downloadQuality,
             wifiOnlyDownloads: $wifiOnlyDownloads,
             outputPcm: $outputPcm,

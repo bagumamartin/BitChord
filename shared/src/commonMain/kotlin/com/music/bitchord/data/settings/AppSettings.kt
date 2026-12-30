@@ -255,6 +255,18 @@ object AppSettings {
         settings.putString("ytm_codec_preference", pref.name)
     }
 
+    /**
+     * The listener's word that the signed-in account has YouTube Premium.
+     * Asked, not detected: YouTube does not say so in anything the app reads.
+     * Off by default, because without Premium the direct route is refused.
+     */
+    private val _youtubePremiumAudio = MutableStateFlow(settings.getBoolean("youtube_premium_audio", false))
+    val youtubePremiumAudio: StateFlow<Boolean> = _youtubePremiumAudio.asStateFlow()
+    fun setYoutubePremiumAudio(value: Boolean) {
+        _youtubePremiumAudio.value = value
+        settings.putBoolean("youtube_premium_audio", value)
+    }
+
     private val _wifiOnlyDownloads = MutableStateFlow(settings.getBoolean("wifi_only_downloads", true))
     val wifiOnlyDownloads: StateFlow<Boolean> = _wifiOnlyDownloads.asStateFlow()
     fun setWifiOnlyDownloads(value: Boolean) {
@@ -1331,7 +1343,7 @@ object AppSettings {
         val keys = listOf(
             "crossfade_seconds", "smart_fade_enabled", "spatial_audio", "autoplay",
             "skip_silence", "trim_edge_silence", "skip_non_music", "playback_speed", "audio_quality_wifi", "audio_quality_cellular",
-            "download_quality", "ytm_codec_preference", "wifi_only_downloads", "show_nerd_stats", "animated_canvas",
+            "download_quality", "ytm_codec_preference", "youtube_premium_audio", "wifi_only_downloads", "show_nerd_stats", "animated_canvas",
             "canvas_over_cellular", "prioritize_spotify_canvas", "theme_mode", "reduce_dynamic_blur", "reduce_animation",
             "full_bleed_artwork", "synced_lyrics", "dolby_atmos", "lyrics_blur", "translation_language", "convert_video_to_audio", "swipe_to_play_next",
             "dont_repeat_suggestions", "hide_volume_bar", "lyrics_sources", "lyrics_source_order",
@@ -1411,6 +1423,7 @@ object AppSettings {
                 "audio_quality_cellular" -> setAudioQualityCellular(value)
                 "download_quality" -> setDownloadQuality(value)
                 "ytm_codec_preference" -> setYtmCodecPreference(value)
+                "youtube_premium_audio" -> setYoutubePremiumAudio(value.toBoolean())
                 "wifi_only_downloads" -> setWifiOnlyDownloads(value.toBoolean())
                 "show_nerd_stats" -> setShowNerdStats(value.toBoolean())
                 "animated_canvas" -> setAnimatedCanvas(value.toBoolean())
