@@ -225,7 +225,7 @@ final class AutomixModelStore {
     private(set) var autoUpdateNotice: AutoUpdateNotice?
 
     private var autoUpdatingIDs: Set<ModelID> = []
-    private var autoUpdateSucceeded = false
+    private var autoUpdateFailed = false
     private var autoUpdateFreedBytes: Int64 = 0
 
     func clearAutoUpdateNotice() {
@@ -753,12 +753,17 @@ final class AutomixModelStore {
     func updateOutdated() {
         guard AutomixModelsPolicy.allowMetered else { return }
         let outdated = ModelID.everyCase.filter {
-            if case .outdated = status(of: $0) { return true }
-            return false
+            switch status(of: $0) {
+            case .outdated: return true
+            // An update cut short by a quit or a dropped connection. A first
+            // download that was paused stays with the listener.
+            case .paused: return hasOlderGraph($0)
+            default: return false
+            }
         }
         guard !outdated.isEmpty else { return }
         autoUpdatingIDs.formUnion(outdated)
-        autoUpdateSucceeded = false
+        autoUpdateFailed = false
         autoUpdateFreedBytes = 0
         autoUpdateNotice = .updating(autoUpdatingIDs.count)
         for id in outdated {
@@ -766,18 +771,35 @@ final class AutomixModelStore {
         }
     }
 
+    /// Whether an earlier build of this model is installed and in use.
+    private func hasOlderGraph(_ id: ModelID) -> Bool {
+        if isUsingPreviousGraph(id) { return true }
+        // Turning word timing off cancels its download, so it is not resumed
+        // until it is wanted again.
+        return id == .lyrics
+            && LyricModelFile.wanted
+            && FileManager.default.fileExists(atPath: lyricsCompiled.path)
+    }
+
+    /// Nobody is watching an automatic update to press Try Again, so a dropped
+    /// connection is retried from the bytes already kept.
+    private func retryAutoUpdate(_ id: ModelID, allowMetered: Bool) async {
+        for delay in [5, 30, 120] {
+            guard autoUpdatingIDs.contains(id), case .failed = status(of: id),
+                  sizeOnDisk(of: spec(id).fileName + ".part") > 0 else { return }
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, AutomixModelsPolicy.allowMetered else { return }
+            await download(id, allowMetered: allowMetered)
+        }
+    }
+
     private func finishAutoUpdate(_ id: ModelID) {
         guard autoUpdatingIDs.remove(id) != nil else { return }
-        if status(of: id).isInstalled {
-            autoUpdateSucceeded = true
-        }
+        if !status(of: id).isInstalled { autoUpdateFailed = true }
         if autoUpdatingIDs.isEmpty {
-            if autoUpdateSucceeded {
-                autoUpdateNotice = .completed(autoUpdateFreedBytes)
-            } else {
-                autoUpdateNotice = nil
-            }
-            autoUpdateSucceeded = false
+            // "Updated" only when every model is; the rest resume next launch.
+            autoUpdateNotice = autoUpdateFailed ? nil : .completed(autoUpdateFreedBytes)
+            autoUpdateFailed = false
             autoUpdateFreedBytes = 0
         }
     }
@@ -785,10 +807,16 @@ final class AutomixModelStore {
     /// Download in the background, cancelable through ``cancel(_:)``.
     func start(_ id: ModelID, allowMetered: Bool) {
         guard !status(of: id).isBusy, !status(of: id).isInstalled else { return }
+        if case .failed = status(of: id) {
+            // Try Again, while an automatic retry is still waiting its turn.
+            cancel(id)
+        }
         guard tasks[id] == nil else { return }
         tasks[id] = Task { [weak self] in
             await self?.download(id, allowMetered: allowMetered)
-            self?.tasks[id] = nil
+            await self?.retryAutoUpdate(id, allowMetered: allowMetered)
+            // A cancelled task may already have been replaced by a new one.
+            if !Task.isCancelled { self?.tasks[id] = nil }
             self?.finishAutoUpdate(id)
         }
     }
