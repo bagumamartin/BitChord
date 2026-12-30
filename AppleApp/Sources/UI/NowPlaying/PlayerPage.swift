@@ -57,10 +57,15 @@ final class PlayerScroll {
     }
 }
 
-/// Moves with the page although it is drawn behind or over it.
+/// Moves with the page although it is drawn behind it. It is gone by the time
+/// it stops following: its edges would stay across the cards otherwise.
 struct FollowsPlayerScroll: ViewModifier {
     let scroll: PlayerScroll
-    func body(content: Content) -> some View { content.offset(y: -scroll.offset) }
+    func body(content: Content) -> some View {
+        content
+            .offset(y: -scroll.offset)
+            .opacity(min(1, max(0, (PlayerScroll.reach - 10 - scroll.offset) / 120)))
+    }
 }
 
 /// Comes up as the cover it hides leaves its place.

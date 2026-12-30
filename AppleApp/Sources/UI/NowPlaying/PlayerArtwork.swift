@@ -431,7 +431,13 @@ struct FullArtworkBlurBackdrop: View {
     @Environment(PlaybackController.self) private var controller: PlaybackController?
     @State private var blend = ArtworkBlendModel()
 
+    @Environment(\.scenePhase) private var scenePhase
+
     private struct Cover { let key: String; let image: PlatformImage }
+
+    /// Nothing is blurred in the background, so a song that began there is
+    /// asked for again once the player can be seen.
+    private struct Request: Equatable { let key: String?; let visible: Bool }
 
     /// Starts from the blur already made for this cover, so opening a pane is
     /// one cross-fade and not a dark frame followed by another.
@@ -485,11 +491,12 @@ struct FullArtworkBlurBackdrop: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: cover != nil)
         }
-        .task(id: entry.map(Self.cacheKey)) {
+        .task(id: Request(key: entry.map(Self.cacheKey), visible: scenePhase != .background)) {
             guard let entry else {
                 cover = nil
                 return
             }
+            guard cover?.key != Self.cacheKey(entry) else { return }
             let prepared = await PlayerArtworkBlurCache.image(
                 key: Self.cacheKey(entry),
                 url: entry.thumbnailUrl,
