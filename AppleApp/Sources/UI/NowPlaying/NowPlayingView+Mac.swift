@@ -194,20 +194,6 @@ extension NowPlayingView {
             MacFullScreenButton()
                 .buttonStyle(MacBarButtonStyle())
 
-            // Only while the cover it changes is in sight.
-            if !pageScroll.folded, let current = controller.current, SongInfoLoader.supports(current) {
-                Button { showsArtistPhoto.toggle() } label: {
-                    Image(systemName: showsArtistPhoto ? "person.fill" : "person")
-                        .font(.system(size: 13, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(MacBarButtonStyle())
-                .help(showsArtistPhoto ? "Show Artwork" : "Show Artist Photo")
-                .accessibilityLabel("Show Artist Photo")
-                .accessibilityAddTraits(showsArtistPhoto ? .isSelected : [])
-                .transition(.opacity)
-            }
-
             Spacer(minLength: 12)
 
             if !controller.hideVolumeBar {

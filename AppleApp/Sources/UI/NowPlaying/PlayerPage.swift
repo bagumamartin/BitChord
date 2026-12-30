@@ -123,6 +123,9 @@ extension NowPlayingView {
                 }
             }
         }
+        #if os(macOS)
+        .background { NoTitleStrip() }
+        #endif
         .background { PeekWatch(scroll: pageScroll, model: feed, signedIn: auth.signedIn) }
         .onChange(of: scrolls, initial: true) { _, scrolls in pageScroll.open = scrolls }
         .onChange(of: whole - clear, initial: true) { _, y in pageScroll.firstCard = y }
@@ -253,6 +256,62 @@ private struct SoftTopEdge: ViewModifier {
 }
 
 #if os(macOS)
+/// The strip AppKit lays over the top of a scroll view under the titlebar. It is
+/// hidden for the page, but comes back whenever the window loses the focus or
+/// the pointer is over the titlebar, and it blurs what is beneath the player:
+/// the library's rows, in a dark bar. The system replaces it as it likes, so it
+/// is looked for each time, just before the window is drawn.
+private struct NoTitleStrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> Finder { Finder() }
+    func updateNSView(_ view: Finder, context: Context) {}
+    static func dismantleNSView(_ view: Finder, coordinator: ()) { view.stop() }
+
+    final class Finder: NSView {
+        private static let strip: AnyClass? = NSClassFromString("NSScrollPocket")
+        private var observer: CFRunLoopObserver?
+        private weak var page: NSScrollView?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil, Self.strip != nil else { return }
+            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.hide() }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            self.observer = observer
+        }
+
+        func stop() {
+            if let observer { CFRunLoopObserverInvalidate(observer) }
+            observer = nil
+        }
+
+        private func hide() {
+            if page?.window == nil { page = findPage() }
+            guard let page, let strip = Self.strip else { return }
+            for view in page.subviews where !view.isHidden && view.isKind(of: strip) { view.isHidden = true }
+        }
+
+        /// The scroll view this lies behind: the nearest one, going outwards,
+        /// that covers the same place.
+        private func findPage() -> NSScrollView? {
+            let place = convert(bounds, to: nil)
+            var around = superview
+            while let view = around {
+                for beside in view.subviews {
+                    let found = beside as? NSScrollView ?? beside.subviews.lazy.compactMap { $0 as? NSScrollView }.first
+                    if let found, found.convert(found.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(place) { return found }
+                }
+                around = view.superview
+            }
+            return nil
+        }
+    }
+}
+
 /// Where the window has its titlebar, a press on SwiftUI's own view starts to
 /// move the window and never reaches the control. A view that says it does not
 /// move the window gets its clicks.

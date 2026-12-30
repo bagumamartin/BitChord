@@ -230,6 +230,7 @@ struct NowPlayingMorePopover: View {
     @Environment(ToastCenter.self) private var toast
 
     @State private var sleepExpanded = false
+    @AppStorage("player_shows_artist") private var showsArtistPhoto = false
 
     var body: some View {
         let _ = LikeStore.shared.epoch
@@ -368,6 +369,12 @@ struct NowPlayingMorePopover: View {
                 Divider().padding(.vertical, 4)
 
                 // Player tools.
+                if SongInfoLoader.supports(entry) {
+                    popoverRow(
+                        showsArtistPhoto ? "Show Artwork" : "Show Artist Photo",
+                        systemImage: showsArtistPhoto ? "photo" : "person.crop.square"
+                    ) { showsArtistPhoto.toggle() }
+                }
                 if controller.bestPartMs != nil, entry.id == controller.current?.id {
                     popoverRow("Skip to Best Part", systemImage: "forward.end") {
                         controller.skipToBestPart()
