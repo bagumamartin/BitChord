@@ -14,6 +14,7 @@ root = Path(sys.argv[1])
 queue = (root / "AppleApp/Sources/PlaybackSession/PlaybackController+Queue.swift").read_text()
 controller = (root / "AppleApp/Sources/PlaybackSession/PlaybackController.swift").read_text()
 upnext = (root / "AppleApp/Sources/UI/NowPlaying/UpNextPane.swift").read_text()
+pill = (root / "AppleApp/Sources/UI/NowPlaying/QueueActionsPill.swift").read_text()
 policy = (root / "AppleApp/Sources/PlaybackSession/PlaybackQueuePolicy.swift").read_text()
 selection = (root / "AppleApp/Sources/PlaybackSession/QueueSelectionState.swift").read_text()
 undo = (root / "AppleApp/Sources/PlaybackSession/QueueUndoManager.swift").read_text()
@@ -21,7 +22,7 @@ mac_shell = (root / "AppleApp/Sources/UI/MacShell.swift").read_text()
 now_playing = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView.swift").read_text()
 layouts = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView+Layouts.swift").read_text()
 stage = (root / "AppleApp/Sources/UI/NowPlaying/NowPlayingView+Stage.swift").read_text()
-row = upnext.split("private func queueListRow", 1)[1].split("private var allQueueRows", 1)[0]
+row = upnext.split("private func queueListRow", 1)[1].split("private var filteredHistoryRows", 1)[0]
 menus = (root / "AppleApp/Sources/UI/ActionMenus.swift").read_text()
 
 checks = {
@@ -40,7 +41,7 @@ checks = {
     "undo manager validates queue unchanged": "currentQueue == edit.afterQueue" in undo,
     "UpNextPane has a Select button": 'Button("Select")' in upnext,
     "UpNextPane shows selection count in header": '"Selected \\(selectedCount)"' in upnext,
-    "UpNextPane has a selection action bar": "selectionActionBar" in upnext,
+    "Picked songs get their actions from the queue pill": "QueueActionsPill(floating: true)" in upnext and "private var selectionActions" in pill,
     "UpNextPane has an undo notice bar": "undoNoticeBar" in upnext,
     "UpNextPane section headers have add-all-to-playlist": "music.note.list" in upnext,
     "UpNextPane has no section subtitle": "autoplayExplanation" not in upnext and "explanation:" not in upnext,
@@ -113,13 +114,13 @@ checks = {
         and 'Button("Remove")' in row
     ),
     "UpNextPane uses the shared playlist picker": (
-        "appModel.playlistPicker = PlaylistPickerRequest(" in upnext
+        "appModel.playlistPicker = PlaylistPickerRequest(" in pill
         and "QueuePlaylistPickerSheet" not in upnext
         and "QueuePlaylistPickerRequest" not in upnext
     ),
-    "Queue addEntriesToPlaylist extracts videoIds for the shared picker": (
-        "entries.compactMap { $0.videoId }" in upnext
-        and "PlaylistPickerRequest(videoIds: videoIds" in upnext
+    "Queue addToPlaylist extracts videoIds for the shared picker": (
+        "entries.compactMap { $0.videoId }" in pill
+        and "PlaylistPickerRequest(videoIds: videoIds" in pill
     ),
     "Shared picker creates a playlist with all songs in ActionMenus": all(k in menus for k in [
         'Section("New playlist")', 'private func createPlaylist()', 'LibraryActions.createPlaylist',
@@ -129,11 +130,16 @@ checks = {
     "UpNextPane disables reorder during selection": ".moveDisabled(selectionActive)" in upnext,
     "UpNextPane disables swipe deletion during selection": ".deleteDisabled(selectionActive)" in upnext,
     "Queue rows stay interactive during selection": ".disabled(selectionActive)" not in upnext,
-    "Header Add opens the bulk picker instead of Clear": (
-        'Button("Add")' in upnext
-        and 'addEntriesToPlaylist(allQueueRows.map(\\.entry))' in upnext
-        and 'Button("Clear")' not in upnext
-        and 'showsClearButton' not in upnext
+    "The queue pill saves, clears with undo and hosts the sleep timer": (
+        'QueueActions.listed(controller, history: showHistory)' in pill
+        and 'clearUpcomingWithUndo()' in pill
+        and 'SleepTimerOptions()' in pill
+        and 'Button("Add")' not in upnext
+    ),
+    "Clear stops the list behind the queue, and undo starts it again": (
+        "contextCleared = true" in queue
+        and "if edit.stoppedContext { contextCleared = false }" in queue
+        and "!contextCleared" in queue
     ),
     "Row remove uses undo variant": "removeQueueItemWithUndo" in upnext,
     "Escape exits selection mode": "selectionActive" in upnext and "queueSelection.clear()" in upnext,

@@ -77,8 +77,8 @@ extension NowPlayingView {
     }
 
     /// Below-volume pill, pane-reactive on every layout that carries one:
-    /// the queue-modes pill (shuffle · repeat · AutoPlay · AutoMix) in the
-    /// queue pane, output/party everywhere else. One definition so the
+    /// what can be done to the queue in the queue pane, output/party
+    /// everywhere else. One definition so the
     /// portrait deck, compact landscape and desktop columns cannot disagree
     /// about which pill a pane shows — the desktop column used to hardcode
     /// the output pill, which is why pane toggles never changed anything on
@@ -86,7 +86,7 @@ extension NowPlayingView {
     var actionRowPill: some View {
         Group {
             if pane == .queue {
-                queueModesPill
+                QueueActionsPill()
             } else {
                 outputPartyPill
             }
@@ -112,11 +112,6 @@ extension NowPlayingView {
                         pane = pane == .lyrics ? .main : .lyrics
                     }
                     Spacer(minLength: 0)
-                    // The queue pane swaps the output/party pill for the
-                    // queue-modes pill (shuffle · repeat · AutoPlay · AutoMix).
-                    // This is the pill's only home, and it is per platform and
-                    // pane alike: iPad used to be excluded here, which is why its
-                    // queue pane showed output controls instead of these.
                     actionRowPill
                     Spacer(minLength: 0)
                     queueActionGlyph
@@ -359,79 +354,6 @@ extension NowPlayingView {
 #else
         pane == .lyrics ? 52 : 64
 #endif
-    }
-
-    /// The phone queue keeps its established shuffle/repeat/AutoPlay pill.
-    /// iPad and desktop show these modes with the queue itself instead.
-    var queueModesPill: some View {
-        HStack(spacing: 0) {
-            Button {
-                Haptics.play(controller.shuffleEnabled ? .toggleOff : .toggleOn)
-                controller.toggleShuffleSayingSo()
-            } label: {
-                Image(systemName: "shuffle")
-                    .scaledFont(size: 20, weight: .regular)
-                    .foregroundStyle(controller.shuffleEnabled ? Theme.accent : .white.opacity(0.75))
-                    .frame(width: 52, height: 44)
-                    .background(controller.shuffleEnabled ? .white.opacity(0.14) : .clear)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(controller.shuffleEnabled ? "Shuffle on" : "Shuffle off")
-
-            pillDivider
-
-            Button {
-                Haptics.play(.select)
-                // Inside a spring animation so the repeat glyph's replace
-                // transition plays smoothly as the mode cycles off → all → one.
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.cycleRepeatSayingSo() }
-            } label: {
-                Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
-                    .scaledFont(size: 20, weight: .regular)
-                    .foregroundStyle(controller.repeatMode == .off ? .white.opacity(0.75) : Theme.accent)
-                    .frame(width: 52, height: 44)
-                    .background(controller.repeatMode == .off ? .clear : .white.opacity(0.14))
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(repeatLabel)
-
-            pillDivider
-
-            Button {
-                Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
-                controller.toggleAutoplaySayingSo()
-            } label: {
-                Image(systemName: "infinity")
-                    .scaledFont(size: 20, weight: .regular)
-                    .foregroundStyle(controller.autoplayEnabled ? Theme.accent : .white.opacity(0.75))
-                    .frame(width: 52, height: 44)
-                    .background(controller.autoplayEnabled ? .white.opacity(0.14) : .clear)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(controller.autoplayEnabled ? "AutoPlay on" : "AutoPlay off")
-
-            pillDivider
-
-            // AutoMix is the fourth and last slot, at the right end of the pill.
-            Button {
-                Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.toggleAutomixSayingSo() }
-            } label: {
-                AutomixGlyph(size: 20)
-                    .foregroundStyle(controller.automixEnabled ? Theme.accent : .white.opacity(0.75))
-                    .frame(width: 52, height: 44)
-                    .background(controller.automixEnabled ? .white.opacity(0.14) : .clear)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(controller.automixEnabled ? "AutoMix on" : "AutoMix off")
-            .help(controller.automixEnabled
-                ? "AutoMix blends the end of one track into the next"
-                : "AutoMix off, tracks change at the end")
-        }
-        .background(.white.opacity(0.12))
-        .clipShape(Capsule())
-        .accessibilityElement(children: .contain)
     }
 
     private var pillDivider: some View {

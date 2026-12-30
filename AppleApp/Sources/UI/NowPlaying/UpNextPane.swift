@@ -18,7 +18,15 @@ struct UpNextPane: View {
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
 
+    /// The queue's action pill in the player around this pane.
+    enum Pill {
+        case shown, hidden
+        /// No player around it: the Mac's side panel.
+        case absent
+    }
+
     var onOpenLyrics: () -> Void = {}
+    var pill = Pill.absent
     var collapsesPlaybackDeckOnScroll = false
     var onRevealPlaybackControls: () -> Void = {}
     var onHidePlaybackControls: () -> Void = {}
@@ -29,7 +37,7 @@ struct UpNextPane: View {
     @FocusState private var queueSearchFocused: Bool
     /// Cancels a pending focus hop when the pill folds again mid-animation.
     @State private var queueSearchGeneration = 0
-    @State private var historyExpanded = false
+    @State private var historyExpanded = true
     @State private var manualExpanded = true
     @State private var contextExpanded = true
     @State private var autoplayExpanded = true
@@ -40,7 +48,7 @@ struct UpNextPane: View {
     @State private var selectedCount = 0
 
     /// The queue list, one layout on every platform: the current-track header,
-    /// playback pills, "Queue" with its search pill and Add, then source-labelled
+    /// playback pills, "Queue" with its search pill and Select, then source-labelled
     /// user, context and AutoPlay sections with trailing drag handles. Removal
     /// stays available through swipe and the row menu, as upstream does.
     @ViewBuilder
@@ -70,28 +78,36 @@ struct UpNextPane: View {
                 .padding(.bottom, Self.queueStackSpacing)
             playbackControlPills
                 .padding(.bottom, Self.queueStackSpacing)
-            // "Queue" with its search pill and Add on one row, every
+            // "Queue" with its search pill and Select on one row, every
             // platform. The pill morphs into the field in place rather than
             // opening a second row, so the list below never moves.
             HStack(alignment: .center, spacing: Self.headerSpacing) {
-                if selectionActive {
-                    Text("Selected \(selectedCount)")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
-                } else {
-                    Text("Queue")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
+                VStack(alignment: .leading, spacing: 1) {
+                    Group {
+                        if selectionActive {
+                            Text("Selected \(selectedCount)")
+                        } else {
+                            Text("Queue")
+                        }
+                    }
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.white)
+                    if let summary = upcomingText {
+                        Text(summary)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .contentTransition(.numericText())
+                    }
                 }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
                 Spacer(minLength: 0)
                     .layoutPriority(-1)
                 if selectionActive {
                     Button("Select All") {
-                        controller.queueSelection.selectAll(keys: allRows.map { $0.selectionKey })
+                        // Only what the search leaves on screen.
+                        let shown = fHistory + fManual + fContext + fAutoplay
+                        controller.queueSelection.selectAll(keys: shown.map(\.selectionKey))
                     }
                     .buttonStyle(.plain)
                     .font(.callout.weight(.semibold))
@@ -118,17 +134,8 @@ struct UpNextPane: View {
                         .foregroundStyle(Color.accentColor)
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(2)
-                        Button("Add") {
-                            addEntriesToPlaylist(allRows.map(\.entry))
-                        }
-                        .buttonStyle(.plain)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
-                        .help("Add all to playlist")
-                        .accessibilityLabel("Add all \(allRows.count) to playlist")
                     }
+                    if pill == .absent { QueueActionsMenu() }
                 }
             }
             .padding(.horizontal, 24)
@@ -232,6 +239,8 @@ struct UpNextPane: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    // The last rows can be brought out from under the floating pill.
+                    .contentMargins(.bottom, floatsPill ? 64 : 0, for: .scrollContent)
                     // Keep the primary heading fully opaque. Only the bottom
                     // edge fades; a top mask clips the title and can composite
                     // the List against a black band on iOS.
@@ -269,8 +278,30 @@ struct UpNextPane: View {
                         }
                     }
                     .onChange(of: showQueueHistory) { _, enabled in
-                        guard enabled else { return }
-                        withAnimation { proxy.scrollTo("queueUpcomingAnchor", anchor: .top) }
+                        guard enabled else {
+                            // Without this the list stays part-way down, where
+                            // the history left it.
+                            let first: PlaybackController.QueueSection? =
+                                !manual.isEmpty ? .manual : !context.isEmpty ? .context : .autoplay
+                            withAnimation { proxy.scrollTo(first, anchor: .top) }
+                            return
+                        }
+                        historyExpanded = true
+                        // Asked for, so it comes into view: the songs just
+                        // played sit right above the first of what is next.
+                        let next = (manual + context + autoplay).prefix(2).last
+                        Task { @MainActor in
+                            await Task.yield()
+                            func reveal() {
+                                if let next { proxy.scrollTo(next.id, anchor: .bottom) }
+                                else { proxy.scrollTo("queueUpcomingAnchor", anchor: .bottom) }
+                            }
+                            withAnimation { reveal() }
+                            // The list guesses the height of rows it has not
+                            // drawn, so a long history lands short the first time.
+                            try? await Task.sleep(for: .milliseconds(400))
+                            withAnimation { reveal() }
+                        }
                     }
                 }
             }
@@ -331,12 +362,15 @@ struct UpNextPane: View {
                 if let notice = controller.queueUndoManager.notice {
                     undoNoticeBar(notice)
                 }
-                if selectionActive {
-                    selectionActionBar
+                if floatsPill {
+                    QueueActionsPill(floating: true)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 8)
+            .animation(.easeInOut(duration: 0.22), value: floatsPill)
+            .animation(.easeInOut(duration: 0.22), value: controller.queueUndoManager.notice)
         }
     }
 
@@ -358,50 +392,19 @@ struct UpNextPane: View {
             .onEnded { _ in playbackDeckScrollTracker.reset() }
     }
 
-    // MARK: - Selection action bar
+    /// Songs are being picked and the player's own pill isn't on screen.
+    private var floatsPill: Bool { selectionActive && pill != .shown }
 
-    /// The bottom bar shown in selection mode: Add to Playlist, Remove, Cancel.
-    /// Mirrors upstream's `QueueSelectionBar`.
-    private var selectionActionBar: some View {
-        let selectedRows = allQueueRows.filter { controller.queueSelection.isSelected(key: $0.selectionKey) }
-        let hasSelection = !selectedRows.isEmpty
-        return HStack(spacing: 12) {
-            Button {
-                let entries = selectedRows.map { $0.entry }
-                addEntriesToPlaylist(entries)
-                controller.queueSelection.clear()
-            } label: {
-                Label("Playlist", systemImage: "plus")
-                    .font(.callout.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(!hasSelection || controller.queueSelection.busy)
-
-            Button {
-                let indices = IndexSet(selectedRows.map { $0.index })
-                controller.queueSelection.busy = true
-                controller.removeQueueEntriesWithUndo(at: indices)
-                controller.queueSelection.busy = false
-                controller.queueSelection.clear()
-            } label: {
-                Label("Remove", systemImage: "trash")
-                    .font(.callout.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .tint(.red)
-            .disabled(!hasSelection || controller.queueSelection.busy)
-
-            Button("Cancel") {
-                controller.queueSelection.clear()
-            }
-            .buttonStyle(.bordered)
-            .disabled(controller.queueSelection.busy)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    /// "9 songs · 31 min" still to come.
+    private var upcomingText: String? {
+        let upcoming = controller.upcomingSummary
+        guard upcoming.count > 0 else { return nil }
+        let songs = upcoming.more
+            ? String(localized: "\(upcoming.count)+ songs")
+            : String(localized: "\(upcoming.count) songs")
+        guard let seconds = upcoming.seconds else { return songs }
+        let time = Duration.seconds(max(60, seconds)).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+        return "\(songs) · \(time)"
     }
 
     // MARK: - Undo notice
@@ -426,17 +429,6 @@ struct UpNextPane: View {
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: Capsule())
         .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-
-    // MARK: - Section actions
-
-    /// Opens the shared playlist picker for a set of queue entries. Used by the
-    /// header's Add action, selection bar, and section headers' Add all.
-    private func addEntriesToPlaylist(_ entries: [QueueEntry]) {
-        let videoIds = entries.compactMap { $0.videoId }
-        guard !videoIds.isEmpty else { return }
-        let title = entries.count == 1 ? entries[0].title : ""
-        appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: title)
     }
 
     /// Keeps the history-to-upcoming scroll boundary without rendering a
@@ -626,8 +618,6 @@ struct UpNextPane: View {
         .disabled(selectionActive && controller.queueSelection.busy)
     }
 
-    private var allQueueRows: [QueueRow] { historyRows + manualUpcoming + contextUpcoming + autoplayUpcoming }
-
     private var filteredHistoryRows: [QueueRow] { filtered(historyRows) }
     private var filteredManualUpcoming: [QueueRow] { filtered(manualUpcoming) }
     private var filteredContextUpcoming: [QueueRow] { filtered(contextUpcoming) }
@@ -658,9 +648,8 @@ struct UpNextPane: View {
     /// a horizontal row above the queue header. Each is an equal-width capsule
     /// that fills with the accent color when its mode is active, matching the
     /// dark Now Playing glass aesthetic. Tapping fires a haptic and toggles
-    /// the corresponding PlaybackController state. Uses the same four symbols
-    /// as the Now Playing queue-modes pill: `shuffle`, `repeat`/`repeat.1`,
-    /// `infinity`, and the shared `AutomixGlyph`.
+    /// the corresponding PlaybackController state. This is their single
+    /// home; the player's pill beside it holds what is done to the queue.
     private var playbackControlPills: some View {
         HStack(spacing: 8) {
             // Shuffle
@@ -764,7 +753,7 @@ struct UpNextPane: View {
         }
     }
 
-    /// The queue search control, between "Queue" and Add on every platform.
+    /// The queue search control, between "Queue" and Select on every platform.
     ///
     /// Collapsed it is the magnifier button; tapped, the same pill morphs into
     /// the field in place, growing leftwards into the header's spare room — the
@@ -868,7 +857,7 @@ struct UpNextPane: View {
 
     /// Headers and rows share explicit gutters and zero List side insets. On
     /// iOS the trailing glyph is aligned to the frame's trailing edge inside
-    /// the same 24 pt gutter as Add, aligning visible ink rather than touch
+    /// the same 24 pt gutter as Select, aligning visible ink rather than touch
     /// frames. Mac keeps its established centered-frame metrics.
     private static let queueContentLeadingGutter: CGFloat = 24
     #if os(iOS)
@@ -913,7 +902,7 @@ struct UpNextPane: View {
                 // section is empty.
                 if !selectionActive, let section, count > 0 {
                     Button {
-                        addEntriesToPlaylist(controller.entries(in: section))
+                        QueueActions.addToPlaylist(controller.entries(in: section), appModel)
                     } label: {
                         Image(systemName: "music.note.list")
                             .font(.callout.weight(.medium))
@@ -933,6 +922,7 @@ struct UpNextPane: View {
         .listRowSeparator(.hidden)
         // Top spacing belongs only to the row insets; adding content padding too doubles the gap.
         .listRowInsets(EdgeInsets(top: topPadding, leading: 0, bottom: 6, trailing: 0))
+        .id(section)
         .accessibilityLabel("\(accessibilityTitle), \(count) tracks, \(expanded.wrappedValue ? String(localized: "expanded") : String(localized: "collapsed"))")
     }
 

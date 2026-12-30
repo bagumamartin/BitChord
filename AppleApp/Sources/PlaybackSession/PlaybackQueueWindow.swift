@@ -4,6 +4,8 @@ import Foundation
 enum PlaybackQueueWindow {
     static let windowAhead = 25
     static let lowWater = 12
+    /// Played songs kept behind the current one, for the queue's history.
+    static let playedKept = 50
 
     /// Keep one prior row for Previous, the selected row, and no more than the
     /// configured number of upcoming rows.

@@ -394,6 +394,8 @@ extension NowPlayingView {
         case .queue:
             UpNextPane(
                 onOpenLyrics: { pane = .lyrics },
+                // The deck it sits in steps aside while songs are picked.
+                pill: !collapsesQueueDeck || queuePlaybackDeckVisible ? .shown : .hidden,
                 collapsesPlaybackDeckOnScroll: collapsesQueueDeck,
                 onRevealPlaybackControls: {
                     guard !controller.queueSelection.active else { return }

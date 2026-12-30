@@ -62,6 +62,7 @@ extension PlaybackController {
         contextContinuationTask = nil
         contextWindowGeneration &+= 1
         contextWindowInstalling = true
+        contextCleared = false
         let materialized: [QueueEntry]
         let materializedIndex: Int
         if boundedContext, contextID != nil {
@@ -152,7 +153,7 @@ extension PlaybackController {
     /// Keeps a detail-page context rolling forward without putting the entire
     /// fetched catalogue page into the active playback queue.
     func maintainContextWindow() {
-        guard !contextWindowInstalling, contextWindowGeneration > 0,
+        guard !contextWindowInstalling, !contextCleared, contextWindowGeneration > 0,
               playbackContextID != nil, !playbackContextEntries.isEmpty else { return }
         trimPlayedContextPrefix()
         let upcoming = max(0, queue.count - playingIndex - 1)
@@ -177,8 +178,8 @@ extension PlaybackController {
     }
 
     private func trimPlayedContextPrefix() {
-        guard repeatMode != .all, playingIndex > 1 else { return }
-        let removeCount = playingIndex - 1
+        guard repeatMode != .all, playingIndex > PlaybackQueueWindow.playedKept else { return }
+        let removeCount = playingIndex - PlaybackQueueWindow.playedKept
         let removedContextRows = queue.prefix(removeCount).filter { $0.contextOrder != nil }.count
         contextWindowInstalling = true
         queue.removeFirst(removeCount)
@@ -439,8 +440,9 @@ extension PlaybackController {
             contextID: playbackContextID, contextTitle: playbackContext,
             contextEntries: playbackContextEntries,
             orderedContextEntries: contextWindowEntries,
-            contextContinuation: playbackContextContinuation,
-            contextCursor: contextWindowCursor,
+            // Saved as a finished list, so a relaunch doesn't refill it.
+            contextContinuation: contextCleared ? nil : playbackContextContinuation,
+            contextCursor: contextCleared ? contextWindowEntries.count : contextWindowCursor,
             contextBaseIndex: contextWindowBaseIndex
         )
     }
@@ -462,6 +464,7 @@ extension PlaybackController {
         contextContinuationTask = nil
         contextWindowGeneration &+= 1
         contextWindowInstalling = true
+        contextCleared = false
         playbackContextEntries = snap.contextEntries
         contextWindowEntries = snap.orderedContextEntries
         // A restored Spotify pending sentinel is not a real continuation
@@ -721,22 +724,69 @@ extension PlaybackController {
         persistSession()
         syncEngineQueueNext()
 
-        let removedCount = adjusted.count
+        return recordQueueUndo(
+            before: beforeQueue, index: beforePlayingIndex, position: beforePosition,
+            message: adjusted.count == 1
+                ? String(localized: "Removed \(beforeQueue[adjusted.first!].title)")
+                : String(localized: "Removed \(adjusted.count) songs")
+        )
+    }
+
+    /// Moves the picked songs to right after the current one, in their order.
+    /// A song from the history is played again rather than moved.
+    @discardableResult
+    func playNextWithUndo(at indices: IndexSet) -> String? {
+        noteLocalIntent()
+        let picked = indices.filter { $0 != playingIndex && queue.indices.contains($0) }
+        guard !picked.isEmpty, queue.indices.contains(playingIndex) else { return nil }
+
+        let beforeQueue = queue
+        let beforePosition = position
+
+        let moved = picked.map { index -> QueueEntry in
+            var entry = queue[index]
+            entry.contextOrder = nil
+            entry.fromAutoplay = false
+            return entry
+        }
+        let ids = Set(moved.map(\.id))
+        // As `playNext`: a suggestion of the same song gives way to this one.
+        let leaving = queue.indices.filter {
+            $0 > playingIndex && (picked.contains($0) || (queue[$0].fromAutoplay && ids.contains(queue[$0].id)))
+        }
+        var edited = queue
+        edited.remove(atOffsets: IndexSet(leaving))
+        edited.insert(contentsOf: moved, at: playingIndex + 1)
+        queue = edited
+        queueEditRevision &+= 1
+        persistSession()
+        syncEngineQueueNext()
+
+        return recordQueueUndo(
+            before: beforeQueue, index: playingIndex, position: beforePosition,
+            message: moved.count == 1
+                ? String(localized: "Playing next: \(moved[0].title)")
+                : String(localized: "Playing next: \(moved.count) songs")
+        )
+    }
+
+    private func recordQueueUndo(
+        before: [QueueEntry], index: Int, position: Double, message: String,
+        stoppedContext: Bool = false, window: TimeInterval = QueueUndoManager.undoWindow
+    ) -> String {
         let token = UUID().uuidString
-        let edit = QueueUndoEdit(
+        queueUndoManager.record(QueueUndoEdit(
             token: token,
-            beforeQueue: beforeQueue,
-            beforePlayingIndex: beforePlayingIndex,
-            beforePosition: beforePosition,
+            beforeQueue: before,
+            beforePlayingIndex: index,
+            beforePosition: position,
             removedCurrent: false,
             afterQueue: queue,
             afterPlayingIndex: playingIndex,
-            expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
-            message: removedCount == 1
-                ? String(localized: "Removed \(beforeQueue[adjusted.first!].title)")
-                : String(localized: "Removed \(removedCount) songs")
-        )
-        queueUndoManager.record(edit)
+            expiresAt: Date().addingTimeInterval(window),
+            message: message,
+            stoppedContext: stoppedContext
+        ))
         return token
     }
 
@@ -746,40 +796,35 @@ extension PlaybackController {
         removeQueueEntriesWithUndo(at: IndexSet(integer: index))
     }
 
-    /// Clears everything after the current track, with undo. Upstream's
-    /// `clearUserQueueWithUndo` only clears the user-queued section; here the
-    /// manual + autoplay tail is cleared together, matching the existing
-    /// `clearUpcoming` semantics this wraps.
+    /// Clears everything after the current track, with undo. Upstream clears
+    /// only the listener's own additions; here every section goes, and the list
+    /// being played stops rolling in, or the next song would bring it back.
+    /// AutoPlay, when on, still finds something once the current song ends.
     @discardableResult
     func clearUpcomingWithUndo() -> String? {
         noteLocalIntent()
         guard playingIndex + 1 < queue.count else { return nil }
 
         let beforeQueue = queue
-        let beforePlayingIndex = playingIndex
         let beforePosition = position
+        let stoppedContext = !contextCleared
 
         let removed = queue[(playingIndex + 1)...]
         removed.forEach { QualityUpgrade.forget($0.id) }
+        contextCleared = true
+        // Set aside by repeat-all; ending the repeat would put them back.
+        repeatAllStash = []
+        repeatAllStashSeed = nil
         queue.removeSubrange((playingIndex + 1)...)
         queueEditRevision &+= 1
         persistSession()
         syncEngineQueueNext()
 
-        let token = UUID().uuidString
-        let edit = QueueUndoEdit(
-            token: token,
-            beforeQueue: beforeQueue,
-            beforePlayingIndex: beforePlayingIndex,
-            beforePosition: beforePosition,
-            removedCurrent: false,
-            afterQueue: queue,
-            afterPlayingIndex: playingIndex,
-            expiresAt: Date().addingTimeInterval(QueueUndoManager.undoWindow),
-            message: String(localized: "Queue cleared")
+        return recordQueueUndo(
+            before: beforeQueue, index: playingIndex, position: beforePosition,
+            message: String(localized: "Queue cleared"),
+            stoppedContext: stoppedContext, window: QueueUndoManager.clearUndoWindow
         )
-        queueUndoManager.record(edit)
-        return token
     }
 
     /// Restores the queue to its state before the edit identified by `token`.
@@ -794,6 +839,7 @@ extension PlaybackController {
 
         noteLocalIntent()
         let savedPosition = position
+        if edit.stoppedContext { contextCleared = false }
         queue = edit.beforeQueue
         playingIndex = edit.beforePlayingIndex
         queueEditRevision &+= 1
@@ -830,6 +876,26 @@ extension PlaybackController {
     func selectionKey(forQueueIndex index: Int) -> String {
         guard queue.indices.contains(index) else { return "" }
         return "\(queue[index].id)#\(index)"
+    }
+
+    /// The picked rows, in queue order.
+    var selectedQueueIndices: IndexSet {
+        IndexSet(queue.indices.filter { queueSelection.isSelected(key: selectionKey(forQueueIndex: $0)) })
+    }
+
+    /// How much is still to come: the songs in the queue and the rest of the
+    /// list behind them. `more` when that list has pages not fetched yet, and
+    /// no time then or when any song's length is unknown.
+    var upcomingSummary: (count: Int, seconds: Double?, more: Bool) {
+        var entries = Array(queue.dropFirst(playingIndex + 1))
+        var more = false
+        if !contextCleared, playbackContextID != nil {
+            entries += contextWindowEntries.dropFirst(contextWindowCursor)
+            more = playbackContextContinuation?.isEmpty == false
+        }
+        let lengths = entries.map(\.durationSeconds)
+        let known = !more && lengths.allSatisfy { $0 > 0 }
+        return (entries.count, known ? lengths.reduce(0, +) : nil, more)
     }
 
     /// All selection keys currently valid in the queue, for pruning stale

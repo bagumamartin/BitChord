@@ -125,7 +125,7 @@ extension PlaybackController {
               // pending: recommendations must not insert ahead of tracks the
               // feeder has not released yet. The sentinel is only ever set for
               // Spotify contexts, so other contexts are unaffected.
-              playbackContextContinuation != SpotifyPlaybackPolicy.pendingContinuationSentinel
+              contextCleared || playbackContextContinuation != SpotifyPlaybackPolicy.pendingContinuationSentinel
         else { return nil }
         return .init(
             source: "yt:\(id)", index: playingIndex, playbackGeneration: playGeneration,

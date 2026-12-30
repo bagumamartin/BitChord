@@ -1422,19 +1422,34 @@ struct PlaylistPickerView: View {
     }
 }
 
+/// The choices, for any menu headed by the sleep timer.
+struct SleepTimerOptions: View {
+    @Environment(PlaybackController.self) private var controller
+
+    var body: some View {
+        ForEach([15, 30, 45, 60], id: \.self) { minutes in
+            Button(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))) {
+                controller.startSleepSayingSo(minutes: minutes)
+            }
+        }
+        Button("Stop after this track", systemImage: controller.sleepAfterTrack ? "checkmark" : "stop.circle") {
+            controller.startSleepAfterTrackSayingSo()
+        }
+        if controller.sleepDeadline != nil || controller.sleepAfterTrack {
+            Divider()
+            Button("Cancel timer", systemImage: "xmark.circle", role: .destructive) {
+                controller.cancelSleepSayingSo()
+            }
+        }
+    }
+}
+
 struct SleepTimerMenu: View {
     @Environment(PlaybackController.self) private var controller
 
     var body: some View {
         Menu {
-            Button("Sleep 15 min") { controller.startSleepSayingSo(minutes: 15) }
-            Button("Sleep 30 min") { controller.startSleepSayingSo(minutes: 30) }
-            Button("Sleep 45 min") { controller.startSleepSayingSo(minutes: 45) }
-            Button("Sleep 60 min") { controller.startSleepSayingSo(minutes: 60) }
-            Button("Stop after this track") { controller.startSleepAfterTrackSayingSo() }
-            if controller.sleepTimerStatus != nil {
-                Button("Cancel timer", role: .destructive) { controller.cancelSleepSayingSo() }
-            }
+            SleepTimerOptions()
         } label: {
             if let status = controller.sleepTimerStatus {
                 Label("Sleep timer · \(status)", systemImage: "moon.zzz")

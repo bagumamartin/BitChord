@@ -121,6 +121,7 @@ extension PlaybackController {
         contextContinuationTask?.cancel()
         contextContinuationTask = nil
         contextWindowGeneration &+= 1
+        contextCleared = false
         playbackContextEntries = []
         contextWindowEntries = []
         playbackContextContinuation = nil

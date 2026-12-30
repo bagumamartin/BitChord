@@ -102,16 +102,6 @@ extension PlaybackController {
         loadCurrent(index)
     }
 
-    func clearUpcoming() {
-        guard playingIndex + 1 < queue.count else { return }
-        let removed = queue[(playingIndex + 1)...]
-        removed.forEach { QualityUpgrade.forget($0.id) }
-        queue.removeSubrange((playingIndex + 1)...)
-        queueEditRevision &+= 1
-        persistSession()
-        syncEngineQueueNext()
-    }
-
     func toggleAutoplay() {
         autoplayEnabled.toggle()
         AppSettings.shared.setAutoplay(value: autoplayEnabled)

@@ -177,6 +177,9 @@ final class PlaybackController {
     @ObservationIgnored var contextWindowCursor = 0
     @ObservationIgnored var contextWindowBaseIndex = 0
     @ObservationIgnored var contextWindowInstalling = false
+    /// The listener cleared what was coming up. The rest of the list is kept,
+    /// for Undo, but no longer rolls into the queue.
+    @ObservationIgnored var contextCleared = false
     @ObservationIgnored var contextWindowGeneration: UInt64 = 0
     @ObservationIgnored var contextContinuationTask: Task<Void, Never>?
     var queue: [QueueEntry] = [] {

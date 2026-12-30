@@ -823,7 +823,7 @@ struct PlaybackPill: View {
             }
             Button("Clear Up Next", role: .destructive) {
                 Haptics.play(.tap)
-                controller.clearUpcoming()
+                controller.clearUpcomingWithUndo()
             }
         }
 

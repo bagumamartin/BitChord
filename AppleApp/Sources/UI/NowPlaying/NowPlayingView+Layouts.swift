@@ -306,7 +306,7 @@ extension NowPlayingView {
                     }
                     #endif
                     // The pane-reactive pill lives on every platform: queue
-                    // modes in the queue pane, output/party elsewhere. It used
+                    // actions in the queue pane, output/party elsewhere. It used
                     // to sit inside the iOS gate below, so macOS never showed
                     // it at all.
                     actionRowPill
@@ -335,7 +335,8 @@ extension NowPlayingView {
                 Group {
                     if pane == .queue {
                         UpNextPane(
-                            onOpenLyrics: { pane = .lyrics }
+                            onOpenLyrics: { pane = .lyrics },
+                            pill: .shown
                         )
                             .transition(.opacity)
                     } else {

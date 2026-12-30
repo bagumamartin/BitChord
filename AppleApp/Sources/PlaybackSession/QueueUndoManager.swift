@@ -26,6 +26,8 @@ struct QueueUndoEdit: Sendable {
     let expiresAt: Date
     /// Human-readable description, e.g. "Removed 3 songs".
     let message: String
+    /// The edit also stopped the list behind the queue; undoing lets it roll on.
+    var stoppedContext = false
 }
 
 /// Process-local, latest-only undo state for queue removals. Mirrors
@@ -44,6 +46,8 @@ final class QueueUndoManager {
 
     /// How long the undo stays offerable. Upstream uses 4.5 s.
     static let undoWindow: TimeInterval = 4.5
+    /// Longer for a cleared queue: it goes on one press, without asking.
+    static let clearUndoWindow: TimeInterval = 8
 
     struct QueueUndoNotice: Sendable, Equatable {
         let token: String
