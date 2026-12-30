@@ -4,7 +4,7 @@ BitChord ships on two channels. **Stable** is the reviewed track: full releases 
 
 Nightlies carry plain sequential versions with fresh build numbers, stamped `BitChordUpdateChannel: nightly` at build time (`scripts/release-apple.sh --nightly`). When the Nightly branch is promoted, the stable release takes the next free version number, and the same version and build go out on both channels so that Nightly listeners get it too: publish it as a nightly first, then as the stable release. The number of an earlier nightly is never reused.
 
-The installed version is always the marketing version **and build number**. `AppleApp/project.yml` is the shared source for both platforms. The next candidate is 1.3.1 (build 28); this does not mean it has been published.
+The installed version is always the marketing version **and build number**. `AppleApp/project.yml` is the shared source for both platforms. The next candidate is 1.3.2 (build 29); this does not mean it has been published.
 
 All installers belong to one immutable GitHub release. Use the same source revision, version and build for iOS and Mac. Build from a clean commit and pass `BITCHORD_BUILD_REVISION=$(git rev-parse --short=12 HEAD)` to Xcode; the iOS packaging script stamps this automatically and marks an uncommitted tree `-dirty`.
 
