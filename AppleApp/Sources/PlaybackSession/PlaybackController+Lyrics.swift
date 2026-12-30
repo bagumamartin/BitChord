@@ -220,14 +220,20 @@ extension PlaybackController {
             }
             return
         }
-        // Defer automatic local alignment while backgrounded or under Battery
-        // Saver so playback stays cool and light.
+        // Not while nobody can see it, nor when it would cost too much power.
         if !allowPermissionRequest,
-           (MusicUnderstandingAnalyzer.isBackgrounded || AnalysisResourceGovernor.shared.isBatterySaverActive) {
+           (MusicUnderstandingAnalyzer.isBackgrounded || Self.batterySaverHoldsLyrics) {
             if MusicUnderstandingAnalyzer.isBackgrounded {
                 deferredForegroundLyricsAlignment = true
+                lyricsAlignmentState = .idle
+            } else {
+                lyricsAlignmentState = .batterySaver
+                let now = AnalysisResourceGovernor.shared.snapshot
+                debugLog.record(
+                    "lyrics: word timing held back by Battery Saver (\(BatterySaverMode.current.rawValue), low power \(now.isLowPowerMode), heat \(now.thermalState.rawValue))",
+                    about: entry.id
+                )
             }
-            lyricsAlignmentState = .idle
             return
         }
         guard lines.contains(where: {
@@ -331,6 +337,24 @@ extension PlaybackController {
                 about: entry.id
             )
         }
+    }
+
+    /// Whether the song being heard goes without word times to save power. On
+    /// Auto it does not: on the GPU it is a few seconds' work for a song being
+    /// read. It does when the saver was turned on by hand, when only the CPU
+    /// could do it, and when the device is close to shutting down from heat.
+    static var batterySaverHoldsLyrics: Bool {
+        let governor = AnalysisResourceGovernor.shared
+        guard governor.isBatterySaverActive else { return false }
+        return BatterySaverMode.current == .on || !LyricListener.isLight || governor.snapshot.thermalState == .critical
+    }
+
+    /// Times the song being heard once Battery Saver, which held it back, ends.
+    func resumeLyricsAfterBatterySaver() {
+        guard lyricsAlignmentState == .batterySaver, let entry = current, !lyrics.isEmpty,
+              !MusicUnderstandingAnalyzer.isBackgrounded,
+              !Self.batterySaverHoldsLyrics else { return }
+        alignFetchedLyricsIfNeeded(lyrics, for: entry, requestGeneration: lyricsRequestGeneration)
     }
 
     /// How the aligner reads a song. `soon` for the one being listened to.

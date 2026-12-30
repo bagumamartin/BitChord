@@ -63,21 +63,24 @@ enum LyricFitter {
             return outcome
         }
         if Task.isCancelled { return nil }
+        let edition = Edition()
         guard let hearing = await LyricListener.shared.hear(
             letters.columns, song: song, durationSeconds: durationSeconds, from: start, soon: soon,
             decode: decode,
             soFar: { hearing, seconds in
-                guard soon, let some = whole(letters, within: seconds),
-                      let fit = await trusted(some, in: hearing, from: seconds.lowerBound), !Task.isCancelled else { return }
-                let outcome = timed(input.value, letters: some, by: fit)
+                guard soon, let part = await trusted(letters, in: hearing, within: seconds, first: edition.shift),
+                      !Task.isCancelled else { return false }
+                edition.shift = part.shift
+                let outcome = timed(input.value, letters: part.letters, by: part.fit)
                 PlaybackDebugLog.shared.record(String(
-                    format: "lyrics: words for %d-%d s ready in %.1f s",
-                    seconds.lowerBound, seconds.upperBound, Date().timeIntervalSince(began)
+                    format: "lyrics: words for %d-%d s ready in %.1f s, offset %lld ms",
+                    seconds.lowerBound, seconds.upperBound, Date().timeIntervalSince(began), part.fit.offsetMs
                 ))
                 await early(outcome.lines)
+                return true
             }
         ), !Task.isCancelled else { return nil }
-        return await place(letters, in: hearing, from: 0).map {
+        return await placeAll(letters, in: hearing, durationSeconds: durationSeconds, shift: edition.shift).map {
             var outcome = anotherSong(input.value, letters: letters, by: $0, durationSeconds: durationSeconds)
                 ?? timed(input.value, letters: letters, by: $0)
             outcome.note += String(format: ", in %.1f s", Date().timeIntervalSince(began))
@@ -109,22 +112,86 @@ enum LyricFitter {
         guard let hearing = await LyricListener.shared.hear(
             letters.columns, song: song, windows: 0..<LyricListener.openingWindows,
             durationSeconds: durationSeconds, soon: false, decode: decode
-        ), let some = whole(
-            letters, within: 0..<min(LyricListener.openingWindows * LyricListener.step, Int(durationSeconds.rounded(.up)))
         ) else { return .nothing }
-        // Timed for another recording: only the whole song tells where its
-        // lines go.
-        guard let fit = await trusted(some, in: hearing, from: 0) else { return .needsWhole }
-        return .timed(timed(lines, letters: some, by: fit).lines)
+        let opening = 0..<min(LyricListener.openingWindows * LyricListener.step, Int(durationSeconds.rounded(.up)))
+        // Too few lines agree yet: only the whole song tells where they go.
+        guard let part = await trusted(letters, in: hearing, within: opening) else {
+            return whole(letters, within: opening) == nil ? .nothing : .needsWhole
+        }
+        return .timed(timed(lines, letters: part.letters, by: part.fit).lines)
+    }
+
+    /// Part of a lyric, and where it was heard. `shift` is how far its lines
+    /// were moved before it was fitted.
+    private struct Part {
+        let letters: LyricLetters
+        let fit: LyricFitRec
+        let shift: Int64
+        /// Lines that agree with the lyric's own times.
+        var agreeing: Float { fit.support * Float(letters.lines.count) }
+        /// A long part may be believed on a smaller share: that many lines do
+        /// not agree by chance.
+        var believed: Bool {
+            (fit.support >= earlySupport && agreeing >= 5) || (fit.support >= clearSupport && agreeing.rounded() >= 10)
+        }
+    }
+
+    /// The shift that has been found for the song being heard.
+    private final class Edition: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Int64 = 0
+        var shift: Int64 {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
     }
 
     /// Where the lines of a part of the song fall, when enough of them agree
-    /// with the lyric's own times for the part to be believed by itself.
+    /// with the lyric's own times for the part to be believed by itself. A
+    /// lyric timed for another edition, with a longer intro say, is believed
+    /// when its lines agree on one shift and no other comes close.
     private static func trusted(
-        _ letters: LyricLetters, in hearing: LyricListener.Hearing, from start: Int
+        _ letters: LyricLetters, in hearing: LyricListener.Hearing, within seconds: Range<Int>, first: Int64 = 0
+    ) async -> Part? {
+        func part(by shift: Int64) async -> Part? {
+            guard let some = whole(letters, within: seconds, by: shift),
+                  let fit = await place(some, in: hearing, from: seconds.lowerBound, by: shift), fit.guided else { return nil }
+            return Part(letters: some, fit: fit, shift: shift)
+        }
+        let start = await part(by: first)
+        if let start, start.fit.support >= earlySupport { return start }
+        var tried = [start].compactMap { $0 }
+        for shift in stride(from: -furthestShift, through: furthestShift, by: 2_000) where shift != first {
+            if Task.isCancelled { return nil }
+            if let part = await part(by: shift) { tried.append(part) }
+        }
+        guard let best = tried.max(by: { $0.agreeing < $1.agreeing }),
+              best.believed else { return nil }
+        let next = tried.filter { abs($0.fit.offsetMs - best.fit.offsetMs) > 400 }.map(\.agreeing).max() ?? 0
+        return best.agreeing - next >= 3 ? best : nil
+    }
+
+    /// Where every line of the song falls. A lyric too far off for its times to
+    /// guide the fit is moved first, by the shift found while listening or, for
+    /// a song heard before, by the one its opening gives.
+    private static func placeAll(
+        _ letters: LyricLetters, in hearing: LyricListener.Hearing, durationSeconds: Double, shift: Int64
     ) async -> LyricFitRec? {
-        guard let fit = await place(letters, in: hearing, from: start), fit.guided, fit.support >= earlySupport else { return nil }
-        return fit
+        func moved(by shift: Int64) async -> LyricFitRec? {
+            guard shift != 0, let fit = await place(letters, in: hearing, from: 0, by: shift),
+                  fit.guided, fit.support >= clearSupport else { return nil }
+            return fit
+        }
+        if let fit = await moved(by: shift) { return fit }
+        let fit = await place(letters, in: hearing, from: 0)
+        guard let fit, !fit.guided, letters.lines.allSatisfy({ $0.startMs >= 0 }) else { return fit }
+        let opening = 0..<min(80, Int(durationSeconds.rounded(.up)))
+        let rows = Int(Double(opening.upperBound) * 1000 / LyricListener.frameMs)
+        let part = LyricListener.Hearing(
+            values: Data(hearing.values.prefix(rows * hearing.columns * MemoryLayout<Float32>.size)), columns: hearing.columns
+        )
+        guard let found = await trusted(letters, in: part, within: opening) else { return fit }
+        return await moved(by: found.shift) ?? fit
     }
 
     /// For a lyric that came with a time for every word: two half minutes of the
@@ -271,18 +338,24 @@ enum LyricFitter {
     /// How many of the lines heard so far must agree on where the lyric sits
     /// before their words are shown ahead of the rest.
     private static let earlySupport: Float = 0.6
+    /// The same for many lines, or the whole song.
+    private static let clearSupport: Float = 0.5
+    /// Editions of a song seldom start further apart than this.
+    private static let furthestShift: Int64 = 20_000
 
-    /// `start` is the second of the song the hearing begins at.
+    /// `start` is the second of the song the hearing begins at. The lines are
+    /// moved `by` that much first, which the fit's offset then includes.
     private static func place(
-        _ letters: LyricLetters, in hearing: LyricListener.Hearing, from start: Int
+        _ letters: LyricLetters, in hearing: LyricListener.Hearing, from start: Int, by moved: Int64 = 0
     ) async -> LyricFitRec? {
         let shift = Int64(start) * 1000
         return await Task.detached(priority: .userInitiated) {
             var fit = fitLyrics(
                 emissions: hearing.values, columns: UInt32(hearing.columns), frameMs: LyricListener.frameMs,
                 letters: letters.letters, letterWords: letters.letterWords, wordLines: letters.wordLines,
-                lineStartsMs: letters.lines.map { $0.startMs < 0 ? -1 : max(0, $0.startMs - shift) }
+                lineStartsMs: letters.lines.map { $0.startMs < 0 ? -1 : max(0, $0.startMs + moved - shift) }
             )
+            if moved != 0, let offset = fit?.offsetMs { fit?.offsetMs = offset + moved }
             if shift > 0, let words = fit?.words {
                 fit?.words = words.map {
                     $0.startMs < 0 ? $0
@@ -293,10 +366,11 @@ enum LyricFitter {
         }.value
     }
 
-    /// The lines sung from start to end within `seconds`, by their own times.
-    private static func whole(_ letters: LyricLetters, within seconds: Range<Int>) -> LyricLetters? {
-        let from = seconds.lowerBound == 0 ? 0 : Int64(seconds.lowerBound + 1) * 1000
-        let until = Int64(seconds.upperBound - 1) * 1000
+    /// The lines sung from start to end within `seconds`, by their own times
+    /// moved `by` that much.
+    private static func whole(_ letters: LyricLetters, within seconds: Range<Int>, by shift: Int64 = 0) -> LyricLetters? {
+        let from = (seconds.lowerBound == 0 ? 0 : Int64(seconds.lowerBound + 1) * 1000) - shift
+        let until = Int64(seconds.upperBound - 1) * 1000 - shift
         guard letters.lines.allSatisfy({ $0.startMs >= 0 }),
               let first = letters.lines.firstIndex(where: { $0.startMs >= from }) else { return nil }
         // A line is over once the next has begun.

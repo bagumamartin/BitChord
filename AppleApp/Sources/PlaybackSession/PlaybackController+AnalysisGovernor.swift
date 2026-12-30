@@ -39,6 +39,7 @@ extension PlaybackController {
     /// so frequent feeds collapse into one recomputation.
     func feedAnalysisGovernor() {
         let governor = AnalysisResourceGovernor.shared
+        resumeLyricsAfterBatterySaver()
 
         // Video active: the current entry is a video and the session's video
         // toggle is on. Conservative — a false negative just means the governor
@@ -69,9 +70,14 @@ extension PlaybackController {
     }
 
     /// Whether analysis that is not needed yet should wait: the device is hot
-    /// or in Low Power Mode, and has cooler minutes to do it in.
+    /// or in Low Power Mode, and has cooler minutes to do it in. Not when
+    /// Battery Saver was turned off by hand, short of a device about to shut
+    /// down from heat.
     nonisolated static var holdsEarlyAnalysis: Bool {
-        AnalysisResourceGovernor.shared.budget.allowSpeculativeLookahead == 0
+        let governor = AnalysisResourceGovernor.shared
+        guard governor.budget.allowSpeculativeLookahead == 0 else { return false }
+        let now = governor.snapshot
+        return BatterySaverMode.current != .off || now.isInBackground || now.thermalState == .critical
     }
 
     /// One-line summary of the current analysis budget for the diagnostics

@@ -27,20 +27,25 @@ actor LyricListener {
 
     /// Whether a window is a moment's work for the GPU. Then it neither takes a
     /// turn among the heavy CPU analyses nor needs long rests between windows.
+    ///
+    /// Heat and Low Power Mode do not take the GPU away from it: a window is
+    /// about a second there and eight on the CPU, which warms the phone more.
     static var isLight: Bool {
         #if arch(arm64)
         LyricModelFile.isGGUF && !MusicUnderstandingAnalyzer.isBackgrounded
-            && AnalysisResourceGovernor.shared.budget.allowCoreMLAccelerator
         #else
         false
         #endif
     }
 
-    /// The pause after a window. The verse being sung comes without any.
-    private func rest(after heard: Int, soon: Bool) async {
+    /// The pause after a window. The verse being sung comes without any, and
+    /// so does everything until its words can be shown (`waiting`).
+    private func rest(after heard: Int, soon: Bool, waiting: Bool = false) async {
         let pause: Int
         if Self.isLight {
-            pause = soon && heard <= 3 ? 0 : 250
+            if soon, waiting { return }
+            let sparing = AnalysisResourceGovernor.shared.isBatterySaverActive
+            pause = soon && heard <= 3 ? 0 : sparing ? 1000 : 250
         } else {
             pause = soon && heard <= 1 ? 0 : loadedComputeUnits == .cpuOnly ? 900 : 400
         }
@@ -139,7 +144,8 @@ actor LyricListener {
     ///
     /// `soFar` is given what has been heard in one piece from there, a few
     /// times as it grows: enough for the verse being sung while the rest is
-    /// still being heard, or is still arriving.
+    /// still being heard, or is still arriving. It answers whether that was
+    /// enough to show words.
     func hear(
         _ columns: [[Int]],
         song: String? = nil,
@@ -147,7 +153,7 @@ actor LyricListener {
         from start: Double = 0,
         soon: Bool,
         decode: @escaping LyricsAudioAligner.Decode,
-        soFar: @Sendable (Hearing, _ seconds: Range<Int>) async -> Void = { _, _ in }
+        soFar: @Sendable (Hearing, _ seconds: Range<Int>) async -> Bool = { _, _ in true }
     ) async -> Hearing? {
         let seconds = Int(durationSeconds.rounded(.up))
         let count = (seconds + Self.step - 1) / Self.step
@@ -160,6 +166,7 @@ actor LyricListener {
         var parts = [Data?](repeating: nil, count: count)
         let shown: Set<Int> = LyricModelFile.isGGUF ? [2, 3, 5, 8, 12] : [1, 3]
         var heardNow = 0
+        var waiting = true
         // Decode each window sequentially rather than overlapping PCM decoding
         // with Core ML inference, so CPU never stacks decode + BNNS together.
         defer {
@@ -178,15 +185,16 @@ actor LyricListener {
             if window >= first, index + 1 < order.count, shown.contains(index + 1),
                needsAudio(order[index + 1], columns: columns, song: song, seconds: seconds) {
                 let piece = parts[first...window].reduce(into: Data()) { $0.append($1 ?? Data()) }
-                await soFar(
+                let enough = await soFar(
                     Hearing(values: piece, columns: columns.count),
                     first * Self.step..<min(seconds, (window + 1) * Self.step)
                 )
+                if enough { waiting = false }
             }
             // Once the verse being sung is in, the rest is spread out so it
             // never holds a core or the GPU for long.
             if fresh { heardNow += 1 }
-            if fresh, index + 1 < order.count { await rest(after: heardNow, soon: soon) }
+            if fresh, index + 1 < order.count { await rest(after: heardNow, soon: soon, waiting: waiting) }
         }
         return Hearing(values: parts.reduce(into: Data()) { $0.append($1 ?? Data()) }, columns: columns.count)
     }

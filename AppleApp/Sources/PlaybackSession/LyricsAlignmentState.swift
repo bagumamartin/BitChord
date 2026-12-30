@@ -3,6 +3,8 @@ import Foundation
 /// What the player can honestly tell the listener about local word timing.
 enum LyricsAlignmentState: Equatable {
     case idle
+    /// Held back to save power, until that ends or the listener asks.
+    case batterySaver
     case permissionNeeded
     case languageUnavailable
     case deviceUnavailable
@@ -16,6 +18,7 @@ enum LyricsAlignmentState: Equatable {
     var message: String? {
         switch self {
         case .idle: nil
+        case .batterySaver: String(localized: "Battery Saver is holding back word-by-word timing.")
         case .permissionNeeded: String(localized: "Speech Recognition permission is needed. Tap Retry to request it or enable it in Settings.")
         case .languageUnavailable: String(localized: "No supported speech language matches these lyrics.")
         case .deviceUnavailable: String(localized: "On-device speech recognition is unavailable for this language.")
@@ -31,7 +34,7 @@ enum LyricsAlignmentState: Equatable {
     var canRetry: Bool {
         switch self {
         case .languageUnavailable, .deviceUnavailable, .analyzing, .idle: false
-        case .permissionNeeded, .partial, .complete, .noMatch, .audioUnavailable, .failed: true
+        case .batterySaver, .permissionNeeded, .partial, .complete, .noMatch, .audioUnavailable, .failed: true
         }
     }
 }
