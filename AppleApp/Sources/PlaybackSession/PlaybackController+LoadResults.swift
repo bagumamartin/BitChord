@@ -67,6 +67,7 @@ extension PlaybackController {
         automaticLoadEntryId = nil
         automaticSkips = 0
         state = .playing
+        announceStandIn(for: entry)
         schedulePersistSession()
         refreshArtwork(entry, source: info.source)
         fetchLyrics(for: entry)

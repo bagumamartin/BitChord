@@ -1510,6 +1510,15 @@ enum PlaylistPinning {
             .split(separator: ",").map(String.init).filter { !$0.isEmpty }
     }
 
+    /// Artists pinned from the library before their pages opened by channel.
+    static func updateSavedArtistIds() {
+        let pins = pinnedIds()
+        let updated = pins.map(artistChannel)
+        guard updated != pins else { return }
+        var seen = Set<String>()
+        AppSettings.shared.setPinnedPlaylists(value: updated.filter { seen.insert($0).inserted }.joined(separator: ","))
+    }
+
     /// Returns false when a sixth pin would be added — caller should toast.
     @discardableResult
     static func toggle(browseId: String) -> Bool {

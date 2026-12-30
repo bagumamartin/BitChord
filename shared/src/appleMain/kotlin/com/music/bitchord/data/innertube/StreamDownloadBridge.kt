@@ -180,6 +180,7 @@ object StreamDownloadBridge {
      */
     fun networkChanged() {
         networkGeneration.value = networkGeneration.value + 1
+        StreamResolver.onNetworkChanged()
         DebugLog.d("network path changed; active streams will re-request at their offsets")
     }
 

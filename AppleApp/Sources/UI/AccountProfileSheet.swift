@@ -414,6 +414,7 @@ struct TopBarAccountButton: View {
         )
         .sheet(isPresented: $showingProfiles) {
             AccountProfileSheet(scopedAccountId: auth.listeningAs?.id)
+                .toastHost()
                 .environment(controller)
                 .environment(appModel)
                 .environment(auth)
@@ -512,6 +513,7 @@ struct AccountAvatarButton: View {
         .accessibilityHint("Choose which YouTube channel to listen as")
         .sheet(isPresented: $showingSheet) {
             AccountProfileSheet(scopedAccountId: auth.listeningAs?.id)
+                .toastHost()
                 .environment(controller)
                 .environment(appModel)
                 .environment(auth)

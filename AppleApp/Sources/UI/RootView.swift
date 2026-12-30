@@ -135,7 +135,7 @@ struct RootView: View {
             get: { appModel.downloadManagerPresented },
             set: { appModel.downloadManagerPresented = $0 }
         )) {
-            DownloadManagerView()
+            DownloadManagerView().toastHost()
         }
         #endif
         // Listen Together, presented over whatever the listener was doing. A party
@@ -145,7 +145,7 @@ struct RootView: View {
             get: { appModel.listenTogetherPresented },
             set: { appModel.listenTogetherPresented = $0 }
         )) {
-            NavigationStack { ListenTogetherView() }
+            NavigationStack { ListenTogetherView() }.toastHost()
         }
         .sheet(isPresented: Binding(
             get: { appModel.partyMembersPresented },
@@ -153,6 +153,7 @@ struct RootView: View {
         )) {
             PartyMembersSheet()
                 .environment(PartyStore.shared)
+                .toastHost()
         }
         // The first-run model offer. Its own sheet at the root, because it is the
         // one question the app asks before it has been used at all and it must not
@@ -161,7 +162,7 @@ struct RootView: View {
             get: { appModel.automixModelsPresented },
             set: { appModel.automixModelsPresented = $0 }
         )) {
-            AutomixModelsSheet(onDecline: { appModel.declineAutomixModels() })
+            AutomixModelsSheet(onDecline: { appModel.declineAutomixModels() }).toastHost()
         }
         .sheet(item: Binding(
             get: { appModel.pendingDetail },
@@ -177,6 +178,7 @@ struct RootView: View {
                         }
                 }
             }
+            .toastHost()
             #if os(macOS)
             .frame(minWidth: 720, minHeight: 640)
             #endif
@@ -270,9 +272,9 @@ struct RootView: View {
         .preferredColorScheme(appModel.preferredScheme)
         .environment(\.locale, appModel.appLanguage.isEmpty ? .autoupdatingCurrent : Locale(identifier: appModel.appLanguage))
         .overlay {
-            // One host, at the top of the tree, so a notice raised from a sheet or
-            // a context menu is never clipped by the view that raised it. Same
-            // reason upstream puts `QueueActionNoticeHost` above everything else.
+            // At the top of the tree, so a notice raised from a context menu is
+            // never clipped by the view that raised it. Covers and sheets carry
+            // their own host, because nothing here can rise above them.
             ToastHost()
         }
         // Playback failures are reported here rather than as a banner inside each
@@ -1528,6 +1530,7 @@ private struct PlayerNavigationStack: View {
         }
         // On the stack, so pages pushed over the player can raise it too.
         .playlistPickerHost()
+        .toastHost(edge: .top)
     }
 }
 

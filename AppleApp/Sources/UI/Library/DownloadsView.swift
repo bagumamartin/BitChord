@@ -153,7 +153,7 @@ struct DownloadsView: View {
             store.refresh()
             local.restoreViewPreferences()
         }
-        .sheet(isPresented: $showDownloadManager) { DownloadManagerView(asSheet: true) }
+        .sheet(isPresented: $showDownloadManager) { DownloadManagerView(asSheet: true).toastHost() }
         #if os(iOS)
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Manage downloads", systemImage: "arrow.down.circle") { showDownloadManager = true } } }
         #endif

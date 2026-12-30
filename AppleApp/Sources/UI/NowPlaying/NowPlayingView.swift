@@ -161,6 +161,7 @@ struct NowPlayingView: View {
                         }
                     }
             }
+            .toastHost()
         }
         .sheet(isPresented: $showOutputDevice) {
             // The platform split closes inside a Group so the modifiers below
@@ -173,6 +174,7 @@ struct NowPlayingView: View {
                 #endif
             }
             .environment(controller)
+            .toastHost()
             #if os(iOS)
             .presentationDetents([.medium, .large], selection: $outputSheetDetent)
             .presentationDragIndicator(.visible)
@@ -187,21 +189,23 @@ struct NowPlayingView: View {
         // NavigationStack-wrapped presentation RootView mounts, raised here so
         // it works while Now Playing covers the root on iPhone.
         .sheet(isPresented: $showListenTogether) {
-            NavigationStack { ListenTogetherView() }
+            NavigationStack { ListenTogetherView() }.toastHost()
         }
         .sheet(isPresented: $showLyricsOffset) {
             LyricsOffsetSheet()
                 .environment(controller)
+                .toastHost()
         }
         .sheet(isPresented: $showLyricsSources) {
             // Upstream's status row opens the per-track provider picker
             // (NowPlayingScreen.kt:1970): the picker is about THIS track's
             // lyric, and the sources settings stay in Settings.
-            LyricsProviderSheet()
+            LyricsProviderSheet().toastHost()
         }
         .sheet(isPresented: $showSpeedPitch) {
             SpeedPitchSheet()
                 .environment(controller)
+                .toastHost()
         }
         // The offset is adjusted *against the track playing*, so the effect has to
         // be visible while the sheet is still open — a control that only took

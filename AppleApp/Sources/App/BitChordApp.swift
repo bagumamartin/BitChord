@@ -21,7 +21,7 @@ struct BitChordApp: App {
     @State private var controller = AppServices.shared.controller
     @State private var appModel = AppServices.shared.appModel
     @State private var auth = AppServices.shared.auth
-    @State private var toast = ToastCenter()
+    @State private var toast = ToastCenter.shared
     @State private var party = PartyStore.shared
     /// The one binding between a party and this device's player.
     ///
@@ -65,6 +65,7 @@ struct BitChordApp: App {
         #endif
         // Before the first page is asked for.
         InnertubeLocaleSync.syncFromSettings()
+        PlaylistPinning.updateSavedArtistIds()
         // Before the system performs a widget or Control Center button here.
         TransportIntentHandler.perform = { await AppServices.shared.perform($0) }
         // Music videos are a per-session choice: the owner wants every session
@@ -381,6 +382,7 @@ struct BitChordApp: App {
 #if os(macOS)
         WindowGroup(id: MacBrowseWindow.sceneID, for: MacBrowseWindowRoute.self) { $route in
             MacBrowseWindowView(route: route)
+                .toastHost()
                 .allowsWindowActivationEvents(true)
                 .environment(controller)
                 .environment(appModel)
@@ -424,6 +426,7 @@ struct BitChordApp: App {
 #if os(macOS)
         Settings {
             SettingsView()
+                .toastHost()
                 .allowsWindowActivationEvents(true)
                 .environment(controller)
                 .environment(appModel)
@@ -525,6 +528,8 @@ final class AppModel {
     var pendingPartyInvite: String?
     var focusSearch = false
     var pendingSearchQuery: String?
+    /// The song whose album is being looked up, so a second tap does not ask twice.
+    @ObservationIgnored private var albumLookup: String?
     /// Whether the iPad's search button is open as a pill. The floating tab
     /// bar steps aside while it is, as the App Store's does, because the pill,
     /// the source switcher and the bar do not fit across one top bar.
@@ -622,6 +627,32 @@ final class AppModel {
                 return
             }
             showPageFromPlayer(.detail(browseId: browseId, title: name))
+        }
+    }
+
+    /// Open the album a song is from. YouTube often lists a song without it, so
+    /// a missing one is asked for here, and a song that has none is said to.
+    @MainActor
+    func openAlbum(of entry: QueueEntry) {
+        if let albumId = entry.albumId {
+            openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
+            return
+        }
+        guard let videoId = entry.youTubeLookupId, albumLookup != videoId else { return }
+        albumLookup = videoId
+        ToastCenter.shared.queueNotice(String(localized: "Finding the album…"))
+        Task { @MainActor in
+            defer { if albumLookup == videoId { albumLookup = nil } }
+            let song = await PlaylistSuggestions.song(videoId: videoId)
+            // A newer request replaces this one.
+            guard albumLookup == videoId else { return }
+            if let albumId = song?.albumId {
+                openPage(browseId: albumId, title: song?.albumName ?? String(localized: "Album"))
+            } else if song != nil {
+                ToastCenter.shared.show(String(localized: "YouTube Music doesn’t list an album for this song"), kind: .info)
+            } else {
+                ToastCenter.shared.show(String(localized: "Couldn’t reach YouTube Music. Check your connection and try again."), kind: .failure)
+            }
         }
     }
 

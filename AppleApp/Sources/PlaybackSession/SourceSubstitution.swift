@@ -31,6 +31,7 @@ enum SourceSubstitution {
         var belowRequest: Bool
         var durationSec: Int?
         var sourceConfigId: String?
+        var sourceName: String? = nil
         var summary: String
     }
 
@@ -139,6 +140,22 @@ enum SourceSubstitution {
         }
     }
 
+    /// The same song from any other enabled source, for when YouTube blocks the
+    /// network and there is nothing of its own to play or to compare against.
+    static func standInForBlockedYouTube(_ entry: QueueEntry) async -> Stream? {
+        await call(cancellable: true) { callback in
+            SourceResolverBridge.shared.standInForBlockedYouTube(
+                title: entry.title,
+                artist: entry.artist,
+                durationSec: entry.durationSeconds > 0 ? KotlinInt(value: Int32(entry.durationSeconds.rounded())) : nil,
+                album: entry.albumName,
+                isExplicit: entry.isExplicit.map { KotlinBoolean(value: $0) },
+                isVideo: entry.isVideo,
+                callback: callback
+            )
+        }
+    }
+
     /// The copy worth keeping as a file over whatever YouTube's ladder would give.
     static func forDownload(
         title: String,
@@ -235,6 +252,7 @@ enum SourceSubstitution {
             belowRequest: document.belowRequest,
             durationSec: document.durationSec,
             sourceConfigId: document.sourceConfigId,
+            sourceName: document.sourceName,
             summary: document.format.summary
         )
     }
@@ -292,6 +310,7 @@ private struct StreamDocument: Decodable {
     var belowRequest: Bool
     var durationSec: Int?
     var sourceConfigId: String?
+    var sourceName: String?
     private enum CodingKeys: String, CodingKey { case url, format, headers, belowRequest, durationSec, sourceConfigId }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)

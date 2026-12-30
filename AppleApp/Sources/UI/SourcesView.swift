@@ -115,14 +115,14 @@ struct SourcesView: View {
         .task { await reload() }
         .refreshable { await reload() }
         .sheet(item: $editing) { config in
-            SourceEditorSheet(config: config) { await reload() }
+            SourceEditorSheet(config: config) { await reload() }.toastHost()
         }
         .sheet(isPresented: $editingWebDav) {
             // The sheet’s Cancel and Save live in a navigation bar.
-            NavigationStack { WebDavSettingsSheet() }
+            NavigationStack { WebDavSettingsSheet() }.toastHost()
         }
         .sheet(isPresented: $editingGlobalProxy) {
-            GlobalProxySheet()
+            GlobalProxySheet().toastHost()
         }
         .alert(
             "Remove Source?",

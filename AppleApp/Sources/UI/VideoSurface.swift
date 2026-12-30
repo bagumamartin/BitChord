@@ -88,6 +88,9 @@ struct VideoSurfaceRegistration: ViewModifier {
             .onChange(of: NetworkQuality.shared.metered) { _, _ in
                 VideoPlayback.shared.refreshNetworkPolicy()
             }
+            .onChange(of: NetworkQuality.shared.constrained) { _, _ in
+                VideoPlayback.shared.refreshNetworkPolicy()
+            }
             .onChange(of: videoOverCellular) { _, _ in
                 VideoPlayback.shared.refreshNetworkPolicy()
             }

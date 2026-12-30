@@ -484,6 +484,9 @@ final class PlaybackController {
     /// The track whose better copy has just taken over, for as long as the
     /// player says so.
     var justUpgradedId: String?
+    /// The song the listener asked a better copy of, with what the app had to
+    /// say about its source at the time. Set until there is an answer.
+    @ObservationIgnored var upgradeAskedFor: (id: String, note: String?)?
     /// Automix analysis tier for stats-for-nerds: `beatmatched`, `dj`, or `plain`.
     var analysisTier: String?
     /// The planner's own words for why the next transition is what it is.
@@ -1442,6 +1445,9 @@ final class PlaybackController {
     @ObservationIgnored var karaokeConfiguredPath = ""
 
     var resolvedOrigin: [String: ResolvedSource.Origin] = [:]
+    /// Songs playing from another source because YouTube blocks this network.
+    var standInSources: [String: String] = [:]
+    @ObservationIgnored var saidYouTubeIsBlocked = false
 
 
     /// The provider picker's model, upstream's `lyricsProviderStates`: every

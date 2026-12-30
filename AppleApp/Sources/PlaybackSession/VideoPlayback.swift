@@ -475,6 +475,29 @@ final class VideoPlayback: NSObject {
             if pictureInPictureActive { pictureInPicture.stop() } else { letPictureGo() }
         }
         reconcile()
+        explainIfBlocked()
+    }
+
+    /// Says why a picture that was asked for is not coming. The button lights
+    /// up either way, so without this a video held back by the data setting
+    /// looks like one that does not work.
+    private func explainIfBlocked() {
+        guard !networkAllowed, gate.enabled || gate.autoVideoId != nil else { return }
+        // The picture floating over other apps is not cut off by the network.
+        guard !pictureInPictureActive else { return }
+        if NetworkQuality.shared.constrained {
+            ToastCenter.shared.show(String(localized: "Music videos are paused while Low Data Mode is on."), kind: .info)
+            return
+        }
+        #if os(iOS)
+        let message = String(localized: "Music videos are off on cellular to save data.")
+        #else
+        let message = String(localized: "Music videos are off on a hotspot to save data.")
+        #endif
+        ToastCenter.shared.show(message, kind: .info, action: .init(title: String(localized: "Turn On")) { [weak self] in
+            PlatformSettings.shared.putBoolean(key: "video_over_cellular", value: true)
+            self?.refreshNetworkPolicy()
+        })
     }
 
 
@@ -522,7 +545,10 @@ final class VideoPlayback: NSObject {
         PlaybackDebugLog.shared.record("video: one-shot shelf request for \(videoId ?? "nil")", about: videoId)
         gate.requestAutoVideo(videoId)
         asked = videoId != nil
+        // No surface may have been up to keep this current.
+        refreshNetworkPolicy(explaining: false)
         reconcile()
+        explainIfBlocked()
     }
 
     /// Scene phase only. A surface leaving or arriving never writes this.
@@ -538,7 +564,8 @@ final class VideoPlayback: NSObject {
         reconcile()
     }
 
-    func refreshNetworkPolicy() {
+    /// `explaining` is false where the caller does it, so it is said once.
+    func refreshNetworkPolicy(explaining: Bool = true) {
         let allowed = !NetworkQuality.shared.constrained && (
             !NetworkQuality.shared.metered ||
             PlatformSettings.shared.getBoolean(key: "video_over_cellular", default: false)
@@ -561,6 +588,8 @@ final class VideoPlayback: NSObject {
         if allowedChanged || controller.heightCap != capBefore {
             reconcile()
         }
+        // Left Wi-Fi with a picture up.
+        if explaining, allowedChanged, !allowed, gate.canRequest { explainIfBlocked() }
     }
 
     /// The most the automatic choice may open at: the listener's pick when
@@ -1005,7 +1034,11 @@ final class VideoPlayback: NSObject {
     func videoFailed() {
         PlaybackDebugLog.shared.record("video: the player failed", about: gate.trackId)
         guard gate.canRequest, let id = gate.trackId,
-              mountedId == id, resolvedId == id, retriedId != id else { return }
+              mountedId == id, resolvedId == id else { return }
+        guard retriedId != id else {
+            if asked { say(String(localized: "The music video couldn’t be loaded")) }
+            return
+        }
         retriedId = id
         start(id, forceRefresh: true)
     }

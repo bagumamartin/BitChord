@@ -529,6 +529,7 @@ struct RecapStoryPresentation: ViewModifier {
         #if os(iOS)
         content.fullScreenCover(item: $storyEntry) { entry in
             RecapStoryView(entry: entry, page: page)
+                .toastHost()
                 .presentationBackground(UIDevice.current.userInterfaceIdiom == .pad ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.black))
         }
         #else
@@ -537,6 +538,7 @@ struct RecapStoryPresentation: ViewModifier {
             // window it covers, not from a GeometryReader inside it.
             let size = Self.size(over: NSApp.mainWindow?.frame.size ?? CGSize(width: 1200, height: 800))
             RecapStoryView(entry: entry, page: page)
+                .toastHost()
                 .frame(width: size.width, height: size.height)
         }
         #endif

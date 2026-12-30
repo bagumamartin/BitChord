@@ -235,6 +235,41 @@ object SourceResolver {
         }
     }
 
+    /**
+     * What plays while YouTube is refusing this whole network: the same song from
+     * any other enabled source, whichever side of YouTube it is ranked.
+     *
+     * There is no YouTube audio to compare against here, so title, a shared artist
+     * and the runtime all have to agree, and a track with no known length gets
+     * nothing rather than a guess. The first good answer wins: nothing is playing.
+     */
+    suspend fun standInForBlockedYouTube(target: TrackMatcher.Target): SourceStream? {
+        val requested = requestForNow()
+        val mayUseLossless = PlaybackCodecCapabilities.allowLosslessSources
+        val request = if (requested is StreamRequest.Lossless && !mayUseLossless) StreamRequest.Best else requested
+        return standInForBlockedYouTube(target, SourceRegistry.activeForPlayback(), request, mayUseLossless)
+    }
+
+    internal suspend fun standInForBlockedYouTube(
+        target: TrackMatcher.Target,
+        active: List<MusicSource>,
+        request: StreamRequest,
+        allowLossless: Boolean = true,
+    ): SourceStream? {
+        if (target.title.isBlank() || target.isVideo || target.durationSec == null) return null
+        val (source, stream) = withTimeoutOrNull(STAND_IN_TIMEOUT_MS) {
+            bestAcross(
+                active.filter { it.kind != SourceKind.YOUTUBE }, target, request,
+                strictLength = true,
+                requireSharedArtist = true,
+                allowLossless = allowLossless,
+                selectionWindowMs = 0,
+            )
+        } ?: return null
+        DebugLog.d("YouTube blocked: '${target.title}' served by ${source.displayName} at ${stream.format.summary}")
+        return stream
+    }
+
     /** Prepare the next track using every preferred source, including slower addons.
      * Lossless gets up to twelve seconds while the current track is still playing.
      * The caller must retain this exact answer before buffering it.
@@ -933,6 +968,9 @@ object SourceResolver {
     }
 
     // ── Constants ───────────────────────────────────────────────────────────
+
+    /** Long enough for a slow addon, short enough that a dead one reads as a failure. */
+    private const val STAND_IN_TIMEOUT_MS = 12_000L
 
     /**
      * How many answers per query are worth weighing.

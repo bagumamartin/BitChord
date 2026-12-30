@@ -244,7 +244,7 @@ struct SavedPlaylistsView: View {
         }
         #endif
         .sheet(isPresented: $showSpotifyImport) {
-            SpotifyLibraryView()
+            SpotifyLibraryView().toastHost()
         }
         .fileImporter(
             isPresented: $showImportPicker,

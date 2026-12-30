@@ -106,6 +106,7 @@ struct VideoTheaterCover<Content: View>: View {
     @ViewBuilder
     private func coverContent(zoomsFromCard: Bool) -> some View {
         let base = VideoTheaterView(controller: controller)
+            .toastHost(edge: .top)
             .environment(\.videoTheaterZoomNamespace, zoom)
         if zoomsFromCard {
             base.navigationTransition(.zoom(sourceID: VideoTheaterZoom.sourceID, in: zoom))

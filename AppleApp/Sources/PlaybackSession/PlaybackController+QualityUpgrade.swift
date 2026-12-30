@@ -45,6 +45,7 @@ extension PlaybackController {
 
     var playbackSourceName: String? {
         guard let current else { return nil }
+        if let standIn = standInSources[current.id] { return standIn }
         return PlaybackSourceLabel.name(
             origin: resolvedOrigin[current.id]?.rawValue,
             source: current.source,
@@ -52,7 +53,22 @@ extension PlaybackController {
         )
     }
 
+    /// Says once that another source has taken over, then stays quiet until
+    /// YouTube has worked again.
+    func announceStandIn(for entry: QueueEntry) {
+        if let source = standInSources[entry.id] {
+            guard !saidYouTubeIsBlocked else { return }
+            saidYouTubeIsBlocked = true
+            ToastCenter.shared.show(
+                String(localized: "YouTube is blocking this network. Playing from \(source)."), kind: .info
+            )
+        } else if resolvedOrigin[entry.id] == .youtube {
+            saidYouTubeIsBlocked = false
+        }
+    }
+
     func noteResolved(_ entry: QueueEntry, outcome: ResolveOutcome, prefs: ResolvePrefs) {
+        standInSources[entry.id] = outcome.source.standInName
         if OfflinePlaybackPolicy.isEnabled {
             outcome.leftover?.cancel()
             resolvedOrigin[entry.id] = outcome.source.origin
@@ -131,7 +147,8 @@ extension PlaybackController {
         // Low Data Mode, Low Power Mode, and Battery Saver so we never fetch
         // the same song twice on constrained power or data budgets. Explicit
         // hand-requested upgrades remain allowed.
-        if !NetworkQuality.shared.automaticQualityUpgradeAllowed && QualityUpgrade.shelvedFor(mediaId) == nil {
+        if !NetworkQuality.shared.automaticQualityUpgradeAllowed, upgradeAskedFor?.id != mediaId,
+           QualityUpgrade.shelvedFor(mediaId) == nil {
             racingLossless = false
             return
         }
@@ -175,18 +192,19 @@ extension PlaybackController {
                         about: mediaId
                     )
                 }
-                guard adopted else { return }
+                guard adopted else { answerUpgradeRequest(mediaId); return }
             } else if !QualityUpgrade.couldStillUpgrade(
                 mediaId: mediaId, canSubstitute: prefs.canSubstitute
             ) {
                 racingLossless = QualityUpgrade.isRacing(mediaId)
+                if !racingLossless { answerUpgradeRequest(mediaId) }
                 return
             }
         }
         // lookAgain only consumes a pending lookup. Eligibility alone
         // does not mean there is a source actually being queried.
         guard QualityUpgrade.isPending(mediaId) else {
-            if upgradeFor != mediaId { racingLossless = false }
+            if upgradeFor != mediaId { racingLossless = false; answerUpgradeRequest(mediaId) }
             return
         }
         if upgradeFor == mediaId { return }
@@ -203,6 +221,26 @@ extension PlaybackController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(6))
             if self?.justUpgradedId == mediaId { self?.justUpgradedId = nil }
+        }
+    }
+
+    /// Answers a listener who asked for a better copy by hand. The search takes
+    /// a while and usually ends with the song unchanged, which looks the same
+    /// as nothing having been done.
+    private func answerUpgradeRequest(_ mediaId: String) {
+        guard let asked = upgradeAskedFor, asked.id == mediaId else { return }
+        upgradeAskedFor = nil
+        guard current?.id == mediaId, justUpgradedId != mediaId else { return }
+        if !canUpgradeQuality {
+            ToastCenter.shared.show(String(localized: "Now playing a better copy"))
+        } else if QualityUpgrade.shelvedFor(mediaId) == nil {
+            // One kept back for after a blend is still coming.
+            let note = sourceDecisionNotes[mediaId]
+            ToastCenter.shared.show(
+                note.flatMap { $0 == asked.note ? nil : $0 }
+                    ?? String(localized: "No verified upgrade was found. Playback continues from the original source."),
+                kind: .info
+            )
         }
     }
 
@@ -253,6 +291,7 @@ extension PlaybackController {
             if self.current?.id == mediaId {
                 self.racingLossless = false
             }
+            self.answerUpgradeRequest(mediaId)
             log.record("upgrade lookup timed out; racing state cleared", about: mediaId)
         }
 
@@ -310,6 +349,7 @@ extension PlaybackController {
                     if self.current?.id == mediaId {
                         self.racingLossless = QualityUpgrade.isRacing(mediaId)
                     }
+                    self.answerUpgradeRequest(mediaId)
                 }
             }
             let moment = await MainActor.run { [weak self] () -> String in
@@ -511,6 +551,7 @@ extension PlaybackController {
                   PageSession.generation() == accountGeneration, self.nextEntry?.id == mediaId else { return }
             if let plan { self.adoptAutomixPlan(plan) }
             self.resolvedOrigin[mediaId] = .substitute
+            self.standInSources[mediaId] = nil
         }
         QualityUpgrade.unshelve(mediaId)
         log.record("upgrade joined the blend as \(stream.format.summary)", about: mediaId)
@@ -708,6 +749,7 @@ extension PlaybackController {
                 self.loadedSourcePath = info.source
                 self.loadedSourceHeaders = stream.headers
                 self.resolvedOrigin[mediaId] = .substitute
+                self.standInSources[mediaId] = nil
                 self.duration = info.durationSeconds
                 // The playhead is continuous across a swap; the engine keeps it.
                 self.position = engine.positionSeconds()

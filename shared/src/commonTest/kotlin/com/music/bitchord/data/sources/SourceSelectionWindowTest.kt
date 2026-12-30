@@ -90,13 +90,38 @@ class SourceSelectionWindowTest {
         assertTrue(stuck.cancelled)
     }
 
+    @Test fun aBlockedNetworkPlaysFromASourceRankedBelowYouTube() = runTest {
+        val youtube = Provider("youtube", 10, StreamFormat(codec = "aac", kbps = 256), kind = SourceKind.YOUTUBE)
+        val other = Provider("other", 50, StreamFormat(codec = "aac", kbps = 320))
+        val stream = SourceResolver.standInForBlockedYouTube(target, listOf(youtube, other), StreamRequest.Best)
+        assertEquals("other", stream?.sourceConfigId)
+        assertFalse(youtube.completed)
+    }
+
+    @Test fun aBlockedNetworkNeverPlaysAnUnprovenSong() = runTest {
+        val other = Provider("other", 50, StreamFormat(codec = "aac", kbps = 320))
+        suspend fun standIn(target: TrackMatcher.Target) =
+            SourceResolver.standInForBlockedYouTube(target, listOf(other), StreamRequest.Best)
+        assertNull(standIn(target.copy(durationSec = 340)))
+        assertNull(standIn(target.copy(durationSec = null)))
+        assertNull(standIn(target.copy(artist = "Somebody Else")))
+        assertNull(standIn(target.copy(isVideo = true)))
+        assertFalse(other.completed)
+    }
+
+    @Test fun aBlockedNetworkDoesNotWaitForeverForADeadSource() = runTest {
+        val stuck = Provider("stuck", null, StreamFormat())
+        assertNull(SourceResolver.standInForBlockedYouTube(target, listOf(stuck), StreamRequest.Best))
+        assertTrue(stuck.cancelled)
+    }
+
     private class Provider(
         override val configId: String,
         private val latencyMs: Long?,
         private val format: StreamFormat,
         private val fail: Boolean = false,
+        override val kind: SourceKind = SourceKind.ADDON,
     ) : MusicSource {
-        override val kind = SourceKind.ADDON
         override val displayName = configId
         var cancelled = false
         var completed = false

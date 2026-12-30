@@ -44,7 +44,7 @@ object StreamResolver {
         val generation = Innertube.sessionGeneration
         val key = "$generation|$videoId|$maxKbps|$codecPreference"
         recent.snapshot()[key]?.takeIf { it.at.elapsedNow() < RECENT_TTL }?.let { return it.stream }
-        botCheckedUntil.load()?.takeIf { it.hasNotPassedNow() }?.let { throw BotCheckException() }
+        botCheckedUntil.load()?.takeIf { it.hasNotPassedNow() }?.let { throw BotCheckException(signedIn = Innertube.cookie != null) }
         val failureKey = if (maxKbps == Int.MAX_VALUE) videoId else "$videoId|$maxKbps"
         failed.snapshot()[failureKey]?.let { if (it.at.elapsedNow() < FAILURE_MEMORY) throw it.cause }
         if (maxKbps < Int.MAX_VALUE) {
@@ -76,7 +76,10 @@ object StreamResolver {
                 val refusal = sustainedRangeRefusal(
                     picked.url, picked.headers, PlayerClient.lengthFromUrl(picked.url)
                 )
-                if (refusal == null) return@async picked
+                if (refusal == null) {
+                    suspects.store(emptySet())
+                    return@async picked
+                }
                 onFirstRangeRejected(picked.url, refusal, excludeClient = true)
                 sustainedAttempts++
                 if (sustainedAttempts >= MAX_SUSTAINED_PROFILE_ATTEMPTS) {
@@ -150,14 +153,23 @@ object StreamResolver {
      * player config, a refused client) into "confirm you're not a bot", then
      * hold every track behind that verdict for two minutes, skipping the
      * session rebuild that would have fixed the real problem.
+     *
+     * A challenged network does not always answer alike: some clients say
+     * `LOGIN_REQUIRED` and others a bare `ERROR`, which reads as a missing
+     * track. The clean client's own sentence settles it for an anonymous
+     * listener. For an account it takes [SUSPECT_TRACKS] different tracks
+     * refused by every client, the last of them on a rebuilt session, because
+     * one such track may simply be gone.
      */
     private suspend fun isBotChecked(videoId: String, failure: Throwable?): Boolean {
         val asked = (failure as? StreamResolveException)?.diagnostics?.attempts.orEmpty()
             .filterNot { it.outcome.startsWith("selection:") }
         val signedIn = Innertube.cookie != null
         val allLoginRequired = asked.isNotEmpty() && asked.all { it.outcome == "playability:LOGIN_REQUIRED" }
+        val challenged = CleanVisionClient.sawBotCheck(videoId)
         val verdict = when {
-            signedIn -> allLoginRequired
+            signedIn -> allLoginRequired || (challenged && accountIsChallenged(videoId, asked.map { it.outcome }))
+            challenged -> true
             asked.isNotEmpty() && !allLoginRequired -> false
             else -> anonymousProbeSaysBot(videoId)
         }
@@ -172,6 +184,30 @@ object StreamResolver {
         DebugLog.w("YouTube is bot-checking this network${if (signedIn) " (signed in)" else ""}; " +
             "not asking again for ${BOT_CHECK_BACKOFF.inWholeSeconds}s")
         return true
+    }
+
+    private val suspects = AtomicReference<Set<String>>(emptySet())
+    private const val SUSPECT_TRACKS = 2
+
+    private fun accountIsChallenged(videoId: String, outcomes: List<String>): Boolean {
+        if (outcomes.isEmpty() || !outcomes.all { it.startsWith("playability:") }) return false
+        while (true) {
+            val old = suspects.load()
+            if (suspects.compareAndSet(old, old + videoId)) break
+        }
+        val rebuilt = rebuiltAt.load()?.let { it.elapsedNow() < REBUILD_SPACING } == true
+        return rebuilt && suspects.load().size >= SUSPECT_TRACKS
+    }
+
+    /**
+     * The verdict was on the old address. Without this a listener who did as
+     * told and switched networks was still refused until the hold ran out.
+     */
+    fun onNetworkChanged() {
+        botCheckedUntil.store(null)
+        suspects.store(emptySet())
+        failed.clear()
+        CleanVisionClient.forgetVisitor()
     }
 
     private suspend fun anonymousProbeSaysBot(videoId: String): Boolean {
@@ -230,7 +266,7 @@ object StreamResolver {
     fun onSessionChanged() {
         inFlight.snapshot().values.forEach { it.job.cancel() }; inFlight.clear(); recent.clear()
         failed.clear(); rebuiltAt.store(null)
-        botCheckedUntil.store(null); sustainedTrusted.clear()
+        botCheckedUntil.store(null); suspects.store(emptySet()); sustainedTrusted.clear()
         DebugLog.d("session changed; cleared upstream resolver flights and media URLs")
     }
     private fun keyVideoId(key: String): String? = key.split("|").getOrNull(1)

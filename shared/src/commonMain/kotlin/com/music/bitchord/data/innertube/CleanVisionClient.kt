@@ -52,12 +52,15 @@ internal object CleanVisionClient {
     sealed interface Outcome {
         data class Served(val stream: StreamResolver.ResolvedStream) : Outcome
         /** [reason] is for the Diagnostic Report: a status word, never a URL or an id. */
-        data class Declined(val reason: String) : Outcome
+        data class Declined(val reason: String, val botCheck: Boolean = false) : Outcome
     }
 
     private class Visitor(val id: String, val minted: TimeMark)
     private val visitor = AtomicReference<Visitor?>(null)
-    private val lastDeclined = AtomicReference<Pair<String, String>?>(null)
+    /** The last few refusals by track: songs are prepared side by side, so one slot is not enough. */
+    private class Refusal(val reason: String, val botCheck: Boolean)
+    private val refusals = AtomicReference<Map<String, Refusal>>(emptyMap())
+    private const val REFUSALS_KEPT = 32
 
     internal var mintVisitor: suspend () -> String? = { Innertube.mintAnonymousVisitor() }
     internal var transport: suspend (body: String, visitor: String) -> String = { body, visitor ->
@@ -79,7 +82,19 @@ internal object CleanVisionClient {
     fun forgetVisitor() { visitor.store(null) }
 
     /** Why this client last declined [videoId], for the report on a track nothing would serve. */
-    fun declinedReason(videoId: String): String? = lastDeclined.load()?.takeIf { it.first == videoId }?.second
+    fun declinedReason(videoId: String): String? = refusals.load()[videoId]?.reason
+
+    /** Whether [videoId] was last declined with YouTube's "confirm you're not a bot". */
+    fun sawBotCheck(videoId: String): Boolean = refusals.load()[videoId]?.botCheck == true
+
+    private fun note(videoId: String, refusal: Refusal?) {
+        while (true) {
+            val old = refusals.load()
+            if (refusal == null && videoId !in old) return
+            val kept = (old - videoId).entries.toList().takeLast(REFUSALS_KEPT - 1).associate { it.key to it.value }
+            if (refusals.compareAndSet(old, if (refusal == null) kept else kept + (videoId to refusal))) return
+        }
+    }
 
     suspend fun resolve(
         videoId: String,
@@ -96,8 +111,10 @@ internal object CleanVisionClient {
         if (outcome is Outcome.Declined) {
             // A refusal may be a verdict on the visitor rather than the track.
             forgetVisitor()
-            lastDeclined.store(videoId to outcome.reason)
+            note(videoId, Refusal(outcome.reason, outcome.botCheck))
             DebugLog.d("$videoId: clean visionOS declined (${outcome.reason})")
+        } else {
+            note(videoId, null)
         }
         return outcome
     }
@@ -109,8 +126,15 @@ internal object CleanVisionClient {
             ?: return Outcome.Declined("visitor_unavailable")
         val response = Json.parseToJsonElement(transport(requestBody(videoId, current.id), current.id)) as? JsonObject
             ?: return Outcome.Declined("response:not_json")
-        val status = ((response["playabilityStatus"] as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull
-        if (status != "OK") return Outcome.Declined("playability:${status ?: "missing"}")
+        val playability = response["playabilityStatus"] as? JsonObject
+        val status = (playability?.get("status") as? JsonPrimitive)?.contentOrNull
+        if (status != "OK") {
+            // The request asks in English, so the sentence can be read. An age
+            // gate has the same status, and only the words tell them apart.
+            val said = (playability?.get("reason") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            return Outcome.Declined("playability:${status ?: "missing"}",
+                botCheck = said.contains("not a bot", ignoreCase = true))
+        }
         // An adaptive URL for an active broadcast returns a single fragment.
         // Archived broadcasts have a duration and still use ordinary playback.
         val video = response["videoDetails"] as? JsonObject

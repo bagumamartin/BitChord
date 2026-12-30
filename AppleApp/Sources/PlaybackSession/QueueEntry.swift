@@ -54,6 +54,23 @@ struct QueueEntry: Identifiable, Hashable, Sendable, Codable {
         return id
     }
 
+    /// The YouTube id to look this song up by. A source add-on's track has an
+    /// id of its own that YouTube has never heard of.
+    var youTubeLookupId: String? {
+        guard let videoId, videoId.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+        return videoId
+    }
+
+    /// Whether Open Album has somewhere to go, or a way to find out.
+    var canOpenAlbum: Bool { albumId != nil || (youTubeLookupId != nil && !isVideo) }
+
+    /// Whether Open Artist has a page, or a name worth looking up.
+    var canOpenArtist: Bool {
+        if artistId != nil { return true }
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && !name.contains("•") && name.caseInsensitiveCompare("Unknown artist") != .orderedSame
+    }
+
     /// "title artist album" for the Automix speech/live guard (upstream
     /// `TransitionPlanner.itemText`).
     var itemText: String {

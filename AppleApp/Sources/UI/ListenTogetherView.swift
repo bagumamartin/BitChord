@@ -149,26 +149,29 @@ struct ListenTogetherView: View {
             }
         }
         .sheet(item: $sheet) { item in
-            switch item {
-            case .create:
-                // Nothing rises on its own once a party is made. The page
-                // underneath has just become a different page — a code, a member
-                // list — and an invite that arrives unasked is a popup, not a
-                // welcome. The invite is one tap away in the code section instead.
-                CreatePartySheet { }
-            case .joinCode:
-                JoinPartySheet(initialCode: joining?.code ?? "")
-            case .confirm:
-                JoinConfirmSheet(preview: joining, server: joiningServer)
-            case .invite:
-                InviteSheet()
+            Group {
+                switch item {
+                case .create:
+                    // Nothing rises on its own once a party is made. The page
+                    // underneath has just become a different page — a code, a member
+                    // list — and an invite that arrives unasked is a popup, not a
+                    // welcome. The invite is one tap away in the code section instead.
+                    CreatePartySheet { }
+                case .joinCode:
+                    JoinPartySheet(initialCode: joining?.code ?? "")
+                case .confirm:
+                    JoinConfirmSheet(preview: joining, server: joiningServer)
+                case .invite:
+                    InviteSheet()
+                }
             }
+            .toastHost()
         }
         #if os(iOS)
         // A second sheet over this one, which iOS stacks without trouble. The Mac
         // gets no sheet modifier here at all — see `serverSection` for why (#28).
         .sheet(isPresented: $serverEditorPresented) {
-            NavigationStack { PartyServerEditor() }
+            NavigationStack { PartyServerEditor() }.toastHost()
         }
         #endif
         .onChange(of: party.pendingPreview?.code) { _, code in

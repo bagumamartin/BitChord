@@ -199,6 +199,7 @@ struct SettingsView: View {
                         }
                     }
             }
+            .toastHost()
         }
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
@@ -237,7 +238,7 @@ struct SettingsView: View {
         // no beat model to time it. Presented here rather than through the root
         // binding because on macOS this screen is its own window and has no root
         // view above it.
-        .sheet(isPresented: $offerModelsSheet) { AutomixModelsSheet() }
+        .sheet(isPresented: $offerModelsSheet) { AutomixModelsSheet().toastHost() }
         .modifier(SettingsPlaybackPersist(
             controller: controller,
             crossfade: $crossfade,

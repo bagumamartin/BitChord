@@ -32,13 +32,12 @@ extension NowPlayingView {
                             // Legibility shadow: white text over a bright sleeve.
                             .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
                     }
-                    // Only a track YouTube gave an album id for leads anywhere.
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        guard let albumId = current?.albumId else { return }
-                        appModel.openPage(browseId: albumId, title: current?.albumName ?? String(localized: "Album"))
+                        guard let current, current.canOpenAlbum else { return }
+                        appModel.openAlbum(of: current)
                     }
-                    .accessibilityAddTraits(current?.albumId != nil ? .isButton : [])
+                    .accessibilityAddTraits(current?.canOpenAlbum == true ? .isButton : [])
                     // Explicit badge trails the title, matching Apple Music and
                     // Spotify. It stays outside the Marquee so a crawling title
                     // does not drag the badge with it.
@@ -241,7 +240,7 @@ extension NowPlayingView {
                 Button {
                     let enabled = !controller.mixWithOtherAudio
                     Haptics.play(enabled ? .toggleOn : .toggleOff)
-                    controller.setMixWithOtherAudio(enabled)
+                    controller.toggleMixWithOtherAudioSayingSo()
                 } label: {
                     Image(systemName: "waveform")
                         .scaledFont(size: 23, weight: .regular)
@@ -273,6 +272,9 @@ extension NowPlayingView {
                         VideoPlayback.shared.requestAutoVideo(for: nil)
                     } else {
                         showMusicVideos = enabled
+                        if enabled, controller.current?.videoId == nil {
+                            toast.show(String(localized: "No music video for this song"), kind: .info)
+                        }
                     }
                 } label: {
                     ZStack {
@@ -365,7 +367,7 @@ extension NowPlayingView {
         HStack(spacing: 0) {
             Button {
                 Haptics.play(controller.shuffleEnabled ? .toggleOff : .toggleOn)
-                controller.toggleShuffle()
+                controller.toggleShuffleSayingSo()
             } label: {
                 Image(systemName: "shuffle")
                     .scaledFont(size: 20, weight: .regular)
@@ -382,7 +384,7 @@ extension NowPlayingView {
                 Haptics.play(.select)
                 // Inside a spring animation so the repeat glyph's replace
                 // transition plays smoothly as the mode cycles off → all → one.
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.cycleRepeat() }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.cycleRepeatSayingSo() }
             } label: {
                 Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
                     .scaledFont(size: 20, weight: .regular)
@@ -398,7 +400,7 @@ extension NowPlayingView {
 
             Button {
                 Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
-                controller.toggleAutoplay()
+                controller.toggleAutoplaySayingSo()
             } label: {
                 Image(systemName: "infinity")
                     .scaledFont(size: 20, weight: .regular)
@@ -414,7 +416,7 @@ extension NowPlayingView {
             // AutoMix is the fourth and last slot, at the right end of the pill.
             Button {
                 Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.toggleAutomix() }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { controller.toggleAutomixSayingSo() }
             } label: {
                 AutomixGlyph(size: 20)
                     .foregroundStyle(controller.automixEnabled ? Theme.accent : .white.opacity(0.75))

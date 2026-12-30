@@ -414,4 +414,73 @@ class StreamResolverRecoveryTest {
             assertTrue(error.message!!.contains("even signed in"))
         }
     }
+
+    private suspend fun cleanClientSays(reason: String, body: suspend () -> Unit) {
+        val mint = CleanVisionClient.mintVisitor
+        val transport = CleanVisionClient.transport
+        try {
+            CleanVisionClient.mintVisitor = { "visitor" }
+            CleanVisionClient.transport = { _, _ ->
+                """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"$reason"}}"""
+            }
+            body()
+        } finally {
+            CleanVisionClient.mintVisitor = mint
+            CleanVisionClient.transport = transport
+            CleanVisionClient.forgetVisitor()
+        }
+    }
+
+    /** Issue 37: on a challenged network the other clients answer a bare ERROR. */
+    @Test fun mixedRefusalsOnAChallengedNetworkAreABotCheckUntilTheNetworkChanges() = runTest {
+        fixture {
+            cleanClientSays("Sign in to confirm you\u2019re not a bot") {
+                var asked = 0
+                StreamResolver.extraction = { id, ceiling, _ ->
+                    asked++
+                    CleanVisionClient.resolve(id, ceiling)
+                    throw refused("playability:ERROR", "po_token_unavailable")
+                }
+                assertFailsWith<StreamResolver.BotCheckException> { StreamResolver.resolve("guest-one") }
+                // The next track is answered without another request.
+                assertFailsWith<StreamResolver.BotCheckException> { StreamResolver.resolve("guest-two") }
+                assertEquals(1, asked)
+                StreamResolver.onNetworkChanged()
+                StreamResolver.extraction = { id, _, _ -> stream(id) }
+                assertNotNull(StreamResolver.resolve("guest-one"))
+            }
+        }
+    }
+
+    @Test fun anAccountRefusedOnTwoTracksAfterARebuildIsBotCheckedButOneTrackIsNot() = runTest {
+        fixture {
+            Innertube.cookie = "SAPISID=synthetic"
+            cleanClientSays("Sign in to confirm you\u2019re not a bot") {
+                StreamResolver.extraction = { id, ceiling, _ ->
+                    CleanVisionClient.resolve(id, ceiling)
+                    throw refused("playability:ERROR", "playability:ERROR")
+                }
+                assertIs<com.metrolist.innertubex.extraction.StreamResolveException>(
+                    assertFails { StreamResolver.resolve("account-one") })
+                StreamResolver.rebuildSession("account-one")
+                assertIs<com.metrolist.innertubex.extraction.StreamResolveException>(
+                    assertFails { StreamResolver.resolve("account-one") })
+                val error = assertFailsWith<StreamResolver.BotCheckException> { StreamResolver.resolve("account-two") }
+                assertTrue(error.message!!.contains("even signed in"))
+            }
+        }
+    }
+
+    @Test fun anAgeGateIsNotABotCheck() = runTest {
+        fixture {
+            cleanClientSays("Sign in to confirm your age") {
+                StreamResolver.extraction = { id, ceiling, _ ->
+                    CleanVisionClient.resolve(id, ceiling)
+                    throw refused("playability:ERROR")
+                }
+                assertIs<com.metrolist.innertubex.extraction.StreamResolveException>(
+                    assertFails { StreamResolver.resolve("age-gated") })
+            }
+        }
+    }
 }

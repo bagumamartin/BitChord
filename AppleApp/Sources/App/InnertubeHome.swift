@@ -62,6 +62,13 @@ struct YouTubeSong: Codable, Identifiable, Hashable {
     var id: String { videoId }
 }
 
+/// The channel an artist's id names. The signed-in library lists an artist as
+/// `MPLA` before the channel, which opens a bare list of the songs saved from
+/// them; the channel itself opens the artist's page.
+func artistChannel(_ browseId: String) -> String {
+    browseId.hasPrefix("MPLAUC") ? String(browseId.dropFirst(4)) : browseId
+}
+
 /// A shelf card: a track (videoId) or an album/playlist/artist (browseId).
 struct ShelfCard: Codable, Identifiable, Hashable {
     let title: String
@@ -81,13 +88,13 @@ struct ShelfCard: Codable, Identifiable, Hashable {
         subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
         thumbnailUrl = try c.decodeIfPresent(String.self, forKey: .thumbnailUrl)
         videoId = try c.decodeIfPresent(String.self, forKey: .videoId)
-        browseId = try c.decodeIfPresent(String.self, forKey: .browseId)
+        browseId = try c.decodeIfPresent(String.self, forKey: .browseId).map(artistChannel)
         isExplicit = try c.decodeIfPresent(Bool.self, forKey: .isExplicit)
         isVideo = try c.decodeIfPresent(Bool.self, forKey: .isVideo)
     }
     init(title: String, subtitle: String? = nil, thumbnailUrl: String? = nil, videoId: String? = nil, browseId: String? = nil, isExplicit: Bool? = nil, isVideo: Bool? = nil) {
         self.isVideo = isVideo
-        self.title = title; self.subtitle = subtitle; self.thumbnailUrl = thumbnailUrl; self.videoId = videoId; self.browseId = browseId; self.isExplicit = isExplicit
+        self.title = title; self.subtitle = subtitle; self.thumbnailUrl = thumbnailUrl; self.videoId = videoId; self.browseId = browseId.map(artistChannel); self.isExplicit = isExplicit
     }
 }
 

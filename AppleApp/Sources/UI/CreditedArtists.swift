@@ -86,9 +86,9 @@ struct OpenArtistAction: View {
             } label: {
                 Label("Open Artist", systemImage: "person.crop.circle")
             }
-        } else if let artistId {
+        } else {
             Button("Open Artist", systemImage: "person.crop.circle") {
-                appModel.openPage(browseId: artistId, title: artist)
+                appModel.openArtist(named: artist, knownId: artistId)
             }
         }
     }

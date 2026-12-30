@@ -365,6 +365,7 @@ extension PlaybackController {
         guard let entry = current, let id = entry.videoId else { return }
         OriginalVersion.shared.unpin(videoId: id)
         QualityUpgrade.askByHand(id)
+        upgradeAskedFor = (id, sourceDecisionNotes[id])
         debugLog.record("asked again for a better copy", about: id)
         restartCurrent(keepingPosition: smartVersionAlignment)
     }

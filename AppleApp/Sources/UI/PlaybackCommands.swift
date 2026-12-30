@@ -132,11 +132,11 @@ struct PlaybackCommands: Commands {
             // states whether shuffle is on, and picking it turns it over.
             Toggle("Shuffle", isOn: Binding(
                 get: { controller.shuffleEnabled },
-                set: { _ in controller.toggleShuffle() }
+                set: { _ in controller.toggleShuffleSayingSo() }
             ))
             .keyboardShortcut("s", modifiers: [.command, .shift])
 
-            Button(repeatTitle) { controller.cycleRepeat() }
+            Button(repeatTitle) { controller.cycleRepeatSayingSo() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
             Divider()

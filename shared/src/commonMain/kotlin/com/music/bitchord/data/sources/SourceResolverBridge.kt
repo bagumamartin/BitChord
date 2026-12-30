@@ -162,6 +162,20 @@ object SourceResolverBridge {
         SourceResolver.prefetchSubstitute(target)
     }
 
+    /** The same song from any other enabled source, for when YouTube blocks the network. */
+    fun standInForBlockedYouTube(
+        title: String,
+        artist: String,
+        durationSec: Int?,
+        album: String?,
+        isExplicit: Boolean?,
+        isVideo: Boolean,
+        callback: StreamCallback,
+    ) = lookup(callback) {
+        val target = TrackMatcher.Target(title, artist, durationSec, album, isExplicit, isVideo)
+        SourceResolver.standInForBlockedYouTube(target)
+    }
+
     /** The copy worth keeping as a file over whatever YouTube's ladder would give. */
     fun forDownload(
         title: String,
@@ -753,6 +767,9 @@ object SourceResolverBridge {
             belowRequest = stream.belowRequest,
             durationSec = stream.durationSec,
             sourceConfigId = stream.sourceConfigId,
+            sourceName = stream.sourceConfigId?.let { id ->
+                runCatching { SourceRegistry.instance(id)?.displayName }.getOrNull()
+            },
         ),
     )
 
@@ -815,6 +832,7 @@ data class StreamDocument(
     val belowRequest: Boolean = false,
     val durationSec: Int? = null,
     val sourceConfigId: String? = null,
+    val sourceName: String? = null,
 )
 
 /** One configured source, for the sources screen. */

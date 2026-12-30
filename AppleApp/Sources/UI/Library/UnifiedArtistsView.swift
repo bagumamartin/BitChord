@@ -300,14 +300,7 @@ struct ArtistGroupRow: View {
 
     var body: some View {
         PushLink {
-            LocalGroupPage(
-                title: group.name,
-                subtitle: Counted.songs(group.tracks.count),
-                artwork: group.tracks.first?.artwork,
-                tracks: group.tracks,
-                contextID: "local-artist:\(group.name)",
-                circularArtwork: true
-            )
+            DetailView(deviceArtist: group.name, tracks: group.tracks)
         } label: {
             HStack(spacing: 12) {
                 ArtworkView(url: group.tracks.first?.artworkURL, data: group.tracks.first?.artwork, side: 56)
@@ -333,7 +326,7 @@ struct ArtistGroupRow: View {
     }
 }
 
-/// A local album's or artist's own page — upstream's ca66070e model, where a
+/// A local album's own page — upstream's ca66070e model, where a
 /// folder group IS a release: cover header, play and shuffle, the songs.
 struct LocalGroupPage: View {
     let title: String
@@ -341,7 +334,6 @@ struct LocalGroupPage: View {
     let artwork: Data?
     let tracks: [LocalTrack]
     let contextID: String
-    var circularArtwork = false
     var showsTrackNumbers = false
     @Environment(PlaybackController.self) private var controller
 
@@ -349,7 +341,7 @@ struct LocalGroupPage: View {
         ScrollView {
             VStack(spacing: 18) {
                 ArtworkView(url: tracks.first?.artworkURL, data: artwork, side: 220)
-                    .clipShape(.rect(cornerRadius: circularArtwork ? 110 : 12, style: .continuous))
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
                     .shadow(color: .black.opacity(0.2), radius: 14, y: 6)
                     .padding(.top, 12)
 

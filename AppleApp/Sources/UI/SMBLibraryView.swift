@@ -86,7 +86,7 @@ struct SMBLibraryView: View {
                 }
             }
             .sheet(isPresented: $showingSignIn) {
-                SMBSignInSheet()
+                SMBSignInSheet().toastHost()
             }
             .refreshable { store.rescanAll() }
     }

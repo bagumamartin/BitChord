@@ -49,7 +49,7 @@ extension View {
             get: { active ? SongInfoPresenter.shared.entry : nil },
             set: { if active && $0 == nil { SongInfoPresenter.shared.dismiss() } }
         )) { entry in
-            SongInfoSheet(entry: entry)
+            SongInfoSheet(entry: entry).toastHost()
         }
     }
 }

@@ -42,7 +42,7 @@ extension SettingsView {
         #if os(iOS)
         rows.row("Play Alongside Other Apps", "mix", "background audio", "interrupt") {
             SettingsToggle("Play Alongside Other Apps", detail: "Other apps keep their sound while BitChord plays. iOS may then hide BitChord's controls on the Lock Screen and in Control Center.", isOn: Binding(
-                get: { controller.mixWithOtherAudio }, set: { controller.setMixWithOtherAudio($0) }
+                get: { controller.mixWithOtherAudio }, set: { _ in controller.toggleMixWithOtherAudioSayingSo() }
             ))
         }
         #endif
@@ -83,7 +83,7 @@ extension SettingsView {
         rows.row("Preload Videos for Instant Toggle", "warm", "preload", "video", "instant", "data", when: !showMusicVideos) {
             SettingsToggle("Preload Videos for Instant Toggle", detail: "Prepares video metadata on Wi-Fi while the player is open so toggling Video on starts faster", isOn: $preloadVideosForToggle)
         }
-        rows.row("Stream Videos over Cellular", "hotspot", "mobile data", when: showMusicVideos) {
+        rows.row("Stream Videos over Cellular", "hotspot", "mobile data") {
             Toggle(MeteredNetwork.videos, isOn: $videoOverCellular)
         }
         rows.row("Play Audio for Video Songs", "convert", "stop converting", "music video") {

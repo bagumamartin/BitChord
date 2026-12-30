@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// Transient confirmation for actions that have no other visible result.
 ///
@@ -8,11 +13,24 @@ import SwiftUI
 /// all completed *silently* — for actions that are otherwise invisible and, in
 /// two cases, destructive.
 ///
-/// Hosted once at the root (see `RootView`) so a notice is never clipped by the
-/// view that raised it — the same reason upstream puts its host at the top of the
-/// tree rather than inside each screen.
+/// Hosted at the root (see `RootView`) and again on every cover, sheet and
+/// window drawn over it (`toastHost()`): nothing the root draws can rise above
+/// those, so with one host a notice raised in the iPhone's player was shown
+/// behind the player. Exactly one host shows a notice, the frontmost.
+@MainActor
 @Observable
 final class ToastCenter {
+    /// One center for the app, for the player's own code as well as the views.
+    static let shared = ToastCenter()
+
+    /// A place notices can be drawn.
+    struct Host {
+        let id: UUID
+        #if os(macOS)
+        weak var window: NSWindow?
+        #endif
+    }
+
     /// An optional undo, offered as a trailing button on the banner.
     ///
     /// A struct rather than a tuple so `Notice` stays `Equatable` — the host
@@ -51,6 +69,14 @@ final class ToastCenter {
     /// presenter that outlives the menu.
     private(set) var confirmation: ConfirmationRequest?
 
+    /// In the order they appeared, so the last is on top.
+    @ObservationIgnored private var hosts: [Host] = []
+    /// The host drawing `current`.
+    private(set) var noticeHost: UUID?
+    /// The host whose sheet shows the track log or the confirmation. Kept apart
+    /// from `noticeHost`, because that sheet hosts notices of its own.
+    private(set) var sheetHost: UUID?
+
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
 
     /// How long a notice stays. Long enough to read, short enough that a burst of
@@ -58,7 +84,53 @@ final class ToastCenter {
     private let dwell: Duration = .seconds(3)
 
     func show(_ message: String, kind: Notice.Kind = .success, action: Action? = nil) {
-        show(message, kind: kind, action: action, dwell: Self.readingDwell(message, floor: dwell))
+        // A button needs time to be reached as well as read.
+        let floor = action == nil ? dwell : .seconds(6)
+        show(message, kind: kind, action: action, dwell: Self.readingDwell(message, floor: floor))
+        // These say something went wrong or can be put right, which nothing
+        // else on screen tells a VoiceOver listener.
+        if kind == .failure || action != nil { Self.announce(message) }
+    }
+
+    private static func announce(_ message: String) {
+        #if canImport(UIKit)
+        UIAccessibility.post(notification: .announcement, argument: message)
+        #else
+        NSAccessibility.post(
+            element: NSApp as Any, notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue]
+        )
+        #endif
+    }
+
+    func hostAppeared(_ host: Host) {
+        hosts.removeAll { $0.id == host.id }
+        hosts.append(host)
+        #if os(iOS)
+        // A cover that opens over a notice takes it along.
+        noticeHost = host.id
+        #endif
+    }
+
+    func hostDisappeared(_ id: UUID) {
+        hosts.removeAll { $0.id == id }
+        // A sheet that reports success and closes leaves its notice to the
+        // screen underneath.
+        if noticeHost == id { noticeHost = frontHost() }
+        if sheetHost == id { sheetHost = frontHost() }
+    }
+
+    private func frontHost() -> UUID? {
+        #if os(macOS)
+        var window = NSApp.keyWindow ?? NSApp.mainWindow
+        while let candidate = window {
+            if let host = hosts.last(where: { $0.window === candidate }) { return host.id }
+            window = candidate.sheetParent ?? candidate.parent
+        }
+        return (hosts.last { $0.window?.isVisible == true } ?? hosts.last)?.id
+        #else
+        return hosts.last?.id
+        #endif
     }
 
     /// Long enough to read the whole message: a short confirmation keeps the
@@ -83,11 +155,23 @@ final class ToastCenter {
 
     private func show(_ message: String, kind: Notice.Kind, action: Action? = nil, dwell: Duration) {
         dismissTask?.cancel()
+        noticeHost = frontHost()
         current = Notice(message: message, kind: kind, action: action)
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: dwell)
             guard !Task.isCancelled else { return }
             self?.current = nil
+        }
+    }
+
+    /// The outcome of an edit to the account's library, which YouTube can refuse
+    /// after the screen has already shown it as made. `done` is for edits
+    /// nothing on screen would otherwise confirm.
+    func libraryEdit(_ failure: String?, done: String? = nil) {
+        if let failure {
+            show(String(localized: "Couldn’t update library: \(failure)"), kind: .failure)
+        } else if let done {
+            show(done)
         }
     }
 
@@ -98,6 +182,7 @@ final class ToastCenter {
 
     /// Open the per-track playback log viewer for this entry.
     func showTrackLog(_ entry: QueueEntry) {
+        sheetHost = frontHost()
         trackLogEntry = entry
     }
 
@@ -109,6 +194,7 @@ final class ToastCenter {
     /// runs `request.onConfirm`, then clears — so a stale confirm can never
     /// fire twice.
     func requestConfirmation(_ request: ConfirmationRequest) {
+        sheetHost = frontHost()
         confirmation = request
     }
 
@@ -135,36 +221,62 @@ struct ConfirmationRequest: Identifiable {
     let onConfirm: () -> Void
 }
 
-/// The host view. Place once, at the top of the root view's hierarchy.
+/// The host view, placed by `toastHost()` over a whole screen.
 ///
 /// Also the presenter for the track-log viewer and destructive-action
 /// confirmations (see `ToastCenter.trackLogEntry` / `confirmation`): both are
 /// routinely raised from song menus, whose content is torn down on tap, so
 /// hanging their sheets here is what lets them appear at all.
 struct ToastHost: View {
+    /// The full player shows notices at the top: at the bottom they would cover
+    /// the very buttons they report on.
+    var edge: VerticalEdge = .bottom
     @Environment(ToastCenter.self) private var center
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var id = UUID()
+
+    private var notice: ToastCenter.Notice? { center.noticeHost == id ? center.current : nil }
 
     var body: some View {
+        // Read here, not in the bindings, so that a change re-renders this.
+        let sheets = center.sheetHost == id
+        let log = sheets ? center.trackLogEntry : nil
+        let request = sheets ? center.confirmation : nil
         VStack {
-            Spacer(minLength: 0)
-            if let notice = center.current {
+            if edge == .bottom { Spacer(minLength: 0) }
+            if let notice {
                 ToastBanner(notice: notice)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity
+                        : .move(edge: edge == .bottom ? .bottom : .top).combined(with: .opacity))
                     // On the Mac, clear of the floating playback pill (88pt
                     // band, see `MacPillInset`): sitting on it, a wrapped
                     // failure covered the transport it was reporting on.
-                    .padding(.bottom, Self.bottomClearance)
+                    .padding(.bottom, edge == .bottom ? Self.bottomClearance : 0)
+                    .padding(.top, edge == .top ? 8 : 0)
                     .padding(.horizontal, 16)
             }
+            if edge == .top { Spacer(minLength: 0) }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: center.current)
+        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: notice)
         // A toast is decorative confirmation; the action it announces has already
         // happened, and re-announcing it would double up with whatever caused it.
-        .allowsHitTesting(center.current != nil)
-        .sheet(item: trackLogBinding) { entry in
-            TrackLogSheet(entry: entry)
+        .allowsHitTesting(notice != nil)
+        #if os(macOS)
+        .background(ToastWindowReader { center.hostAppeared(.init(id: id, window: $0)) })
+        #else
+        .onAppear { center.hostAppeared(.init(id: id)) }
+        #endif
+        .onDisappear { center.hostDisappeared(id) }
+        .sheet(item: Binding(
+            get: { log },
+            set: { if $0 == nil, center.sheetHost == id { center.dismissTrackLog() } }
+        )) { entry in
+            TrackLogSheet(entry: entry).toastHost()
         }
-        .sheet(item: confirmationBinding) { request in
+        .sheet(item: Binding(
+            get: { request },
+            set: { if $0 == nil, center.sheetHost == id { center.dismissConfirmation() } }
+        )) { request in
             ConfirmationDialog(
                 title: request.title,
                 message: request.message,
@@ -180,21 +292,42 @@ struct ToastHost: View {
     #else
     private static let bottomClearance: CGFloat = 8
     #endif
+}
 
-    private var trackLogBinding: Binding<QueueEntry?> {
-        Binding(
-            get: { center.trackLogEntry },
-            set: { if $0 == nil { center.dismissTrackLog() } }
-        )
-    }
-
-    private var confirmationBinding: Binding<ConfirmationRequest?> {
-        Binding(
-            get: { center.confirmation },
-            set: { if $0 == nil { center.dismissConfirmation() } }
-        )
+extension View {
+    /// Lets notices be drawn over this screen. Put it on whatever covers the
+    /// screen below: a full-screen cover, a sheet's content, a window's root.
+    func toastHost(edge: VerticalEdge = .bottom) -> some View {
+        overlay { ToastHost(edge: edge) }
     }
 }
+
+#if os(macOS)
+/// Tells a host which window it is in, so a notice goes to the one in use.
+private struct ToastWindowReader: NSViewRepresentable {
+    let found: (NSWindow) -> Void
+
+    final class Probe: NSView {
+        var found: ((NSWindow) -> Void)?
+        /// It lies over the whole window and must not take its clicks.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            // Not during the view update that inserted this.
+            DispatchQueue.main.async { [weak self] in self?.found?(window) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.found = found
+        return probe
+    }
+
+    func updateNSView(_ probe: Probe, context: Context) { probe.found = found }
+}
+#endif
 
 private struct ToastBanner: View {
     let notice: ToastCenter.Notice

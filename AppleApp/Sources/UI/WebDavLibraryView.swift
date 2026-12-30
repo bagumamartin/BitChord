@@ -132,6 +132,7 @@ struct WebDavLibraryView: View {
                 rest: conflicts.filter { $0.id != conflict.id },
                 onDone: { next in activeConflict = next }
             )
+            .toastHost()
         }
     }
     @State private var activeConflict: WebDavConflict?

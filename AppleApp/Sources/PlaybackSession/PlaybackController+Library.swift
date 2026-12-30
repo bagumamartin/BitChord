@@ -24,14 +24,14 @@ extension PlaybackController {
     /// `LibraryActions.toggleLike` owns the optimistic write and its rollback;
     /// this adds the reporting, which every call site used to skip by writing
     /// the result to `_`. A refused rating was therefore invisible *and*
-    /// permanent — the heart kept a status the account did not have. `lastError`
-    /// is the app's single failure surface (RootView turns it into a toast), so
-    /// a like that YouTube refuses is said out loud in the same place a
-    /// playback failure is.
+    /// permanent — the heart kept a status the account did not have. A
+    /// like that YouTube refuses is said out loud, in a toast.
     func toggleLike(videoId: String) {
         Task { @MainActor [weak self] in
             if let failure = await self?.toggleLikeAndWait(videoId: videoId) {
-                self?.lastError = failure
+                // Not `lastError`: the player reads that as playback having
+                // stopped, and offers to retry it.
+                ToastCenter.shared.show(failure, kind: .failure)
             }
         }
     }

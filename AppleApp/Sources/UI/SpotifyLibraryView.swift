@@ -47,7 +47,7 @@ struct SpotifyLibraryView: View {
         }
         .task { await load() }
         .sheet(isPresented: $showImport) {
-            SpotifyImportSheet()
+            SpotifyImportSheet().toastHost()
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 400)

@@ -15,7 +15,11 @@ struct DetailView: View {
     let initialTitle: String
     /// The second half of YouTube's browse target, when the shelf that opened
     /// this page carried one (e.g. a category or "More" link).
-    var params: String? = nil
+    let params: String?
+    /// An artist's songs from files on this device. When there are any, the page
+    /// is built from them and asks YouTube for nothing.
+    private let deviceTracks: [LocalTrack]
+    private var isDevice: Bool { !deviceTracks.isEmpty }
     @Environment(PlaybackController.self) private var controller
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
@@ -24,7 +28,7 @@ struct DetailView: View {
     #endif
     @State private var page: DetailPageModel?
     @State private var error: String?
-    @State private var loading = true
+    @State private var loading: Bool
     @State private var headerArt: Data?
     /// The header picture's colours, sampled once when it arrives.
     @State private var headerColors: [Color]?
@@ -84,6 +88,24 @@ struct DetailView: View {
     @State private var showAllGrid: ShowAllGrid?
     @State private var artistSignature: ArtistSignature?
 
+    init(browseId: String, initialTitle: String, params: String? = nil) {
+        self.browseId = artistChannel(browseId)
+        self.initialTitle = initialTitle
+        self.params = params
+        deviceTracks = []
+        _loading = State(initialValue: true)
+    }
+
+    /// The page of an artist whose music is on this device.
+    init(deviceArtist name: String, tracks: [LocalTrack]) {
+        browseId = "local-artist:\(name)"
+        initialTitle = name.isEmpty ? String(localized: "Unknown Artist") : name
+        params = nil
+        deviceTracks = tracks
+        _page = State(initialValue: DetailPageModel.deviceArtist(name: initialTitle, browseId: browseId, tracks: tracks))
+        _loading = State(initialValue: false)
+    }
+
     /// Whether the window is wide enough for the roomier header controls.
     ///
     /// A size class, not an idiom: an iPad in a narrow split view is a compact
@@ -132,7 +154,8 @@ struct DetailView: View {
             TextField("Title", text: $renameTitle)
             Button("Save") {
                 Task {
-                    _ = await LibraryActions.renamePlaylist(playlistId: browseId, title: renameTitle)
+                    let failure = await LibraryActions.renamePlaylist(playlistId: browseId, title: renameTitle)
+                    toast.libraryEdit(failure, done: String(localized: "Playlist renamed"))
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -144,6 +167,7 @@ struct DetailView: View {
             Button("Cancel", role: .cancel) {}
         }
         .task(id: auth.sessionEpoch) {
+            guard !isDevice else { return }
             page = nil; continuation = nil; headerArt = nil; headerColors = nil; heroPhoto = nil
             appleArt = nil; titleLogo = nil
             saving = false; subscribing = false; subscriptionOverride = nil
@@ -241,6 +265,9 @@ struct DetailView: View {
                         if !page.songs.isEmpty {
                             if searching {
                                 searchField(tint: tint)
+                            }
+                            if isDevice {
+                                deviceAlbumShelf
                             }
                             trackList(page, width: width)
                                 .padding(.horizontal, 16)
@@ -353,7 +380,8 @@ struct DetailView: View {
 
     @ViewBuilder
     private func detailActionsMenu(page: DetailPageModel?) -> some View {
-        if let page {
+        // Sharing and pinning are for pages YouTube has.
+        if let page, !isDevice {
             Menu {
                 if let urlString = page.url, let url = URL(string: urlString) {
                     ShareLink(item: url) {
@@ -466,13 +494,7 @@ struct DetailView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         artistName(title, tint: tint, width: width, artHeight: artHeight)
                         if !page.songs.isEmpty {
-                            HStack(spacing: 12) {
-                                PlayPill(
-                                    iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(browseId),
-                                    fill: playColor(tint), label: colorScheme == .dark ? .black : .white
-                                ) { playContext(page) }
-                                ShufflePill { playContext(page, shuffled: true) }
-                            }
+                            artistPills(page, tint: tint)
                         }
                     }
                     Spacer(minLength: 0)
@@ -527,13 +549,26 @@ struct DetailView: View {
         }
     }
 
+    private func artistPills(_ page: DetailPageModel, tint: ArtworkPalette.PageTint) -> some View {
+        HStack(spacing: 12) {
+            PlayPill(
+                iconOnly: false, isPlaying: controller.isPlaybackContextPlaying(browseId),
+                fill: playColor(tint), label: colorScheme == .dark ? .black : .white
+            ) { playContext(page) }
+            ShufflePill { playContext(page, shuffled: true) }
+        }
+    }
+
     /// The phone's controls: a large Play in the middle with Shuffle and
     /// Subscribe either side, as upstream and Apple Music have them. With
     /// nothing to play, Subscribe is the one action, so it is spelled out
     /// rather than left as a lone star.
     @ViewBuilder
     private func compactArtistActions(_ page: DetailPageModel, tint: ArtworkPalette.PageTint) -> some View {
-        if !page.songs.isEmpty {
+        if isDevice {
+            // Files have no channel to subscribe to.
+            artistPills(page, tint: tint)
+        } else if !page.songs.isEmpty {
             HStack(spacing: 24) {
                 CircleIconButton(icon: Image(.bchShuffle), label: String(localized: "Shuffle"), size: 52, glass: true) {
                     playContext(page, shuffled: true)
@@ -724,7 +759,9 @@ struct DetailView: View {
 
     /// Plays or pauses this page as a context, with the current shuffle state.
     private func playContext(_ page: DetailPageModel, shuffled: Bool = false) {
-        let entries = page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) }
+        let entries = isDevice
+            ? deviceTracks.map(QueueEntry.from)
+            : page.songs.map { toEntry($0, fallbackArt: fallbackArt(page)) }
         if shuffled {
             controller.play(
                 entries, context: page.title, contextID: browseId,
@@ -1270,7 +1307,9 @@ struct DetailView: View {
         }
         let owned = page.playlistOwned == true && filter.isEmpty
 
-        if kind(of: page) == .artist {
+        if isDevice {
+            deviceSongList
+        } else if kind(of: page) == .artist {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Top songs")
                     .font(Theme.Fonts.sectionTitle)
@@ -1366,6 +1405,91 @@ struct DetailView: View {
                 }
                 .rowKeyboardNavigation(ids: songs.map { toEntry($0, fallbackArt: fallback).id })
             }
+    }
+
+    /// Every song this device has by the artist, not only a top few: they are
+    /// the listener's own files.
+    private var deviceSongList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Songs")
+                .font(Theme.Fonts.sectionTitle)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            LazyVStack(spacing: 0) {
+                ForEach(Array(deviceTracks.enumerated()), id: \.element.id) { index, track in
+                    SongRow(
+                        entry: QueueEntry.from(track),
+                        play: {
+                            controller.play(
+                                deviceTracks.map(QueueEntry.from), at: index,
+                                context: initialTitle, contextID: browseId
+                            )
+                        },
+                        playNext: { controller.playNext(QueueEntry.from(track)) },
+                        addToQueue: { controller.addToQueue(QueueEntry.from(track)) }
+                    )
+                }
+            }
+            .rowKeyboardNavigation(ids: deviceTracks.map { QueueEntry.from($0).id })
+        }
+    }
+
+    /// The artist's albums on this device, in the run every other shelf uses.
+    private var deviceAlbumShelf: some View {
+        let side: CGFloat = isWide ? 170 : 150
+        return VStack(alignment: .leading, spacing: Theme.Metrics.headingSpacing) {
+            Text("Albums")
+                .font(Theme.Fonts.sectionTitle)
+            ShelfScroller(inset: 28) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(deviceAlbums, id: \.name) { album in
+                        PushLink {
+                            LocalGroupPage(
+                                title: album.name,
+                                subtitle: "\(initialTitle) • \(Counted.songs(album.tracks.count))",
+                                artwork: album.tracks.first?.artwork,
+                                tracks: album.tracks,
+                                contextID: "local-album:\(initialTitle):\(album.name)",
+                                showsTrackNumbers: true
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ArtworkView(url: album.tracks.first?.artworkURL, data: album.tracks.first?.artwork, side: side)
+                                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                                    .padding(.bottom, 4)
+                                Text(album.name)
+                                    .font(.callout.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(Counted.songs(album.tracks.count))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: side, alignment: .leading)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 8)
+        .padding(.bottom, 20)
+    }
+
+    private var deviceAlbums: [(name: String, tracks: [LocalTrack])] {
+        Dictionary(grouping: deviceTracks) { $0.album.isEmpty ? String(localized: "Unknown Album") : $0.album }
+            .map { name, tracks in
+                (name: name, tracks: tracks.sorted {
+                    localTrackComesBefore(
+                        trackNumber: $0.trackNumber, path: $0.path,
+                        trackNumber: $1.trackNumber, path: $1.path
+                    )
+                })
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     /// An artist's top songs as upstream lays them out: columns of four, at most
@@ -1588,12 +1712,12 @@ struct DetailView: View {
     private func loadArtistArt(_ page: DetailPageModel) async {
         let repository = AppleArtistArtRepository.shared
         var art = await repository.cached(browseId)
-        if art == nil { await showHero(page.thumbnailUrl.map { SharedArtwork.sized($0, Self.heroPixels) ?? $0 }, page: page) }
+        if art == nil { await showHero(await pagePhoto(page), page: page) }
         if !NetworkQuality.shared.constrained {
             let releases = page.sections.flatMap(\.items).filter { $0.browseId?.hasPrefix("MPRE") == true }
             art = await repository.art(
                 browseId: browseId, name: page.title.isEmpty ? initialTitle : page.title,
-                titles: page.songs.map(\.title) + releases.map(\.title)
+                titles: page.songs.map(\.title) + releases.map(\.title) + deviceTracks.map(\.album)
             ) ?? art
         }
         guard !Task.isCancelled else { return }
@@ -1604,18 +1728,28 @@ struct DetailView: View {
                 logo = await ArtworkCache.shared.decode(data, key: ArtworkCache.key(for: data, pixels: 1000), pixels: 1000)
             }
             guard !Task.isCancelled else { return }
-            if await showHero(art.hero.url(width: Self.heroPixels, format: "jpg"), page: page, art: art, logo: logo) { return }
+            let portrait = await ArtworkRequests.shared.data(url: art.hero.url(width: Self.heroPixels, format: "jpg"), headers: [:])
+            if await showHero(portrait, page: page, art: art, logo: logo) { return }
         }
         if heroPhoto == nil, !Task.isCancelled {
-            await showHero(page.thumbnailUrl.map { SharedArtwork.sized($0, Self.heroPixels) ?? $0 }, page: page)
+            await showHero(await pagePhoto(page), page: page)
         }
+    }
+
+    /// The page's own picture: YouTube's photo, or a cover from the artist's files.
+    private func pagePhoto(_ page: DetailPageModel) async -> Data? {
+        if let url = page.thumbnailUrl,
+           let data = await ArtworkRequests.shared.data(url: SharedArtwork.sized(url, Self.heroPixels) ?? url, headers: [:]) {
+            return data
+        }
+        return deviceTracks.lazy.compactMap(\.artwork).first
     }
 
     @discardableResult
     private func showHero(
-        _ url: String?, page: DetailPageModel, art: AppleArtistArt? = nil, logo: PlatformImage? = nil
+        _ data: Data?, page: DetailPageModel, art: AppleArtistArt? = nil, logo: PlatformImage? = nil
     ) async -> Bool {
-        guard let url, let data = await ArtworkRequests.shared.data(url: url, headers: [:]) else { return false }
+        guard let data else { return false }
         let pixels = Self.heroPixels
         guard let photo = await ArtworkCache.shared.decode(data, key: ArtworkCache.key(for: data, pixels: pixels), pixels: pixels) else { return false }
         var colors = await sampledColors(data, seed: page.title.hashValue)
@@ -1648,6 +1782,7 @@ struct DetailView: View {
     }
 
     private func load(force: Bool = false) async {
+        guard !isDevice else { return }
         let request = UUID(); pageRequestID = request
         let generation = PageSession.generation()
         loading = page == nil
@@ -1757,7 +1892,7 @@ struct DetailView: View {
     }
 
     private func mirrorPlaybackContext() {
-        guard controller.ownsPlaybackContextWindow(browseId), var page else { return }
+        guard !isDevice, controller.ownsPlaybackContextWindow(browseId), var page else { return }
         page.songs = controller.playbackContextEntries.compactMap { entry in
             guard let videoId = entry.videoId else { return nil }
             return DetailPageModel.SongPayload(
@@ -1847,8 +1982,12 @@ struct DetailView: View {
     }
 
     private func setPrivacy(_ value: String) async {
+        let previous = privacy
         privacy = value
-        _ = await LibraryActions.setPlaylistPrivacy(playlistId: browseId, privacy: value)
+        let failure = await LibraryActions.setPlaylistPrivacy(playlistId: browseId, privacy: value)
+        // Never leave a playlist looking private that is not.
+        if failure != nil, privacy == value { privacy = previous }
+        toast.libraryEdit(failure)
     }
 
     private func removeDuplicates(_ page: DetailPageModel) async {
@@ -1858,7 +1997,9 @@ struct DetailView: View {
             return (setVideoId, song.videoId)
         }
         let failure = await LibraryActions.removeDuplicates(playlistId: browseId, songs: pairs)
-        guard generation == PageSession.generation(), !Task.isCancelled, failure == nil else { return }
+        guard generation == PageSession.generation(), !Task.isCancelled else { return }
+        toast.libraryEdit(failure)
+        guard failure == nil else { return }
         var seen = Set<String>()
         var kept: [DetailPageModel.SongPayload] = []
         for song in page.songs {
@@ -1871,13 +2012,23 @@ struct DetailView: View {
 
     private func reorder(from source: IndexSet, to dest: Int) async {
         guard var page else { return }
+        let before = page.songs.map(\.setVideoId)
         page.songs.move(fromOffsets: source, toOffset: dest)
         self.page = page
         guard let from = source.first else { return }
         let movedIndex = dest > from ? dest - 1 : dest
         guard page.songs.indices.contains(movedIndex), let setVideoId = page.songs[movedIndex].setVideoId else { return }
         let successor = page.songs.indices.contains(movedIndex + 1) ? page.songs[movedIndex + 1].setVideoId : nil
-        _ = await LibraryActions.movePlaylistItem(playlistId: browseId, setVideoId: setVideoId, successorSetVideoId: successor)
+        let moved = page.songs.map(\.setVideoId)
+        let failure = await LibraryActions.movePlaylistItem(playlistId: browseId, setVideoId: setVideoId, successorSetVideoId: successor)
+        toast.libraryEdit(failure)
+        // Back where it was, unless the list has changed again since.
+        if failure != nil, var current = self.page, current.songs.map(\.setVideoId) == moved,
+           Set(before).count == before.count {
+            let rows = Dictionary(uniqueKeysWithValues: current.songs.map { ($0.setVideoId, $0) })
+            current.songs = before.compactMap { rows[$0] }
+            self.page = current
+        }
     }
 
     private func loadCanvas(_ page: DetailPageModel) async {

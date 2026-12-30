@@ -1392,20 +1392,15 @@ struct SearchView: View {
     private func searchHitRow(_ hit: SearchHitDTO) -> some View {
         Group {
             if hit.isBrowse, let browseId = hit.browseId {
-                PushLink(destination: DetailView(browseId: browseId, initialTitle: hit.title)) {
+                PushLink {
+                    // Recorded by the page: a tap gesture beside a link in a
+                    // list takes the tap away from the link on iPhone.
+                    DetailView(browseId: browseId, initialTitle: hit.title)
+                        .onAppear { recordBrowse(hit, browseId: browseId) }
+                } label: {
                     browseRow(hit)
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(TapGesture().onEnded {
-                    // Tapping a result records the rich entity —
-                    // real artwork and type — for the recents list.
-                    RecentSearchStore.record(RecentSearchEntity(
-                        id: browseId, title: hit.title,
-                        subtitle: hit.subtitle ?? "",
-                        artworkUrl: hit.thumbnailUrl,
-                        entityType: browseEntityType(hit)
-                    ))
-                })
                 .shelfCardContextMenu(
                     ShelfCard(
                         title: hit.title, subtitle: hit.subtitle,
@@ -1437,6 +1432,16 @@ struct SearchView: View {
         .searchRowChrome()
     }
 
+    /// Keeps an opened result, with its real artwork and type, for the recents list.
+    private func recordBrowse(_ hit: SearchHitDTO, browseId: String) {
+        RecentSearchStore.record(RecentSearchEntity(
+            id: browseId, title: hit.title,
+            subtitle: hit.subtitle ?? "",
+            artworkUrl: hit.thumbnailUrl,
+            entityType: browseEntityType(hit)
+        ))
+    }
+
     /// One live media row in the typeahead dropdown. A track starts a radio from
     /// itself (upstream's `onTopResultPlay` — the dropdown is a set of answers,
     /// not a running order); a browse hit opens its page. Shares the result-row
@@ -1445,18 +1450,15 @@ struct SearchView: View {
     private func typeaheadRow(_ hit: SearchHitDTO) -> some View {
         Group {
             if hit.isBrowse, let browseId = hit.browseId {
-                PushLink(destination: DetailView(browseId: browseId, initialTitle: hit.title)) {
+                PushLink {
+                    // Recorded by the page: a tap gesture beside a link in a
+                    // list takes the tap away from the link on iPhone.
+                    DetailView(browseId: browseId, initialTitle: hit.title)
+                        .onAppear { recordBrowse(hit, browseId: browseId) }
+                } label: {
                     browseRow(hit)
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(TapGesture().onEnded {
-                    RecentSearchStore.record(RecentSearchEntity(
-                        id: browseId, title: hit.title,
-                        subtitle: hit.subtitle ?? "",
-                        artworkUrl: hit.thumbnailUrl,
-                        entityType: browseEntityType(hit)
-                    ))
-                })
                 .shelfCardContextMenu(
                     ShelfCard(
                         title: hit.title, subtitle: hit.subtitle,

@@ -42,6 +42,8 @@ extension PlaybackController {
         var resolutionAt: TimeInterval? = nil
         var origin: Origin = .other
         var youtubeVideoId: String? = nil
+        /// The source playing in YouTube's place while it blocks this network.
+        var standInName: String? = nil
 
         enum Origin: String, Sendable { case local, cache, youtube, substitute, other }
 
@@ -360,7 +362,14 @@ extension PlaybackController {
         case .preferred(let stream):
             // Metadata identifies a candidate, not its audio. The selected
             // upload remains the reference while the upgrade path verifies it.
-            let source = try await fallback.value
+            let source: ResolvedSource
+            do {
+                source = try await fallback.value
+            } catch {
+                source = try await recoverRefusedTrack(entry, videoId: videoId, prefs: prefs, lookup: lookup, error: error)
+                await latencyResolved?(ProcessInfo.processInfo.systemUptime, "cold", source.clientName ?? "recovered")
+                return ResolveOutcome(source: source, leftover: nil, decisionNote: report.explanation)
+            }
             await latencyResolved?(source.resolutionAt ?? ProcessInfo.processInfo.systemUptime, "cold", source.clientName ?? "YouTube")
             return ResolveOutcome(source: source, leftover: Task { stream },
                 decisionNote: String(localized: "A preferred copy is waiting for recording verification."))
@@ -411,18 +420,29 @@ extension PlaybackController {
     }
 
     /// What plays when YouTube refused every way this app has of asking for a
-    /// track: the same recording from another enabled catalogue, or else the
-    /// track's YouTube Music counterpart — the Song/Video pairing YouTube itself
-    /// publishes — when its length agrees with the song's. Only when both miss
-    /// does the original failure stand, and the queue moves on.
+    /// track. When it is blocking the whole network, that is the same song from
+    /// another enabled source. When it is only this track, it is the YouTube
+    /// Music counterpart — the Song/Video pairing YouTube itself publishes — if
+    /// its length agrees with the song's. Otherwise the original failure stands.
     private static func recoverRefusedTrack(
         _ entry: QueueEntry, videoId: String, prefs: ResolvePrefs,
         lookup: Task<QualityUpgrade.Candidate?, Never>, error: Error
     ) async throws -> ResolvedSource {
+        if InnertubeStreamResolver.StreamError.isBotCheck(error) {
+            // Every other YouTube ask would be refused too.
+            lookup.cancel()
+            guard let stream = await SourceSubstitution.standInForBlockedYouTube(entry) else { throw error }
+            try Task.checkCancellation()
+            let name = stream.sourceName ?? String(localized: "Alternative source")
+            PlaybackDebugLog.shared.record("YouTube is blocking this network; playing from \(name)", about: videoId)
+            return ResolvedSource(
+                source: stream.url, headers: stream.headers, kbps: stream.kbps ?? 0,
+                lossless: stream.lossless, codec: stream.codec, durationSec: stream.durationSec,
+                clientName: name, origin: .substitute, standInName: name
+            )
+        }
         if let stream = await lookup.value { QualityUpgrade.shelve(videoId, stream: stream) }
-        // The counterpart is another YouTube ask, which a bot check refuses too.
-        if !InnertubeStreamResolver.StreamError.isBotCheck(error),
-           let twin = await counterpart(of: entry, videoId: videoId) {
+        if let twin = await counterpart(of: entry, videoId: videoId) {
             do {
                 var source = try await resolveYouTube(videoId: twin, prefs: prefs)
                 source.clientName = "counterpart " + (source.clientName ?? "unknown")
@@ -697,7 +717,8 @@ extension PlaybackController {
             let buffered = ResolvedSource(
                 source: path, headers: [:], kbps: chosen.kbps,
                 lossless: chosen.lossless, codec: chosen.codec,
-                durationSec: chosen.durationSec, origin: .substitute
+                durationSec: chosen.durationSec, origin: .substitute,
+                standInName: chosen.standInName
             )
             return ResolveOutcome(source: buffered, leftover: outcome.leftover, decisionNote: outcome.decisionNote)
         } catch is CancellationError {

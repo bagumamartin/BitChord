@@ -114,6 +114,7 @@ extension PlaybackController {
         position = 0
         if let entry = current {
             if !sameSong {
+                announceStandIn(for: entry)
                 refreshArtwork(entry, source: info.source)
                 fetchCanvas(for: entry)
                 bestPartItemDidChange()

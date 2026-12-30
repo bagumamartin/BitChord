@@ -85,6 +85,35 @@ extension DetailPageModel {
             url: nil
         )
     }
+
+    /// An artist's page made of files on this device, each known by its path.
+    static func deviceArtist(name: String, browseId: String, tracks: [LocalTrack]) -> DetailPageModel {
+        DetailPageModel(
+            browseId: browseId,
+            title: name,
+            subtitle: "",
+            thumbnailUrl: tracks.lazy.compactMap(\.artworkURL).first,
+            songs: tracks.map {
+                SongPayload(
+                    videoId: $0.path, title: $0.title, artist: $0.artist,
+                    thumbnailUrl: $0.artworkURL, durationText: nil, albumName: $0.album,
+                    isVideo: false, artistId: nil, albumId: nil, setVideoId: nil
+                )
+            },
+            sections: [],
+            description: nil,
+            subscriberCountText: nil,
+            monthlyListenerCount: nil,
+            subscription: nil,
+            continuation: nil,
+            suggestedSongs: [],
+            libraryPlaylistId: nil,
+            librarySaved: nil,
+            playlistOwned: nil,
+            type: "ARTIST",
+            url: nil
+        )
+    }
 }
 
 struct DetailPageModel: Codable {

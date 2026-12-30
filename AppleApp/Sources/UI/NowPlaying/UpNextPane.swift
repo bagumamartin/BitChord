@@ -666,7 +666,7 @@ struct UpNextPane: View {
             // Shuffle
             Button {
                 Haptics.play(controller.shuffleEnabled ? .toggleOff : .toggleOn)
-                controller.toggleShuffle()
+                controller.toggleShuffleSayingSo()
             } label: {
                 Image(systemName: "shuffle")
                     .scaledFont(size: 16, weight: .regular)
@@ -686,7 +686,7 @@ struct UpNextPane: View {
             Button {
                 Haptics.play(.select)
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                    controller.cycleRepeat()
+                    controller.cycleRepeatSayingSo()
                 }
             } label: {
                 Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")
@@ -707,7 +707,7 @@ struct UpNextPane: View {
             // AutoPlay
             Button {
                 Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
-                controller.toggleAutoplay()
+                controller.toggleAutoplaySayingSo()
             } label: {
                 Image(systemName: "infinity")
                     .scaledFont(size: 16, weight: .regular)
@@ -727,7 +727,7 @@ struct UpNextPane: View {
             Button {
                 Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                    controller.toggleAutomix()
+                    controller.toggleAutomixSayingSo()
                 }
             } label: {
                 AutomixGlyph(size: 18)

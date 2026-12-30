@@ -57,7 +57,7 @@ struct SpotifyPlaylistPageView: View {
             #endif
         }
         .sheet(isPresented: $showImport) {
-            SpotifyImportSheet(initialPlaylistId: playlistId == "liked" ? nil : playlistId, initialName: initialName)
+            SpotifyImportSheet(initialPlaylistId: playlistId == "liked" ? nil : playlistId, initialName: initialName).toastHost()
         }
         .task {
             let s = SpotifyPlaybackStore.shared.session(

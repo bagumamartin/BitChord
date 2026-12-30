@@ -192,7 +192,7 @@ struct PlaybackPill: View {
         return HStack(spacing: tight ? 10 : 16) {
             HStack(spacing: 4) {
                 pillButton(String(localized: "Shuffle"), system: "shuffle") {
-                    controller.toggleShuffle()
+                    controller.toggleShuffleSayingSo()
                 }
                 .foregroundStyle(controller.shuffleEnabled ? Color.accentColor : .primary)
 
@@ -231,7 +231,7 @@ struct PlaybackPill: View {
 
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                        controller.cycleRepeat()
+                        controller.cycleRepeatSayingSo()
                     }
                 } label: {
                     Image(systemName: controller.repeatMode == .one ? "repeat.1" : "repeat")

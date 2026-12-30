@@ -98,11 +98,11 @@ struct SongActionButtons: View {
         if entry.id == controller.current?.id {
             if controller.canRevertToOriginal {
                 Divider()
-                Button("Revert to Original", systemImage: "arrow.uturn.backward") { controller.revertToOriginal() }
+                Button("Revert to Original", systemImage: "arrow.uturn.backward") { controller.revertToOriginalSayingSo() }
             }
             if controller.canUpgradeQuality {
                 Divider()
-                Button("Upgrade Quality", systemImage: "arrow.up.to.line") { controller.upgradeQuality() }
+                Button("Upgrade Quality", systemImage: "arrow.up.to.line") { controller.upgradeQualitySayingSo() }
             }
         }
         if !entry.isLocal {
@@ -123,12 +123,12 @@ struct SongActionButtons: View {
                 }
             }
         }
-        if let albumId = entry.albumId {
-            Button("Open Album", systemImage: "square.stack") {
-                appModel.openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
-            }
+        if entry.canOpenAlbum {
+            Button("Open Album", systemImage: "square.stack") { appModel.openAlbum(of: entry) }
         }
-        OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
+        if entry.canOpenArtist {
+            OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
+        }
         if SongInfoLoader.supports(entry) {
             Button("Song Info…", systemImage: "info.circle") {
                 SongInfoPresenter.shared.show(entry)
@@ -298,12 +298,12 @@ struct NowPlayingMorePopover: View {
                 if entry.id == controller.current?.id {
                     if controller.canUpgradeQuality {
                         popoverRow("Upgrade Quality", systemImage: "sparkles") {
-                            controller.upgradeQuality()
+                            controller.upgradeQualitySayingSo()
                         }
                     }
                     if controller.canRevertToOriginal {
                         popoverRow("Revert to Original", systemImage: "arrow.uturn.backward") {
-                            controller.revertToOriginal()
+                            controller.revertToOriginalSayingSo()
                         }
                     }
                     if controller.canUpgradeQuality || controller.canRevertToOriginal {
@@ -339,12 +339,10 @@ struct NowPlayingMorePopover: View {
                 }
 
                 // Navigation.
-                if entry.albumId != nil || entry.artistId != nil {
+                if entry.canOpenAlbum || entry.canOpenArtist {
                     Divider().padding(.vertical, 4)
-                    if let albumId = entry.albumId {
-                        popoverRow("Open Album", systemImage: "square.stack") {
-                            appModel.openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
-                        }
+                    if entry.canOpenAlbum {
+                        popoverRow("Open Album", systemImage: "square.stack") { appModel.openAlbum(of: entry) }
                     }
                     // A collaboration credits several artists; a flat popover
                     // cannot nest a picker, so each credit gets its own row.
@@ -355,9 +353,9 @@ struct NowPlayingMorePopover: View {
                                 appModel.openArtist(named: credit.name, knownId: credit.browseId)
                             }
                         }
-                    } else if let artistId = entry.artistId {
+                    } else if entry.canOpenArtist {
                         popoverRow("Open Artist", systemImage: "person.crop.circle") {
-                            appModel.openPage(browseId: artistId, title: entry.artist)
+                            appModel.openArtist(named: entry.artist, knownId: entry.artistId)
                         }
                     }
                 }
@@ -391,14 +389,14 @@ struct NowPlayingMorePopover: View {
                 }
                 if sleepExpanded {
                     VStack(alignment: .leading, spacing: 2) {
-                        popoverRow("Sleep 15 min", systemImage: "clock") { controller.startSleep(minutes: 15) }
-                        popoverRow("Sleep 30 min", systemImage: "clock") { controller.startSleep(minutes: 30) }
-                        popoverRow("Sleep 45 min", systemImage: "clock") { controller.startSleep(minutes: 45) }
-                        popoverRow("Sleep 60 min", systemImage: "clock") { controller.startSleep(minutes: 60) }
-                        popoverRow("Stop after this track", systemImage: "stop.circle") { controller.startSleepAfterTrack() }
+                        popoverRow("Sleep 15 min", systemImage: "clock") { controller.startSleepSayingSo(minutes: 15) }
+                        popoverRow("Sleep 30 min", systemImage: "clock") { controller.startSleepSayingSo(minutes: 30) }
+                        popoverRow("Sleep 45 min", systemImage: "clock") { controller.startSleepSayingSo(minutes: 45) }
+                        popoverRow("Sleep 60 min", systemImage: "clock") { controller.startSleepSayingSo(minutes: 60) }
+                        popoverRow("Stop after this track", systemImage: "stop.circle") { controller.startSleepAfterTrackSayingSo() }
                         if controller.sleepTimerStatus != nil {
                             popoverRow("Cancel timer", systemImage: "xmark.circle", destructive: true) {
-                                controller.cancelSleep()
+                                controller.cancelSleepSayingSo()
                             }
                         }
                     }
@@ -626,12 +624,12 @@ struct NowPlayingMoreMenuContent: View {
         if entry.id == controller.current?.id {
             if controller.canUpgradeQuality {
                 Button("Upgrade Quality", systemImage: "sparkles") {
-                    controller.upgradeQuality()
+                    controller.upgradeQualitySayingSo()
                 }
             }
             if controller.canRevertToOriginal {
                 Button("Revert to Original", systemImage: "arrow.uturn.backward") {
-                    controller.revertToOriginal()
+                    controller.revertToOriginalSayingSo()
                 }
             }
             if controller.canUpgradeQuality || controller.canRevertToOriginal {
@@ -668,18 +666,18 @@ struct NowPlayingMoreMenuContent: View {
         Divider()
 
         // Navigation.
-        if let albumId = entry.albumId {
-            Button("Open Album", systemImage: "square.stack") {
-                appModel.openPage(browseId: albumId, title: entry.albumName ?? String(localized: "Album"))
-            }
+        if entry.canOpenAlbum {
+            Button("Open Album", systemImage: "square.stack") { appModel.openAlbum(of: entry) }
         }
-        OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
+        if entry.canOpenArtist {
+            OpenArtistAction(artist: entry.artist, artistId: entry.artistId)
+        }
         if SongInfoLoader.supports(entry) {
             Button("Song Info…", systemImage: "info.circle") {
                 SongInfoPresenter.shared.show(entry)
             }
         }
-        if entry.albumId != nil || entry.artistId != nil {
+        if entry.canOpenAlbum || entry.canOpenArtist {
             Divider()
         }
 
@@ -1046,7 +1044,8 @@ struct BrowseActionButtons: View {
                 Button("Save to Library", systemImage: "plus.app") {
                     Task {
                         let pid = browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId
-                        _ = await LibraryActions.ratePlaylist(playlistId: pid, saved: true)
+                        let failure = await LibraryActions.ratePlaylist(playlistId: pid, saved: true)
+                        toast.libraryEdit(failure, done: String(localized: "Saved to Library"))
                     }
                 }
             }
@@ -1202,7 +1201,7 @@ private struct PlaylistPickerHost: ViewModifier {
             get: { active ? appModel.playlistPicker : nil },
             set: { if active && $0 == nil { appModel.playlistPicker = nil } }
         )) { request in
-            PlaylistPickerView(request: request)
+            PlaylistPickerView(request: request).toastHost()
         }
     }
 }
@@ -1428,13 +1427,13 @@ struct SleepTimerMenu: View {
 
     var body: some View {
         Menu {
-            Button("Sleep 15 min") { controller.startSleep(minutes: 15) }
-            Button("Sleep 30 min") { controller.startSleep(minutes: 30) }
-            Button("Sleep 45 min") { controller.startSleep(minutes: 45) }
-            Button("Sleep 60 min") { controller.startSleep(minutes: 60) }
-            Button("Stop after this track") { controller.startSleepAfterTrack() }
+            Button("Sleep 15 min") { controller.startSleepSayingSo(minutes: 15) }
+            Button("Sleep 30 min") { controller.startSleepSayingSo(minutes: 30) }
+            Button("Sleep 45 min") { controller.startSleepSayingSo(minutes: 45) }
+            Button("Sleep 60 min") { controller.startSleepSayingSo(minutes: 60) }
+            Button("Stop after this track") { controller.startSleepAfterTrackSayingSo() }
             if controller.sleepTimerStatus != nil {
-                Button("Cancel timer", role: .destructive) { controller.cancelSleep() }
+                Button("Cancel timer", role: .destructive) { controller.cancelSleepSayingSo() }
             }
         } label: {
             if let status = controller.sleepTimerStatus {
@@ -1454,6 +1453,7 @@ struct PlaylistRenameRequest: Identifiable {
 
 struct RenamePlaylistAlert: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(ToastCenter.self) private var toast
     @State private var title = ""
 
     var body: some View {
@@ -1462,7 +1462,10 @@ struct RenamePlaylistAlert: View {
         Button("Save") {
             if let req = appModel.playlistRename {
                 let name = title
-                Task { _ = await LibraryActions.renamePlaylist(playlistId: req.browseId, title: name) }
+                Task {
+                    let failure = await LibraryActions.renamePlaylist(playlistId: req.browseId, title: name)
+                    toast.libraryEdit(failure, done: String(localized: "Playlist renamed"))
+                }
             }
             appModel.playlistRename = nil
         }

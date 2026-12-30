@@ -69,7 +69,7 @@ extension NowPlayingView {
             ) { showSing = true }
             .help(String(localized: "Karaoke and vocal reduction"))
             .sheet(isPresented: $showSing) {
-                KaraokeSheet().environment(controller)
+                KaraokeSheet().environment(controller).toastHost()
             }
             if controller.displayedLyrics.isEmpty {
                 moreMenu
