@@ -29,6 +29,7 @@ xcrun swiftc \
   -o "$CHECK_DIR/check" \
   "$ROOT/AppleApp/Sources/PlaybackSession/Connect/ConnectCrypto.swift" \
   "$ROOT/AppleApp/Sources/PlaybackSession/Connect/ConnectProtocol.swift" \
+  "$ROOT/AppleApp/Sources/PlaybackSession/Connect/ConnectRemote.swift" \
   "$ROOT/AppleApp/tests/Connect/main.swift"
 
 status=0

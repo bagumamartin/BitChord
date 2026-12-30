@@ -258,7 +258,13 @@ private final class DiscordTokenHarvester: NSObject, WKNavigationDelegate {
             guard DiscordLoginRules.isAllowedWebURL(webView.url) else { return }
             if let token = result as? String, DiscordLoginRules.isTokenShape(token) {
                 self.captured = true
-                self.onToken(token)
+                // Discord's own page would go on using the same sign-in.
+                webView.evaluateJavaScript("navigator.userAgent") { [weak self] agent, _ in
+                    webView.stopLoading()
+                    webView.loadHTMLString("", baseURL: nil)
+                    if let agent = agent as? String { DiscordBridge.shared.rememberUserAgent(value: agent) }
+                    self?.onToken(token)
+                }
             } else {
                 self.retry = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                     self?.harvest()

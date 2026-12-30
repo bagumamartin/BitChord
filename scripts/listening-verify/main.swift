@@ -70,6 +70,9 @@ func withStore(_ body: (ListeningStore) -> Void) {
         .appendingPathComponent("bitchord-listening-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     ListeningStore.folderOverride = folder
+    // The store keeps a copy of its totals there, and a folder with no months
+    // in it is filled from that copy.
+    RuntimeDefaults.store.removePersistentDomain(forName: "app.bitchord.listening-check")
     defer { try? FileManager.default.removeItem(at: folder) }
     body(ListeningStore())
 }
@@ -153,6 +156,47 @@ withStore { store in
     let hour = Calendar.current.component(.hour, from: tuesday.addingTimeInterval(9 * 3600))
     check("the week's hours are its own", near(week.hourOfDay.reduce(0, +), 36_000))
     check("and peak where it was played", week.hourOfDay.indices.max(by: { week.hourOfDay[$0] < week.hourOfDay[$1] }) == hour)
+}
+
+// A month that cannot be read is kept, not saved over, and added back once it can.
+withStore { _ in
+    let folder = ListeningStore.folderOverride!
+    let key = ListeningStore.monthKey(), file = folder.appendingPathComponent("\(key).json")
+    func names() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] }
+    let track = ListeningStore.Track(id: "old", title: "Old", artist: "Artist", album: nil, albumId: nil,
+        artistId: nil, art: nil, ms: 50_000, plays: 1, last: 1)
+    let good = try! JSONEncoder().encode(ListeningStore.StoredBucket(month: key, tracks: [track], days: [1: 50_000]))
+    try! good.prefix(good.count / 2).write(to: file)
+    let store = ListeningStore()
+    let aside = names().first { $0.contains("unreadable") }
+    check("an unreadable month is set aside", aside != nil && !names().contains("\(key).json"))
+    ListeningStore.persistenceDisabled = false
+    play(store, on: Date())
+    store.writeNow(wait: true)
+    ListeningStore.persistenceDisabled = true
+    check("listening goes on in a new file beside it", names().contains("\(key).json") && names().contains { $0.contains("unreadable") })
+    if let aside { try! good.write(to: folder.appendingPathComponent(aside)) }
+    let again = ListeningStore().summary(period: .allTime)
+    check("once readable it is added back", near(again.totalMs, 86_000) && again.distinctSongs == 2)
+    check("and only once", !names().contains { $0.contains("unreadable") }
+        && near(ListeningStore().summary(period: .allTime).totalMs, 86_000))
+}
+
+// An import replaces the history, and one that brings nothing leaves it alone.
+withStore { _ in
+    let folder = ListeningStore.folderOverride!
+    let track = ListeningStore.Track(id: "a", title: "A", artist: "B", album: nil, albumId: nil,
+        artistId: nil, art: nil, ms: 10_000, plays: 1, last: 1)
+    let month = ListeningStore.StoredBucket(month: "2026-01", tracks: [track], days: [2: 10_000])
+    try! JSONEncoder().encode(month).write(to: folder.appendingPathComponent("2026-01.json"))
+    let store = ListeningStore()
+    check("an empty backup is refused", !store.importJSON(Data(#"{"version":2,"months":[]}"#.utf8)))
+    check("and the history is still there", near(store.summary(period: .allTime).totalMs, 10_000))
+    var other = month; other.month = "2026-02"
+    let backup = try! JSONEncoder().encode([other])
+    check("a backup is imported", store.importJSON(backup))
+    let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { $0.hasPrefix("2026-0") } ?? []
+    check("and replaces what was here", left == ["2026-02.json"])
 }
 
 print("")

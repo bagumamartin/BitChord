@@ -1,8 +1,8 @@
 import Foundation
 import BitChordShared
 
-// Karaoke: real stem separation with four levels, and its interplay with
-// Automix and the Sing fallback.
+// Karaoke: real stem separation with four levels, or the vocals alone on a
+// device too slow or too small for that, and its interplay with Automix.
 extension PlaybackController {
     /// A persisted Karaoke level, clamped to 0…1 with its default when the
     /// stored value is missing or not finite.
@@ -11,30 +11,16 @@ extension PlaybackController {
         return stored.isFinite ? min(max(stored, 0), 1) : defaultValue
     }
 
-    /// Turns Karaoke on or off. On: the stems model is downloaded only now,
+    /// Turns Karaoke on or off. On: its model is downloaded only now,
     /// on demand; Automix stops (its preference is kept). Off: the model is
     /// unloaded and Automix comes back if the listener wants it.
     func setKaraokeEnabled(_ on: Bool) {
         guard on != karaokeEnabled else { return }
         if on {
-            guard KaraokeDevice.shared.mayRun else {
-                karaokeExplanation = String(localized: "Karaoke needs more memory than this device has.")
-                return
-            }
-            guard !KaraokeDevice.shared.unsupported else {
-                karaokeExplanation = String(localized: "Karaoke needs a faster device.")
-                return
-            }
+            KaraokeDevice.shared.startAgain()
             karaokeEnabled = true
             karaokeExplanation = nil
-            let store = AutomixModelStore.shared
-            if store.status(of: .stems).isInstalled {
-                configureStemsModel(store.installedPath(.stems) ?? "")
-            } else {
-                // The engine waits for the model; the sheet shows progress.
-                configureStemsModel("")
-                store.start(.stems, allowMetered: AutomixModelsPolicy.allowMetered)
-            }
+            prepareKaraokeModel()
             applyKaraokeToEngine()
             applySingToEngine()
             // Under Karaoke nothing is mixed, as upstream: stop any blend in
@@ -49,7 +35,7 @@ extension PlaybackController {
             stopKaraokePolling()
             applyKaraokeToEngine()
             applySingToEngine()
-            configureStemsModel("")
+            configureKaraokeModelPath("")
             if automixEnabled { syncEngineQueueNext() }
         }
     }
@@ -92,25 +78,40 @@ extension PlaybackController {
     }
 
     private func applyKaraokeToEngine() {
+        // With the vocals alone all the music is one part, and has no slider.
+        let stems = KaraokeDevice.shared.engine == .stems
         try? engine.setKaraoke(
             enabled: karaokeEnabled,
             vocals: karaokeVocals,
-            drums: karaokeDrums,
-            bass: karaokeBass,
-            other: karaokeOther
+            drums: stems ? karaokeDrums : 1,
+            bass: stems ? karaokeBass : 1,
+            other: stems ? karaokeOther : 1
         )
     }
 
-    /// Configures the stems graph only when the path actually changed:
+    /// Gives the engine the model this device runs Karaoke on, downloading it
+    /// first if it has to: the engine waits, and the sheet shows progress.
+    private func prepareKaraokeModel() {
+        let store = AutomixModelStore.shared
+        let model = KaraokeDevice.shared.engine.model
+        if store.status(of: model).isInstalled {
+            configureKaraokeModelPath(store.installedPath(model) ?? "")
+        } else {
+            configureKaraokeModelPath("")
+            store.start(model, allowMetered: AutomixModelsPolicy.allowMetered)
+        }
+    }
+
+    /// Configures the graph only when the path actually changed:
     /// reconfiguring reloads the model on the inference thread.
-    private func configureStemsModel(_ path: String) {
+    private func configureKaraokeModelPath(_ path: String) {
         guard path != karaokeConfiguredPath else { return }
         karaokeConfiguredPath = path
         _ = configureKaraokeModel(modelPath: path)
     }
 
     /// Watches the engine's Karaoke status while it is on: publishes it,
-    /// picks up a stems model that finished downloading, and settles the
+    /// picks up a model that finished downloading, and settles the
     /// device verdict on the speed the engine measured over its first windows.
     private func startKaraokePolling() {
         stopKaraokePolling()
@@ -121,23 +122,21 @@ extension PlaybackController {
                 self.karaokeStatus = reading.status
                 self.karaokeSpeed = reading.speed
                 let store = AutomixModelStore.shared
-                if store.status(of: .stems).isInstalled {
-                    self.configureStemsModel(store.installedPath(.stems) ?? "")
+                let device = KaraokeDevice.shared
+                if store.status(of: device.engine.model).isInstalled {
+                    self.configureKaraokeModelPath(store.installedPath(device.engine.model) ?? "")
                 }
-                if reading.speed > 0, KaraokeDevice.shared.verdict == .unknown {
-                    let verdict = KaraokeDevice.shared.record(speed: reading.speed)
-                    if verdict == .tooSlow {
-                        // Off, with Sing left as the fallback. The reason is
-                        // set last: turning Karaoke off clears it.
-                        self.setKaraokeEnabled(false)
-                        #if os(iOS)
-                        store.remove(.stems)
-                        self.karaokeExplanation = String(localized: "Karaoke needs a faster device, so it was turned off. Sing vocal reduction is still available.")
-                        #else
-                        self.karaokeExplanation = String(localized: "This Mac was too busy to keep up, so Karaoke was turned off. Try again when less is running.")
-                        #endif
-                        return
-                    }
+                if reading.speed > 0, device.engine == .stems, device.verdict == .unknown,
+                   device.record(speed: reading.speed) == .tooSlow {
+                    // On with the vocals alone.
+                    self.prepareKaraokeModel()
+                    self.applyKaraokeToEngine()
+                    #if os(iOS)
+                    store.remove(.stems)
+                    self.karaokeExplanation = String(localized: "This device is too slow to split every instrument, so Karaoke now changes only the vocals.")
+                    #else
+                    self.karaokeExplanation = String(localized: "This Mac is too busy to split every instrument, so Karaoke now changes only the vocals.")
+                    #endif
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }

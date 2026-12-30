@@ -3,6 +3,7 @@ package com.music.bitchord.data.discord
 import com.music.bitchord.data.http.Http
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.PlatformSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +15,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
@@ -32,6 +35,38 @@ object DiscordBridge {
     /** Renditions an old or low-resolution upload has no copy of. */
     private val MISSABLE_RENDITION = Regex("/(?:sddefault|hq720|maxresdefault)\\.([a-zA-Z0-9]+)$")
 
+    /**
+     * Who this app says it is to Discord: the web client in the browser that
+     * signed in. The token belongs to that web session, and Discord revokes one
+     * presented by another kind of client.
+     */
+    private const val KEY_USER_AGENT = "discord_user_agent"
+    private const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+
+    /** The build upstream names; the external-assets endpoint wants one. */
+    private const val CLIENT_BUILD_NUMBER = 352675
+
+    val userAgent: String
+        get() = PlatformSettings.getString(KEY_USER_AGENT, "").ifBlank { DEFAULT_USER_AGENT }
+
+    /** Kept from the sign-in page, for every request the token is used in. */
+    fun rememberUserAgent(value: String) = PlatformSettings.putString(KEY_USER_AGENT, value.trim())
+
+    private val isPhone: Boolean get() = userAgent.contains("iPhone") || userAgent.contains("iPad")
+    private val clientOs: String get() = if (isPhone) "iOS" else "Mac OS X"
+    private val clientBrowser: String get() = if (isPhone) "Mobile Safari" else "Safari"
+
+    private fun clientProperties(): String =
+        """{"os":"$clientOs","browser":"$clientBrowser","device":"","browser_user_agent":${jsonStr(userAgent)},"release_channel":"stable","client_build_number":$CLIENT_BUILD_NUMBER}"""
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun headers(token: String): Map<String, String> = mapOf(
+        "Authorization" to token,
+        "User-Agent" to userAgent,
+        "X-Super-Properties" to Base64.encode(clientProperties().encodeToByteArray()),
+    )
+
     fun interface TokenCallback {
         fun onResult(ok: Boolean, username: String?)
     }
@@ -41,10 +76,7 @@ object DiscordBridge {
             val user = runCatching {
                 Http.getText(
                     "https://discord.com/api/v9/users/@me",
-                    headers = mapOf(
-                        "Authorization" to token,
-                        "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Discord/1.0",
-                    ),
+                    headers = headers(token),
                 )
             }.getOrNull()
             val name = user?.let {
@@ -61,7 +93,7 @@ object DiscordBridge {
     }
 
     fun identifyPayload(token: String): String =
-        """{"op":2,"d":{"token":${jsonStr(token)},"properties":{"os":"Mac OS X","browser":"Discord Client","device":""},"compress":false,"intents":0}}"""
+        """{"op":2,"d":{"token":${jsonStr(token)},"properties":${clientProperties()},"compress":false,"intents":0}}"""
 
     fun interface ArtworkCallback {
         fun onResult(asset: String?)
@@ -100,10 +132,7 @@ object DiscordBridge {
                     Http.postJson(
                         "https://discord.com/api/v9/applications/$APPLICATION_ID/external-assets",
                         body = """{"urls":[${jsonStr(image)}]}""",
-                        headers = mapOf(
-                            "Authorization" to token,
-                            "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Discord/1.0",
-                        ),
+                        headers = headers(token),
                         timeoutMillis = 10_000,
                     ),
                 )

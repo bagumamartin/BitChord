@@ -35,6 +35,20 @@ class YouTubeMusicTimedLyricsTest {
     }
 
     @Test
+    fun `a line of only notes is a break and is not repeated`() {
+        val lines = YouTubeMusicTimedLyrics.parse(
+            timedResponse(
+                lyric("sung ♪", startMs = 1000L, endMs = 2000L, id = 1),
+                lyric("♪", startMs = 3000L, endMs = 4000L, id = 2),
+                lyric("♪ \uD83C\uDFB5", startMs = 5000L, endMs = 6000L, id = 3),
+                lyric("sung again", startMs = 9000L, endMs = 9900L, id = 4),
+            ),
+        )
+        assertEquals(listOf("sung ♪", "", "sung again"), lines.map { it.text })
+        assertTrue(YouTubeMusicTimedLyrics.parse(timedResponse(lyric("♪", startMs = 0L, endMs = 9L, id = 1))).isEmpty())
+    }
+
+    @Test
     fun `any entry without cueRange rejects the whole timed result`() {
         val response = timedResponse(
             lyric("timed line"),

@@ -129,6 +129,7 @@ struct SavedPlaylistsView: View {
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
+    @AppStorage(LibraryLayout.listKey) private var asList = false
     @State private var showSpotifyImport = false
     // The file import, moved here from the old LocalPlaylistsView: the same
     // CSV/TSV/M3U flow, next to the Spotify link import it complements.
@@ -186,12 +187,21 @@ struct SavedPlaylistsView: View {
                         #endif
                         if auth.signedIn {
                             let hasLiked = items.contains { $0.browseId == "LM" || $0.browseId == "VLLM" }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
-                                if !hasLiked {
-                                    LikedMusicTile()
-                                }
-                                ForEach(items) { card in
-                                    MadeForYouGridCard(card: card)
+                            Group {
+                                if asList {
+                                    LazyVStack(spacing: 0) {
+                                        if !hasLiked { LikedMusicRow() }
+                                        ForEach(items) { LibraryCardRow(card: $0) }
+                                    }
+                                } else {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
+                                        if !hasLiked {
+                                            LikedMusicTile()
+                                        }
+                                        ForEach(items) { card in
+                                            MadeForYouGridCard(card: card)
+                                        }
+                                    }
                                 }
                             }
                             .padding(.horizontal, inset)
@@ -224,16 +234,23 @@ struct SavedPlaylistsView: View {
                 // Actions first, the account last: the profile is the
                 // trailing item on every page, so it stays put here too.
                 if auth.signedIn {
+                    LibraryLayoutButton()
                     newPlaylistButton
-                    spotifyImportButton
+                    // One button for both: a phone's bar has no room for more.
+                    Menu("Import", systemImage: "square.and.arrow.down") {
+                        spotifyImportButton
+                        importFileButton
+                    }
+                } else {
+                    importFileButton
                 }
-                importFileButton
                 TopBarAccountButton()
             }
         }
         #else
         .toolbar {
             if auth.signedIn {
+                ToolbarItem(placement: .primaryAction) { LibraryLayoutButton() }
                 ToolbarItem(placement: .primaryAction) { newPlaylistButton }
                 ToolbarItem(placement: .primaryAction) { spotifyImportButton }
             }

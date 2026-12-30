@@ -1,8 +1,9 @@
 import BitChordShared
 import Foundation
 
-// The player's half of casting: the engine steps aside, and the published
-// state follows the receiver. See `CastManager`.
+// The player's half of playing on another device: the engine steps aside, and
+// the published state follows that device. See `RemoteSpeaker`, `CastManager`
+// and `ConnectManager`.
 extension PlaybackController {
     /// Stop the engine for a receiver that is about to play instead. Returns
     /// where it was, and whether it was playing.
@@ -59,10 +60,18 @@ extension PlaybackController {
     /// `loadCurrent` while a receiver is the speaker.
     func loadOnReceiver(_ index: Int, startAt: Double, refreshAutoplay: Bool) {
         let entry = queue[index]
+        showOnReceiver(index, at: startAt)
+        if refreshAutoplay { maybeAutoplay(force: true) } else { maybeAutoplay(lowWaterRefill: true) }
+        remoteSpeaker?.load(entry, at: startAt, autoplay: true)
+    }
+
+    /// Show a track as the one the receiver plays, without asking it to.
+    func showOnReceiver(_ index: Int, at startAt: Double) {
+        let entry = queue[index]
         if historyVideoID != nil { PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(position)) }
         playingIndex = index
         current = entry
-        historyVideoID = youtubeVideoID(for: entry)
+        historyVideoID = remoteSpeaker?.reportsHere == true ? youtubeVideoID(for: entry) : nil
         restoredStart = nil
         position = startAt
         positionSampledAt = Date()
@@ -73,40 +82,87 @@ extension PlaybackController {
         scrobbleSent = false
         resonanceScrobbleSent = false
         receiverAnnouncedId = nil
-        if refreshAutoplay { maybeAutoplay(force: true) } else { maybeAutoplay(lowWaterRefill: true) }
         refreshArtwork(entry, source: entry.source)
         fetchLyrics(for: entry)
         fetchCanvas(for: entry)
         bestPartItemDidChange()
         publishReceiverState()
         persistSession()
-        CastManager.shared.load(entry, at: startAt, autoplay: true)
+    }
+
+    /// Take the queue of a device that was already playing as this one's.
+    func takeReceiverQueue(_ entries: [QueueEntry], at index: Int, position: Double) {
+        guard entries.indices.contains(index) else { return }
+        leaveContext()
+        queue = entries.enumerated().map { offset, value in
+            var value = value
+            value.contextOrder = offset
+            return value
+        }
+        restoredStart = nil
+        repeatAllStash = []
+        repeatAllStashSeed = nil
+        autoplayRefresh.invalidate()
+        showOnReceiver(index, at: position)
+    }
+
+    /// Take what the other device has lined up after the track playing.
+    func takeReceiverUpcoming(_ entries: [QueueEntry]) {
+        guard queue.indices.contains(playingIndex) else { return }
+        leaveContext()
+        queue = Array(queue[...playingIndex]) + entries
+        syncEngineQueueNext()
+        persistSession()
+    }
+
+    /// The queue is no longer the page it was started from, so nothing more of
+    /// that page may be added to it.
+    private func leaveContext() {
+        contextContinuationTask?.cancel()
+        contextContinuationTask = nil
+        contextWindowGeneration &+= 1
+        playbackContextEntries = []
+        contextWindowEntries = []
+        playbackContextContinuation = nil
+        contextWindowCursor = 0
+        contextWindowBaseIndex = 0
+        playbackContext = nil
+        playbackContextID = nil
+        playbackContextRevision &+= 1
+        queueEditRevision &+= 1
+        queueUndoManager.invalidate()
     }
 
     /// Take the receiver's clock and play state as this player's own.
     func followReceiver(_ session: CastSession, loading: Bool) {
-        let next: PlaybackState = switch session.playState {
+        followReceiver(session.playState, at: session.position, lasting: session.durationSeconds, loading: loading)
+    }
+
+    func followReceiver(_ playState: CastSession.PlayState, at seconds: Double, lasting: Double, loading: Bool) {
+        let next: PlaybackState = switch playState {
         case _ where loading: .buffering
         case .loading: .buffering
         case .playing: .playing
         case .paused, .ended: .paused
         }
         if !loading {
-            position = session.position
+            position = seconds
             bestPartPositionDidUpdate()
             positionSampledAt = Date()
-            if session.durationSeconds > 0, abs(duration - session.durationSeconds) > 0.5 { handleDuration(session.durationSeconds) }
+            if lasting > 0, abs(duration - lasting) > 0.5 { handleDuration(lasting) }
         }
         if state != next {
             state = next
-            if next == .playing { announceReceiverTrack() }
+            if next == .playing, remoteSpeaker?.reportsHere == true { announceReceiverTrack() }
             publishReceiverState()
         }
         guard next == .playing else { return }
         nowPlaying.follow(position: position, rate: isPlaying ? 1 : 0)
-        tickScrobble()
-        tickHistory()
-        tickListening()
+        if remoteSpeaker?.reportsHere == true {
+            tickScrobble()
+            tickHistory()
+            tickListening()
+        }
         if Date().timeIntervalSince(lastPersistAt) >= 4 {
             lastPersistAt = Date()
             persistSession()
@@ -179,7 +235,7 @@ extension PlaybackController {
     func receiverRefusedTrack() {
         guard let entry = current else { return }
         castFailures += 1
-        lastError = String(localized: "“\(entry.title)” can’t be played on \(CastManager.shared.device?.name ?? "").")
+        lastError = String(localized: "“\(entry.title)” can’t be played on \(remoteSpeaker?.speakerName ?? "").")
         if castFailures <= 3, let next = nextPlayableIndex(after: playingIndex) {
             let message = lastError
             loadCurrent(next, refreshAutoplay: false)

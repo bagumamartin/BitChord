@@ -101,7 +101,9 @@ final class DiscordGateway: NSObject, URLSessionWebSocketDelegate {
             scheduleReconnect()
             return
         }
-        let t = session.webSocketTask(with: url)
+        var request = URLRequest(url: url)
+        request.setValue(DiscordBridge.shared.userAgent, forHTTPHeaderField: "User-Agent")
+        let t = session.webSocketTask(with: request)
         self.session = session
         task = t
         t.resume()
@@ -128,6 +130,12 @@ final class DiscordGateway: NSObject, URLSessionWebSocketDelegate {
         if let closeCode, Self.fatalCloseCodes.contains(closeCode) {
             DebugLog.shared.w(message: "Discord closed the gateway with \(closeCode); not reconnecting")
             disconnect()
+            // The sign-in was refused. Settings offers it again instead of
+            // showing an account that no longer works.
+            if closeCode == 4004 {
+                AppSettings.shared.setDiscordToken(value: "")
+                AppSettings.shared.setDiscordUsername(value: "")
+            }
             return
         }
         guard token != nil, reconnectTimer == nil else { return }

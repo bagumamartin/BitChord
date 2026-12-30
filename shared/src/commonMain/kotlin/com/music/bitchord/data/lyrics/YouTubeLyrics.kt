@@ -37,8 +37,11 @@ object YouTubeMusicLyrics {
         text.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-            .map { LyricLineDto(timeMs = 0L, text = it) }
+            .map { LyricLineDto(timeMs = 0L, text = lyricText(it)) }
             .toList()
+            .withoutDoubledGaps()
+            .dropWhile { it.isGap }
+            .dropLastWhile { it.isGap }
             .takeIf { it.isNotEmpty() }
     }
 }
@@ -146,11 +149,11 @@ object YouTubeMusicTimedLyrics {
                 ?: return emptyList()
             LyricLineDto(
                 timeMs = startMs.coerceAtLeast(0L),
-                text = text,
+                text = lyricText(text),
                 sungUntilMs = endMs.takeIf { it > startMs }?.coerceAtLeast(0L),
             )
         }
-        return lines.sortedBy { it.timeMs }
+        return lines.sortedBy { it.timeMs }.withoutDoubledGaps().takeIf { all -> all.any { !it.isGap } }.orEmpty()
     }
 }
 

@@ -340,12 +340,28 @@ struct LocalAlbumGrid: View {
 /// One scanned-folder album: sleeve, name, artist. Tapping plays the album.
 struct LocalAlbumCell: View {
     let group: (name: String, artist: String, tracks: [LocalTrack])
+    var asRow = false
     @Environment(PlaybackController.self) private var controller
 
     var body: some View {
-        Button {
-            controller.play(group.tracks.map(QueueEntry.from), context: group.name, contextID: "local-album:\(group.artist):\(group.name)")
-        } label: {
+        if asRow {
+            Button(action: play) {
+                LibraryRow(title: group.name, subtitle: group.artist, opens: false) {
+                    ArtworkView(url: group.tracks.first?.artworkURL, data: group.tracks.first?.artwork, side: 54)
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            tile
+        }
+    }
+
+    private func play() {
+        controller.play(group.tracks.map(QueueEntry.from), context: group.name, contextID: "local-album:\(group.artist):\(group.name)")
+    }
+
+    private var tile: some View {
+        Button(action: play) {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: group.tracks.first?.artworkURL, data: group.tracks.first?.artwork, side: 170)
                     .clipShape(.rect(cornerRadius: 10, style: .continuous))

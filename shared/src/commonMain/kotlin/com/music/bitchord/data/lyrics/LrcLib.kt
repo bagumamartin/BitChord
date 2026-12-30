@@ -140,7 +140,7 @@ object LrcLib {
             }
             val stamps = STAMP.findAll(raw).toList()
             if (stamps.isEmpty()) return@forEach
-            val body = raw.replace(STAMP, "").trim()
+            val body = lyricText(raw.replace(STAMP, "").trim())
             val parsedWords = parseWordRuns(body)
             stamps.forEach { stamp ->
                 rows += LyricLineDto(

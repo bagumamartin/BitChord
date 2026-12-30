@@ -90,7 +90,16 @@ internal class SharedCalls<T>(
                 live
             } else {
                 if (entries.size >= MAX_ENTRIES) prune()
-                Pending(scope.async { produce() }, TimeSource.Monotonic.markNow()).also {
+                // One that throws is a failure like any other: kept as an
+                // exception it would answer every caller until it expired.
+                val work = scope.async {
+                    try {
+                        produce()
+                    } catch (error: Throwable) {
+                        Result.failure(error)
+                    }
+                }
+                Pending(work, TimeSource.Monotonic.markNow()).also {
                     entries[key] = it
                 }
             }

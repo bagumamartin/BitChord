@@ -46,6 +46,7 @@ xcrun swiftc \
   "$APP/Sources/Backup/ReplayMergeCore.swift" \
   "$APP/Sources/Backup/ReplayMerge.swift" \
   "$APP/Sources/Backup/AutoBackupNaming.swift" \
+  "$ROOT/scripts/listening-verify/RuntimeDefaults.swift" \
   "$ROOT/scripts/listening-verify/main.swift"
 
 "$CHECK_DIR/check"

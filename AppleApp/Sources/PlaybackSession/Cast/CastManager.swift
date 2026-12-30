@@ -135,6 +135,8 @@ final class CastManager {
         switch event {
         case .ready:
             connectTimeout?.cancel()
+            // Music playing on a connected device comes back here first.
+            if ConnectManager.shared.isControllingRemote { ConnectManager.shared.takeBackPlayback(controller: controller) }
             // The engine is quieted while its own commands still reach it, so
             // the two are never both heard.
             let (at, playing) = controller.handOverToReceiver()

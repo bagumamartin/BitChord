@@ -107482,378 +107482,6 @@
         }
       }
     },
-    "Karaoke needs a faster device, so it was turned off. Sing vocal reduction is still available.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke braucht ein schnelleres Gerät und wurde deshalb deaktiviert. Die Gesangsreduktion „Singen“ ist weiterhin verfügbar."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke necesita un dispositivo más rápido, por lo que se desactivó. La reducción de voz de «Cantar» sigue disponible."
-          }
-        },
-        "fa": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "کارائوکه به دستگاه سریع‌تری نیاز دارد، بنابراین خاموش شد. کاهش وکال «هم‌خوانی» همچنان در دسترس است."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoké nécessite un appareil plus rapide, il a donc été désactivé. La réduction vocale de « Chanter » reste disponible."
-          }
-        },
-        "he": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "קריוקי דורש מכשיר מהיר יותר, ולכן הוא כובה. הפחתת השירה של ”שיר“ עדיין זמינה."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "कराओके के लिए तेज़ डिवाइस चाहिए, इसलिए इसे बंद कर दिया गया। “गाएँ” से वोकल कम करना अभी भी उपलब्ध है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke memerlukan perangkat yang lebih cepat, jadi dinonaktifkan. Pengurangan vokal di Bernyanyi tetap tersedia."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke richiede un dispositivo più veloce, quindi è stato disattivato. La riduzione vocale di “Canta” è ancora disponibile."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カラオケにはより高速なデバイスが必要なため、オフになりました。「歌う」のボーカル低減は引き続き利用できます。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "노래방에는 더 빠른 기기가 필요하므로 꺼졌습니다. ‘따라 부르기’의 보컬 감소는 계속 사용할 수 있습니다."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke wymaga szybszego urządzenia, więc zostało wyłączone. Redukcja wokalu „Śpiewaj” jest nadal dostępna."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O Karaoke precisa de um dispositivo mais rápido, então foi desativado. A redução de vocal do Cantar ainda está disponível."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Караоке требует более быстрого устройства, поэтому оно было выключено. Снижение вокала в функции «Петь» по-прежнему доступно."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke behöver en snabbare enhet, så den stängdes av. Sångreduceringen i Sjung är fortfarande tillgänglig."
-          }
-        },
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "คาราโอเกะต้องใช้อุปกรณ์ที่เร็วกว่านี้ จึงถูกปิด แต่ยังใช้การลดเสียงร้องของโหมดร้องเพลงได้"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke daha hızlı bir aygıt gerektiriyor, bu yüzden kapatıldı. “Şarkı söyle” vokal azaltması hâlâ kullanılabilir."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke cần thiết bị nhanh hơn nên đã bị tắt. Bạn vẫn có thể giảm giọng hát bằng tính năng Hát."
-          }
-        },
-        "zh-HK": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要更快的裝置，因此已關閉。「唱歌」的人聲減弱功能仍然可用。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要更快的设备，因此已关闭。“演唱”的人声减弱功能仍然可用。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要更快的裝置，因此已關閉。「唱歌」的人聲減弱功能仍然可用。"
-          }
-        }
-      }
-    },
-    "Karaoke needs a faster device.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke braucht ein schnelleres Gerät."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke necesita un dispositivo más rápido."
-          }
-        },
-        "fa": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "کارائوکه به دستگاه سریع‌تری نیاز دارد."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoké nécessite un appareil plus rapide."
-          }
-        },
-        "he": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "קריוקי דורש מכשיר מהיר יותר."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "कराओके के लिए तेज़ डिवाइस चाहिए।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke memerlukan perangkat yang lebih cepat."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke richiede un dispositivo più veloce."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カラオケにはより高速なデバイスが必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "노래방은 더 빠른 기기가 필요합니다."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke wymaga szybszego urządzenia."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O Karaoke precisa de um dispositivo mais rápido."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Караоке требует более быстрого устройства."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke behöver en snabbare enhet."
-          }
-        },
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "คาราโอเกะต้องใช้อุปกรณ์ที่เร็วกว่า"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke daha hızlı bir aygıt gerektiriyor."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke cần thiết bị nhanh hơn."
-          }
-        },
-        "zh-HK": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要更快的裝置。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要更快的设备。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要更快的裝置。"
-          }
-        }
-      }
-    },
-    "Karaoke needs more memory than this device has.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke braucht mehr Speicher, als dieses Gerät hat."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke necesita más memoria de la que tiene este dispositivo."
-          }
-        },
-        "fa": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "کارائوکه به حافظهٔ بیشتری نسبت به آنچه این دستگاه دارد نیاز دارد."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoké nécessite plus de mémoire que cet appareil n’en possède."
-          }
-        },
-        "he": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "קריוקי דורש יותר זיכרון ממה שיש למכשיר הזה."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "कराओके को इस डिवाइस से ज़्यादा मेमोरी चाहिए।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke memerlukan memori lebih besar dari yang dimiliki perangkat ini."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke richiede più memoria di quanta ne abbia questo dispositivo."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カラオケには、このデバイスの搭載量を超えるメモリが必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "노래방에는 이 기기보다 더 많은 메모리가 필요합니다."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke wymaga więcej pamięci, niż to urządzenie ma."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O Karaoke precisa de mais memória do que este dispositivo tem."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Караоке требует больше памяти, чем есть на этом устройстве."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke behöver mer minne än den här enheten har."
-          }
-        },
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "คาราโอเกะต้องการหน่วยความจำมากกว่าที่อุปกรณ์นี้มี"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke bu aygıtın sahip olduğundan daha fazla bellek gerektiriyor."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Karaoke cần nhiều bộ nhớ hơn thiết bị này có."
-          }
-        },
-        "zh-HK": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要比此裝置更多的記憶體。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要比此设备更多的内存。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡拉OK 需要比此裝置更多的記憶體。"
-          }
-        }
-      }
-    },
     "Keep BitChord open when windows close": {
       "localizations": {
         "de": {
@@ -248056,130 +247684,6 @@
         }
       }
     },
-    "This Mac was too busy to keep up, so Karaoke was turned off. Try again when less is running.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieser Mac war zu ausgelastet, um mithalten zu können, daher wurde Karaoke deaktiviert. Versuche es erneut, wenn weniger läuft."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este Mac estaba demasiado ocupado para seguir el ritmo, así que Karaoke se desactivó. Inténtalo de nuevo cuando haya menos en ejecución."
-          }
-        },
-        "fa": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "این Mac برای همگام شدن بیش از حد مشغول بود، بنابراین کارائوکه خاموش شد. وقتی چیز کمتری در حال اجرا است دوباره تلاش کنید."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ce Mac était trop occupé pour suivre, Karaoké a donc été désactivé. Réessayez lorsque moins d’apps sont ouvertes."
-          }
-        },
-        "he": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ה-Mac הזה היה עסוק מדי מכדי לעמוד בקצב, ולכן קריוקי כובה. יש לנסות שוב כשפחות פועל."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "यह Mac इतना व्यस्त था कि संभाल नहीं सका, इसलिए कराओके बंद कर दिया गया। कम चल रहा हो तब फिर कोशिश करें।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mac ini terlalu sibuk untuk mengimbangi, jadi Karaoke dinonaktifkan. Coba lagi saat lebih sedikit app yang berjalan."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Questo Mac era troppo occupato per tenere il passo, quindi Karaoke è stato disattivato. Riprova quando ci sono meno processi in esecuzione."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このMacは処理が追いつかなかったため、カラオケをオフにしました。他の処理が少ないときにもう一度お試しください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 Mac이 너무 바빠서 따라갈 수 없어 노래방이 꺼졌습니다. 실행 중인 것이 적을 때 다시 시도하세요."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ten Mac był zbyt zajęty, aby nadążyć, więc Karaoke zostało wyłączone. Spróbuj ponownie, gdy mniej będzie działać."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este Mac estava muito ocupado para acompanhar, então o Karaoke foi desativado. Tente novamente quando houver menos em execução."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Этот Mac был слишком занят и не успевал, поэтому караоке было выключено. Попробуйте снова, когда будет запущено меньше программ."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Den här Mac-datorn var för upptagen för att hänga med, så Karaoke stängdes av. Försök igen när mindre körs."
-          }
-        },
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mac เครื่องนี้ทำงานหนักเกินไปจนตามไม่ทัน จึงปิดคาราโอเกะ ลองอีกครั้งเมื่อมีโปรแกรมทำงานน้อยลง"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bu Mac yetişemeyecek kadar meşguldü, bu yüzden Karaoke kapatıldı. Daha az şey çalışırken yeniden deneyin."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Máy Mac này quá bận nên Karaoke đã bị tắt. Thử lại khi ít ứng dụng chạy hơn."
-          }
-        },
-        "zh-HK": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 Mac 過於繁忙無法跟上，因此卡拉OK已關閉。請在運行較少程式時重試。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 Mac 过于繁忙无法跟上，因此卡拉OK已关闭。请在运行较少程序时重试。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此 Mac 過於繁忙無法跟上，因此卡拉OK已關閉。請在執行較少程式時重試。"
-          }
-        }
-      }
-    },
     "This Week": {
       "localizations": {
         "de": {
@@ -294819,6 +294323,750 @@
           "stringUnit": {
             "state": "translated",
             "value": "یوتیوب این شبکه را مسدود کرده است. در حال پخش از %@."
+          }
+        }
+      }
+    },
+    "Show as List": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als Liste anzeigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como lista"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نمایش به‌صورت فهرست"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher en liste"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "הצגה כרשימה"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सूची के रूप में दिखाएँ"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tampilkan sebagai Daftar"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra come elenco"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リストで表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "목록으로 보기"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pokaż jako listę"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como lista"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать списком"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visa som lista"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แสดงเป็นรายการ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Liste olarak göster"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiển thị dạng danh sách"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以列表顯示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以列表显示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以列表顯示"
+          }
+        }
+      }
+    },
+    "Show as Grid": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als Raster anzeigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como cuadrícula"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نمایش به‌صورت شبکه‌ای"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher en grille"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "הצגה כרשת"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ग्रिड के रूप में दिखाएँ"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tampilkan sebagai Kisi"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra come griglia"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グリッドで表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "격자로 보기"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pokaż jako siatkę"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como grade"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать сеткой"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visa som rutnät"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แสดงเป็นตาราง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Izgara olarak göster"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiển thị dạng lưới"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以格狀顯示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以网格显示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以格狀顯示"
+          }
+        }
+      }
+    },
+    "Import": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "وارد کردن"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ייבוא"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इंपोर्ट करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impor"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importa"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込む"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "가져오기"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importuj"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Импорт"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importera"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "นำเข้า"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İçe aktar"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhập"
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入"
+          }
+        }
+      }
+    },
+    "Turns the singer down and keeps the music. Splitting every instrument needs a faster device. Automix pauses while Karaoke is on.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Macht den Gesang leiser und behält die Musik. Um jedes Instrument zu trennen, ist ein schnelleres Gerät nötig. Automix pausiert, während Karaoke aktiv ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baja la voz y conserva la música. Separar cada instrumento requiere un dispositivo más rápido. Automix se pausa mientras Karaoke está activado."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "صدای خواننده را کم می‌کند و موسیقی را نگه می‌دارد. جدا کردن همهٔ سازها به دستگاه سریع‌تری نیاز دارد. تا وقتی کارائوکه روشن است Automix مکث می‌کند."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baisse la voix et garde la musique. Séparer chaque instrument demande un appareil plus rapide. Automix se met en pause pendant que Karaoké est actif."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מנמיך את השירה ומשאיר את המוזיקה. הפרדת כל הכלים דורשת מכשיר מהיר יותר.‏ Automix מושהה בזמן שקריוקי פועל."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "गायक की आवाज़ कम करता है और संगीत बनाए रखता है। हर वाद्य को अलग करने के लिए तेज़ डिवाइस चाहिए। कराओके चालू रहने पर Automix रुक जाता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mengecilkan suara penyanyi dan mempertahankan musiknya. Memisahkan setiap instrumen memerlukan perangkat yang lebih cepat. Automix dijeda saat Karaoke aktif."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abbassa la voce e mantiene la musica. Per separare ogni strumento serve un dispositivo più veloce. Automix si mette in pausa mentre Karaoke è attivo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌声を下げて演奏を残します。すべての楽器を分離するには、より高速なデバイスが必要です。カラオケがオンの間、Automixは一時停止します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "노랫소리를 줄이고 반주는 그대로 둡니다. 모든 악기를 분리하려면 더 빠른 기기가 필요합니다. 노래방이 켜져 있는 동안 Automix는 일시정지됩니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ścisza wokal i zostawia muzykę. Rozdzielenie wszystkich instrumentów wymaga szybszego urządzenia. Automix wstrzymuje się, gdy Karaoke jest włączone."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abaixa a voz e mantém a música. Separar cada instrumento exige um dispositivo mais rápido. O Automix pausa enquanto o Karaoke está ativado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приглушает вокал и оставляет музыку. Чтобы разделить все инструменты, нужно более быстрое устройство. Automix приостанавливается, пока караоке включено."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sänker sången och behåller musiken. För att dela upp alla instrument krävs en snabbare enhet. Automix pausar medan Karaoke är på."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ลดเสียงร้องและคงดนตรีไว้ การแยกเครื่องดนตรีทุกชิ้นต้องใช้อุปกรณ์ที่เร็วกว่านี้ Automix หยุดชั่วคราวขณะเปิดคาราโอเกะ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şarkıcının sesini kısar, müziği korur. Her enstrümanı ayırmak için daha hızlı bir aygıt gerekir. Karaoke açıkken Automix duraklar."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giảm giọng hát và giữ lại phần nhạc. Tách từng nhạc cụ cần thiết bị nhanh hơn. Automix tạm dừng khi Karaoke bật."
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調低人聲並保留音樂。分離每種樂器需要更快的裝置。卡拉OK 開啟時 Automix 會暫停。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调低人声并保留音乐。分离每种乐器需要更快的设备。卡拉OK 开启时 Automix 会暂停。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調低人聲並保留音樂。分離每種樂器需要更快的裝置。卡拉OK 開啟時 Automix 會暫停。"
+          }
+        }
+      }
+    },
+    "This device is too slow to split every instrument, so Karaoke now changes only the vocals.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Gerät ist zu langsam, um jedes Instrument zu trennen. Karaoke ändert jetzt nur den Gesang."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo es demasiado lento para separar cada instrumento, así que Karaoke ahora solo cambia la voz."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "این دستگاه برای جدا کردن همهٔ سازها کند است، بنابراین کارائوکه اکنون فقط وکال را تغییر می‌دهد."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet appareil est trop lent pour séparer chaque instrument. Karaoké ne modifie donc plus que la voix."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "המכשיר הזה איטי מכדי להפריד את כל הכלים, ולכן קריוקי משנה כעת רק את השירה."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह डिवाइस हर वाद्य को अलग करने के लिए बहुत धीमा है, इसलिए कराओके अब सिर्फ़ वोकल बदलता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perangkat ini terlalu lambat untuk memisahkan setiap instrumen, jadi Karaoke kini hanya mengubah vokal."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo dispositivo è troppo lento per separare ogni strumento, quindi ora Karaoke modifica solo la voce."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスではすべての楽器を分離するには速度が足りないため、カラオケはボーカルだけを調整します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기는 모든 악기를 분리하기에 너무 느려서 이제 노래방이 보컬만 조절합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To urządzenie jest zbyt wolne, aby rozdzielić wszystkie instrumenty, więc Karaoke zmienia teraz tylko wokal."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo é lento demais para separar cada instrumento, então o Karaoke agora altera apenas a voz."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это устройство слишком медленное, чтобы разделить все инструменты, поэтому караоке теперь меняет только вокал."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här enheten är för långsam för att dela upp alla instrument, så Karaoke ändrar nu bara sången."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "อุปกรณ์นี้ช้าเกินกว่าจะแยกเครื่องดนตรีทุกชิ้นได้ ตอนนี้คาราโอเกะจึงปรับเฉพาะเสียงร้อง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu aygıt her enstrümanı ayırmak için çok yavaş, bu yüzden Karaoke artık yalnızca vokali değiştiriyor."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thiết bị này quá chậm để tách từng nhạc cụ nên Karaoke giờ chỉ thay đổi giọng hát."
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置速度不足以分離每種樂器，因此卡拉OK 現在只會調整人聲。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备速度不足以分离每种乐器，因此卡拉OK 现在只调整人声。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置速度不足以分離每種樂器，因此卡拉OK 現在只會調整人聲。"
+          }
+        }
+      }
+    },
+    "This Mac is too busy to split every instrument, so Karaoke now changes only the vocals.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Mac ist zu ausgelastet, um jedes Instrument zu trennen. Karaoke ändert jetzt nur den Gesang."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac está demasiado ocupado para separar cada instrumento, así que Karaoke ahora solo cambia la voz."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "این Mac برای جدا کردن همهٔ سازها بیش از حد مشغول است، بنابراین کارائوکه اکنون فقط وکال را تغییر می‌دهد."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce Mac est trop occupé pour séparer chaque instrument. Karaoké ne modifie donc plus que la voix."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ה-Mac הזה עסוק מכדי להפריד את כל הכלים, ולכן קריוקי משנה כעת רק את השירה."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह Mac हर वाद्य को अलग करने के लिए बहुत व्यस्त है, इसलिए कराओके अब सिर्फ़ वोकल बदलता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac ini terlalu sibuk untuk memisahkan setiap instrumen, jadi Karaoke kini hanya mengubah vokal."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo Mac è troppo occupato per separare ogni strumento, quindi ora Karaoke modifica solo la voce."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このMacは処理中の作業が多く、すべての楽器を分離できないため、カラオケはボーカルだけを調整します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac이 너무 바빠서 모든 악기를 분리할 수 없어 이제 노래방이 보컬만 조절합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ten Mac jest zbyt zajęty, aby rozdzielić wszystkie instrumenty, więc Karaoke zmienia teraz tylko wokal."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac está ocupado demais para separar cada instrumento, então o Karaoke agora altera apenas a voz."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот Mac слишком занят, чтобы разделить все инструменты, поэтому караоке теперь меняет только вокал."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här Mac-datorn är för upptagen för att dela upp alla instrument, så Karaoke ändrar nu bara sången."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac เครื่องนี้ทำงานหนักเกินกว่าจะแยกเครื่องดนตรีทุกชิ้นได้ ตอนนี้คาราโอเกะจึงปรับเฉพาะเสียงร้อง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu Mac her enstrümanı ayırmak için çok meşgul, bu yüzden Karaoke artık yalnızca vokali değiştiriyor."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy Mac này quá bận để tách từng nhạc cụ nên Karaoke giờ chỉ thay đổi giọng hát."
+          }
+        },
+        "zh-HK": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Mac 過於繁忙，無法分離每種樂器，因此卡拉OK 現在只會調整人聲。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Mac 过于繁忙，无法分离每种乐器，因此卡拉OK 现在只调整人声。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Mac 過於繁忙，無法分離每種樂器，因此卡拉OK 現在只會調整人聲。"
           }
         }
       }

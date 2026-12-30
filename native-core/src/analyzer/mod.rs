@@ -18,7 +18,7 @@ mod plan;
 mod sequencer;
 mod smoothness;
 mod tempo;
-mod vocal;
+pub(crate) mod vocal;
 
 pub use beat::Grid;
 pub use models::{analyzer_ready, set_paced};

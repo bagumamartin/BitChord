@@ -217,7 +217,7 @@ final class ListeningStore {
             }
             return OpenBucket(
                 key: stored.month,
-                tracks: Dictionary(uniqueKeysWithValues: stored.tracks.map { ($0.id, $0) }),
+                tracks: ListeningStore.combined(stored.tracks),
                 artists: artists,
                 albums: albums,
                 hours: hours,
@@ -242,11 +242,7 @@ final class ListeningStore {
 
     init() {
         let nowKey = Self.monthKey()
-        if let stored = Self.readMonth(nowKey) {
-            open = OpenBucket.from(stored)
-        } else {
-            open = OpenBucket(key: nowKey)
-        }
+        open = Self.openMonth(nowKey).map(OpenBucket.from) ?? OpenBucket(key: nowKey)
         if let data = RuntimeDefaults.store.data(forKey: v1Key),
            let decoded = try? JSONDecoder().decode(Bucket.self, from: data) {
             bucket = decoded
@@ -335,7 +331,7 @@ final class ListeningStore {
         lastPersistAt = Date()
         let month = open.snapshot(), all = bucket
         let write = { [self] in
-            writeMonth(month)
+            Self.writeMonth(month)
             if let data = try? JSONEncoder().encode(all) {
                 // Store off UserDefaults.standard so periodic listening-stat
                 // saves never fire SwiftUI's UserDefaultObserver across the app.
@@ -691,21 +687,21 @@ final class ListeningStore {
         return collected(period: .allTime)
     }
 
-    func importJSON(_ data: Data) {
+    /// False when nothing was imported, which leaves the history as it was.
+    @discardableResult
+    func importJSON(_ data: Data) -> Bool {
         if let envelope = try? JSONDecoder().decode(ExportEnvelope.self, from: data),
            envelope.version >= 2 {
-            importMonths(envelope.months)
-            return
+            return importMonths(envelope.months)
         }
         if let months = try? JSONDecoder().decode([StoredBucket].self, from: data),
            months.contains(where: { !$0.month.isEmpty }) {
-            importMonths(months)
-            return
+            return importMonths(months)
         }
         if let decoded = try? JSONDecoder().decode(Bucket.self, from: data) {
-            bucket = decoded
-            importMonths(Self.monthsFromV1(decoded))
+            return importMonths(Self.monthsFromV1(decoded))
         }
+        return false
     }
 
     // MARK: - Record
@@ -802,8 +798,10 @@ final class ListeningStore {
     private func rolloverIfNeeded(_ at: Date) {
         let key = Self.monthKey(at)
         guard open.key != key else { return }
-        writeMonth(open.snapshot())
-        open = Self.readMonth(key).map(OpenBucket.from) ?? OpenBucket(key: key)
+        // After the saves under way: one of them may hold an older copy.
+        let month = open.snapshot()
+        persistQueue.sync { _ = Self.writeMonth(month) }
+        open = Self.openMonth(key).map(OpenBucket.from) ?? OpenBucket(key: key)
         pruneFolder()
     }
 
@@ -872,17 +870,13 @@ final class ListeningStore {
         return months
     }
 
-    private func importMonths(_ months: [StoredBucket]) {
-        Self.ensureFolder()
-        if let existing = try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil) {
-            for url in existing where url.pathExtension == "json" {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
+    private func importMonths(_ given: [StoredBucket]) -> Bool {
+        let months = given.filter { Self.isMonthKey($0.month) }
+        // A backup without any history does not erase the one here. The saves
+        // under way go first, so that none lands on top of what is imported.
+        guard !months.isEmpty, persistQueue.sync(execute: { Self.replaceAll(with: months) }) else { return false }
         var rebuilt = Bucket()
         for month in months {
-            guard month.month.range(of: #"^\d{4}-\d{2}$"#, options: .regularExpression) != nil else { continue }
-            writeMonth(month)
             for track in month.tracks {
                 if var existing = rebuilt.tracks[track.id] {
                     existing.ms += track.ms
@@ -900,13 +894,14 @@ final class ListeningStore {
         pastLastPlayed = nil
         tasteCache = nil
         let nowKey = Self.monthKey()
-        open = Self.readMonth(nowKey).map(OpenBucket.from) ?? OpenBucket(key: nowKey)
+        open = Self.openMonth(nowKey).map(OpenBucket.from) ?? OpenBucket(key: nowKey)
         persist()
+        return true
     }
 
     private func migrateV1IfNeeded() {
         guard Self.monthFiles().isEmpty, !bucket.tracks.isEmpty || !bucket.days.isEmpty else { return }
-        importMonths(Self.monthsFromV1(bucket))
+        _ = importMonths(Self.monthsFromV1(bucket))
     }
 
     private static func monthsFromV1(_ v1: Bucket) -> [StoredBucket] {
@@ -927,14 +922,93 @@ final class ListeningStore {
         return Array(byMonth.values)
     }
 
-    private func writeMonth(_ stored: StoredBucket) {
-        Self.ensureFolder()
-        let dest = Self.folder.appendingPathComponent("\(stored.month).json")
-        let tmp = Self.folder.appendingPathComponent("\(stored.month).json.tmp")
-        guard let data = try? JSONEncoder().encode(stored) else { return }
-        try? data.write(to: tmp, options: .atomic)
-        try? FileManager.default.removeItem(at: dest)
-        try? FileManager.default.moveItem(at: tmp, to: dest)
+    /// Written aside and swapped in whole, so being closed half way leaves the
+    /// month as it was.
+    @discardableResult
+    private static func writeMonth(_ stored: StoredBucket) -> Bool {
+        ensureFolder()
+        guard let data = try? JSONEncoder().encode(stored) else { return false }
+        return (try? data.write(to: folder.appendingPathComponent("\(stored.month).json"), options: .atomic)) != nil
+    }
+
+    /// Replaces every month with these. All of them are written out before one
+    /// that is here is touched, so a full disk fails the import and loses nothing.
+    private static func replaceAll(with months: [StoredBucket]) -> Bool {
+        ensureFolder()
+        let files = FileManager.default
+        var staged: [String: URL] = [:]
+        defer { staged.values.forEach { try? files.removeItem(at: $0) } }
+        for month in months {
+            let aside = folder.appendingPathComponent("\(month.month).json.import")
+            staged["\(month.month).json"] = aside
+            guard let data = try? JSONEncoder().encode(month),
+                  (try? data.write(to: aside, options: .atomic)) != nil else { return false }
+        }
+        for (name, aside) in staged {
+            guard (try? files.replaceItemAt(folder.appendingPathComponent(name), withItemAt: aside)) != nil else { return false }
+        }
+        let here = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for url in here where staged[url.lastPathComponent] == nil {
+            try? files.removeItem(at: url)
+        }
+        return true
+    }
+
+    private static let unreadable = ".json.unreadable-"
+
+    /// A month to go on adding to, nil to begin it empty.
+    ///
+    /// One that cannot be read is set aside first, as the next save would
+    /// replace it. Copies set aside before are tried again and added back when
+    /// they read now: what stopped them may have passed.
+    private static func openMonth(_ key: String) -> StoredBucket? {
+        let files = FileManager.default
+        var month = readMonth(key)
+        let file = folder.appendingPathComponent("\(key).json")
+        if month == nil, files.fileExists(atPath: file.path) {
+            try? files.moveItem(at: file, to: folder.appendingPathComponent("\(key)\(unreadable)\(UUID().uuidString)"))
+        }
+        let here = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for aside in here where aside.lastPathComponent.hasPrefix(key + unreadable) {
+            guard let data = try? Data(contentsOf: aside),
+                  let found = try? JSONDecoder().decode(StoredBucket.self, from: data), found.month == key else { continue }
+            let both = month.map { added($0, found) } ?? found
+            // Saved before the copy goes, so failing here loses neither.
+            guard writeMonth(both) else { continue }
+            month = both
+            try? files.removeItem(at: aside)
+        }
+        return month
+    }
+
+    private static func combined(_ tracks: [Track]) -> [String: Track] {
+        Dictionary(tracks.map { ($0.id, $0) }) { one, other in
+            var track = (other.last ?? 0) > (one.last ?? 0) ? other : one
+            track.ms = one.ms + other.ms
+            track.plays = one.plays + other.plays
+            return track
+        }
+    }
+
+    /// Two parts of one month. Artists and albums listed twice are added up
+    /// when the month is opened.
+    private static func added(_ one: StoredBucket, _ other: StoredBucket) -> StoredBucket {
+        func hours(_ a: [Double], _ b: [Double]) -> [Double] {
+            (0..<24).map { (a.indices.contains($0) ? a[$0] : 0) + (b.indices.contains($0) ? b[$0] : 0) }
+        }
+        var both = OpenBucket.from(StoredBucket(
+            month: one.month, tracks: one.tracks + other.tracks,
+            artists: one.artists + other.artists, albums: one.albums + other.albums
+        )).snapshot()
+        both.hours = hours(one.hours, other.hours)
+        both.days = one.days.merging(other.days, uniquingKeysWith: +)
+        both.dayTracks = (one.dayTracks ?? [:]).merging(other.dayTracks ?? [:]) { Array(combined($0 + $1).values) }
+        both.dayHours = (one.dayHours ?? [:]).merging(other.dayHours ?? [:], uniquingKeysWith: hours)
+        return both
+    }
+
+    private static func isMonthKey(_ name: String) -> Bool {
+        name.range(of: #"^\d{4}-\d{2}$"#, options: .regularExpression) != nil
     }
 
     private static func readMonth(_ key: String) -> StoredBucket? {
@@ -950,7 +1024,7 @@ final class ListeningStore {
         return urls.compactMap { url -> String? in
             guard url.pathExtension == "json" else { return nil }
             let name = url.deletingPathExtension().lastPathComponent
-            return name.range(of: #"^\d{4}-\d{2}$"#, options: .regularExpression) != nil ? name : nil
+            return isMonthKey(name) ? name : nil
         }.sorted()
     }
 

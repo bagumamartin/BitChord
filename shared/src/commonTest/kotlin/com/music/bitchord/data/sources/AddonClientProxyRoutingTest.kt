@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
 class AddonClientProxyRoutingTest {
 
     /** Mock engines standing in for the direct client and for proxied clients. */
-    private class Fixture(redirectTo: String? = null) {
+    private class Fixture(redirectTo: String? = null, busyFor: String? = null) {
         val directRequests = mutableListOf<String>()
         val proxiedRequests = mutableListOf<String>()
         val built = mutableListOf<ProxyConfig>()
@@ -37,7 +37,9 @@ class AddonClientProxyRoutingTest {
         val direct = HttpClient(MockEngine { request ->
             directRequests += request.url.toString()
             val target = redirectTo
-            if (target != null) {
+            if (busyFor != null) {
+                respond("busy", HttpStatusCode.TooManyRequests, headersOf("Retry-After", busyFor))
+            } else if (target != null) {
                 respond("redirecting", HttpStatusCode.Found, headersOf("Location", target))
             } else {
                 respondOk(bodyFor(request.url.toString()))
@@ -148,5 +150,12 @@ class AddonClientProxyRoutingTest {
         assertEquals(0, directRequests.size)
         assertEquals(listOf("https://provider.example/account/renew"), proxiedRequests)
         assertEquals(listOf(proxy()), built)
+    }
+
+    @Test fun aBusyAddonIsLeftAloneInsteadOfWaitedFor() = withFixture(Fixture(busyFor = "30")) {
+        val client = AddonClient("https://addon.example")
+        assertTrue(client.manifest().isFailure)
+        assertTrue(client.manifest().isFailure)
+        assertEquals(1, directRequests.size)
     }
 }

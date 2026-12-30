@@ -248,8 +248,8 @@ final class PlaybackController {
     /// `outputGain(forVolume:)` for what the output is multiplied by.
     var volume: Double = 0.9 {
         didSet {
-            // While casting, the slider is the receiver's.
-            if CastManager.shared.isCasting { CastManager.shared.setVolume(volume); return }
+            // While another device plays, the slider is its.
+            if let remoteSpeaker { remoteSpeaker.setVolume(volume); return }
             applyOutputGain()
         }
     }
@@ -625,7 +625,7 @@ final class PlaybackController {
 
     /// Id the engine currently has loaded — nil after a cold restore until Play.
     var dolbyRenderer: AppleDolbyRenderer?
-    var playbackPosition: Double { CastManager.shared.position ?? dolbyRenderer?.position ?? engine.positionSeconds() }
+    var playbackPosition: Double { remoteSpeaker?.position ?? dolbyRenderer?.position ?? engine.positionSeconds() }
     @ObservationIgnored var durationRepairTask: Task<Void, Never>?
     var engineLoadedId: String?
     /// Cached once per selection; history polling does not scan download assets.
@@ -1131,7 +1131,7 @@ final class PlaybackController {
         updateDacVolumeActivity()
         #endif
         // A receiver keeps its own clock; the engine here is stopped.
-        guard !CastManager.shared.isCasting else { return }
+        guard remoteSpeaker == nil else { return }
         pollStreamRecovery()
         if racingLossless && !QualityUpgrade.isRacing(current?.id) {
             racingLossless = false
@@ -1228,7 +1228,7 @@ final class PlaybackController {
     /// iOS limit: a suspended or terminated app gets no route notification, so
     /// this only fires while BitChord is open or in the background.
     private func handleBluetoothConnected() {
-        guard !CastManager.shared.isCasting else { return }
+        guard remoteSpeaker == nil else { return }
         // Debounce: one connection resumes at most once, even when the system
         // delivers duplicate route notifications for the same device.
         let now = Date()

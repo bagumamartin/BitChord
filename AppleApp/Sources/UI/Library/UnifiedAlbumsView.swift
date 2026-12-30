@@ -18,6 +18,7 @@ struct UnifiedAlbumsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var local = LocalLibrary.shared
     @State private var pickingFolder = false
+    @AppStorage(LibraryLayout.listKey) private var asList = false
     @State private var shelves: [FeedShelf] = []
     @State private var dataGeneration: Int64?
     @State private var loading = true
@@ -70,9 +71,17 @@ struct UnifiedAlbumsView: View {
                                     Text("On This Device")
                                         .font(.title3.weight(.bold))
                                         .padding(.horizontal, inset)
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
-                                        ForEach(local.albumGroups, id: \.name) { group in
-                                            LocalAlbumCell(group: group)
+                                    Group {
+                                        if asList {
+                                            LazyVStack(spacing: 0) {
+                                                ForEach(local.albumGroups, id: \.name) { LocalAlbumCell(group: $0, asRow: true) }
+                                            }
+                                        } else {
+                                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 215), spacing: 18)], spacing: 24) {
+                                                ForEach(local.albumGroups, id: \.name) { group in
+                                                    LocalAlbumCell(group: group)
+                                                }
+                                            }
                                         }
                                     }
                                     .padding(.horizontal, inset)
@@ -98,6 +107,7 @@ struct UnifiedAlbumsView: View {
         .toolbar {
             TopBarLeadingItems()
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if hasCloud || hasDevice { LibraryLayoutButton(circled: true) }
                 Button {
                     pickFolder()
                 } label: {
@@ -115,6 +125,9 @@ struct UnifiedAlbumsView: View {
         }
         #else
         .toolbar {
+            if hasCloud || hasDevice {
+                ToolbarItem(placement: .primaryAction) { LibraryLayoutButton() }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     pickFolder()
@@ -147,9 +160,17 @@ struct UnifiedAlbumsView: View {
                     .font(.title3.weight(.bold))
                     .padding(.horizontal, inset)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 195), spacing: 18)], spacing: 24) {
-                ForEach(items) { card in
-                    MadeForYouGridCard(card: card)
+            Group {
+                if asList {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { LibraryCardRow(card: $0) }
+                    }
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 195), spacing: 18)], spacing: 24) {
+                        ForEach(items) { card in
+                            MadeForYouGridCard(card: card)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, inset)

@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DiscordPresenceTest {
     private fun activity(artwork: String?, quality: String?): JsonObject =
@@ -47,5 +48,13 @@ class DiscordPresenceTest {
         assertEquals("mp:external/a/b.jpg", DiscordBridge.externalAsset("""[{"url":"u","external_asset_path":"external/a/b.jpg"}]"""))
         assertNull(DiscordBridge.externalAsset("""{"message":"401: Unauthorized","code":0}"""))
         assertNull(DiscordBridge.externalAsset("[]"))
+    }
+
+    @Test
+    fun `it presents itself as the browser that signed in`() {
+        val payload = DiscordBridge.identifyPayload("token")
+        assertTrue("\"browser\":\"Safari\"" in payload)
+        assertTrue("Discord Client" !in payload)
+        Json.parseToJsonElement(payload)
     }
 }

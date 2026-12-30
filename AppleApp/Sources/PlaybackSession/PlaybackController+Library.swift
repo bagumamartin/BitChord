@@ -102,7 +102,7 @@ extension PlaybackController {
     /// through a pause's restart, a mix's queue and the output's own delay.
     func livePosition(at now: Date) -> Double {
         guard state == .playing else { return position }
-        if dolbyRenderer == nil, !CastManager.shared.isCasting { return engine.heardPositionSeconds() }
+        if dolbyRenderer == nil, remoteSpeaker == nil { return engine.heardPositionSeconds() }
         let elapsed = now.timeIntervalSince(positionSampledAt)
         guard elapsed > 0 else { return position }
         // A late tick (main thread busy during a transition burst) used to

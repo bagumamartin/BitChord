@@ -16,18 +16,18 @@ extension PlaybackController {
     // ---- Unified volume surface (both platforms) ---------------------------
 
     /// The volume the slider shows and moves: the DAC's while bit-perfect owns
-    /// the output on macOS, the app's own otherwise. Casting still wins —
-    /// while `CastManager.shared.isCasting` the slider belongs to the receiver.
+    /// the output on macOS, the app's own otherwise. Casting still wins:
+    /// while another device plays the slider belongs to the receiver.
     var sliderVolume: Double {
         get {
-            if CastManager.shared.isCasting { return volume }
+            if remoteSpeaker != nil { return volume }
             #if os(macOS)
             if dacVolumeActive { return Double(dacVolumeLevel) }
             #endif
             return volume
         }
         set {
-            if CastManager.shared.isCasting { volume = newValue; return }
+            if remoteSpeaker != nil { volume = newValue; return }
             #if os(macOS)
             if dacVolumeActive {
                 dacVolumeController?.setLevel(Float(newValue))
@@ -41,7 +41,7 @@ extension PlaybackController {
     /// Whether the volume slider is disabled: on macOS, the DAC is active but
     /// has no settable volume control. Always false on iOS.
     var volumeSliderDisabled: Bool {
-        if CastManager.shared.isCasting { return false }
+        if remoteSpeaker != nil { return false }
         #if os(macOS)
         return dacVolumeActive && !dacVolumeHasControl
         #else
@@ -59,7 +59,7 @@ extension PlaybackController {
     /// bit-perfect is active on macOS. Returns false when already at that end.
     @discardableResult
     func stepSliderVolume(direction: Int) -> Bool {
-        if CastManager.shared.isCasting {
+        if remoteSpeaker != nil {
             let next = min(max(volume + Double(direction) * 0.05, 0), 1)
             guard next != volume else { return false }
             volume = next
@@ -81,7 +81,7 @@ extension PlaybackController {
     /// gain otherwise.
     func setRemoteVolume(_ level: Double) {
         let clamped = min(max(level, 0), 1)
-        if CastManager.shared.isCasting { volume = clamped; return }
+        if remoteSpeaker != nil { volume = clamped; return }
         #if os(macOS)
         if dacVolumeActive {
             dacVolumeController?.setLevel(Float(clamped))
@@ -114,7 +114,7 @@ extension PlaybackController {
     func updateDacVolumeActivity() {
         let device = outputDevice
         let shouldBeActive = device.bitPerfectActive && device.started
-            && !CastManager.shared.isCasting && dolbyRenderer == nil
+            && remoteSpeaker == nil && dolbyRenderer == nil
 
         if shouldBeActive && !dacVolumeActive {
             enterDacVolume(deviceName: device.name)

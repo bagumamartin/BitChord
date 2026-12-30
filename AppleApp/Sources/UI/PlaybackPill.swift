@@ -484,7 +484,7 @@ struct PlaybackPill: View {
     /// device the DAC's own mute (or its minimum level) is used instead.
     private func toggleMute() {
         #if os(macOS)
-        if controller.dacVolumeActive && !CastManager.shared.isCasting {
+        if controller.dacVolumeActive && controller.remoteSpeaker == nil {
             controller.toggleDacMute()
             return
         }

@@ -14,7 +14,7 @@ import AppKit
 extension PlaybackController {
     func loadCurrent(_ index: Int, startAt: Double? = nil, refreshAutoplay: Bool = true, freshResolution: Bool = false, reuseCurrentSource: Bool = false, preservePlaybackIntent: Bool = false, preserveAudioOutput: Bool = false) {
         guard queue.indices.contains(index) else { return }
-        if CastManager.shared.isCasting {
+        if remoteSpeaker != nil {
             loadOnReceiver(index, startAt: startAt ?? 0, refreshAutoplay: refreshAutoplay)
             return
         }

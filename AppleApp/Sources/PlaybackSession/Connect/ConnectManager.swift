@@ -1,6 +1,9 @@
 import Foundation
 import BitChordShared
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 /// BitChord Connect's coordinator: discovery, pairing, the live session, and
 /// the binding to `PlaybackController` that lets a connected device drive this
@@ -99,6 +102,24 @@ final class ConnectManager {
     @ObservationIgnored private var remoteQueue: ConnectQueue?
     @ObservationIgnored private var expectingDisconnect = false
     @ObservationIgnored private let busy = LockedFlag()
+    /// The peer as the speaker, while this device holds the remote.
+    @ObservationIgnored private var remote = ConnectRemote()
+    @ObservationIgnored private var remoteTimer: Timer?
+    /// The queue's revision, repeat and shuffle that the speaker knows of.
+    @ObservationIgnored private var sentRevision: UInt64 = 0
+    @ObservationIgnored private var knownRepeat = PlaybackController.RepeatMode.off
+    @ObservationIgnored private var knownShuffle = false
+    @ObservationIgnored private var repeatChangedAt = -Double.infinity
+    @ObservationIgnored private var volumeChangedAt = -Double.infinity
+    @ObservationIgnored private var followingVolume = false
+    /// What this device plays at, put back when the music returns to it.
+    @ObservationIgnored private var localVolume = 1.0
+    /// The peer, when this device called it rather than the other way round.
+    @ObservationIgnored private var called: Device?
+    /// A peer lost while the app was in the background, to call again.
+    @ObservationIgnored private var toCallAgain: Device?
+    /// The peer has used the remote on this device, so its queue counts here.
+    @ObservationIgnored private var peerHoldsRemote = false
 
     private struct PairedRecord: Codable {
         let id: String
@@ -131,6 +152,13 @@ final class ConnectManager {
         guard self.controller == nil else { return }
         self.controller = controller
         if isDiscoverable { startListener() }
+        #if os(iOS)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.callAgain() }
+        }
+        #endif
     }
 
     // MARK: Discovery
@@ -359,9 +387,12 @@ final class ConnectManager {
             paired: pairingKey(for: hello.id) != nil, connected: true,
             host: host, port: port
         )
+        called = host == nil ? nil : connectedDevice
+        toCallAgain = nil
+        peerHoldsRemote = false
+        leaveRemote()
         remoteState = nil
         remoteQueue = nil
-        isControllingRemote = false
         pendingPairing = nil
         lastError = nil
 
@@ -374,6 +405,9 @@ final class ConnectManager {
         newLink.startReading()
         newLink.send(ConnectDeviceInfo(name: ConnectIdentity.name))
         pushQueue()
+        // A desktop reports only what changes. Asked now, so that music already
+        // playing there can be followed.
+        sendControl(.sync)
         refreshConnectedFlags()
         refreshPairedDevices()
     }
@@ -383,9 +417,12 @@ final class ConnectManager {
         link = nil
         busy.set(false)
         connectedDevice = nil
+        // iOS closes the connection of an app in the background. The music
+        // plays on there, so the remote is taken up again on the way back.
+        if isControllingRemote, !expectingDisconnect { toCallAgain = called }
+        leaveRemote()
         remoteState = nil
         remoteQueue = nil
-        isControllingRemote = false
         if expectingDisconnect {
             expectingDisconnect = false
         } else if !reason.isEmpty {
@@ -393,6 +430,16 @@ final class ConnectManager {
         }
         refreshConnectedFlags()
         refreshPairedDevices()
+        callAgain()
+    }
+
+    private func callAgain() {
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .active else { return }
+        #endif
+        guard let device = toCallAgain, link == nil else { return }
+        toCallAgain = nil
+        connect(to: device)
     }
 
     func disconnect() {
@@ -401,9 +448,10 @@ final class ConnectManager {
         link = nil
         busy.set(false)
         connectedDevice = nil
+        // The music stays where it is.
+        leaveRemote()
         remoteState = nil
         remoteQueue = nil
-        isControllingRemote = false
         refreshConnectedFlags()
         refreshPairedDevices()
     }
@@ -413,9 +461,18 @@ final class ConnectManager {
     private func handle(message: ConnectMessage) {
         switch message {
         case .state(let state):
+            let wasPlaying = remoteState.map { $0.active && $0.playing } ?? false
             remoteState = state
+            if isControllingRemote {
+                follow(state)
+            } else if state.active, state.playing, !wasPlaying {
+                // Only as it starts, so that taking the music back is not
+                // undone by the next report.
+                takeUpRemoteSoon()
+            }
         case .queue(let queue):
             remoteQueue = queue
+            takeUpcoming(from: queue)
         case .control(let control):
             apply(control: control)
         case .load(let load):
@@ -427,6 +484,8 @@ final class ConnectManager {
             refreshConnectedFlags()
         case .error(let error):
             lastError = error.message ?? error.code
+            // It cannot play what it was given: it plays on here instead.
+            if isControllingRemote, error.code == "unplayable", let controller { takeBackPlayback(controller: controller) }
         case .ping, .pong, .hello, .pairOffer, .ready:
             break
         }
@@ -435,7 +494,20 @@ final class ConnectManager {
     /// A remote Control drives this device's transport directly.
     private func apply(control: ConnectControl) {
         guard let controller else { return }
-        switch ConnectControlAction(rawValue: control.action) {
+        let action = ConnectControlAction(rawValue: control.action)
+        if action == .sync {
+            pushQueue()
+            pushStateIfNeeded()
+            return
+        }
+        if isControllingRemote {
+            // The transport is the peer's own now; what it sends are settings
+            // both devices show.
+            guard action == .shuffle || action == .repeatMode || action == .autoplay else { return }
+        } else {
+            peerHoldsRemote = true
+        }
+        switch action {
         case .play:
             if !controller.isPlaying { controller.togglePlayPause() }
         case .pause:
@@ -449,11 +521,15 @@ final class ConnectManager {
         case .previous:
             controller.previous()
         case .jump:
-            if let index = control.index, controller.queue.indices.contains(index) {
-                controller.play(controller.queue, at: index)
-            } else if let id = control.id,
-                      let index = controller.queue.firstIndex(where: { $0.id == id }) {
-                controller.play(controller.queue, at: index)
+            // The index is a place in the part of the queue the peer was sent,
+            // so the id decides, and the nearest one of a track listed twice.
+            let queue = controller.queue, from = min(controller.playingIndex, queue.count)
+            if let id = control.id {
+                let index = queue[from...].firstIndex { $0.id == id } ?? queue[..<from].lastIndex { $0.id == id }
+                if let index { controller.playQueueItem(at: index) }
+            } else if let index = control.index {
+                let place = max(0, from - ConnectProtocol.queueBehind) + index
+                if queue.indices.contains(place) { controller.playQueueItem(at: place) }
             }
         case .volume:
             if let volume = control.volume {
@@ -474,7 +550,7 @@ final class ConnectManager {
             }
         case .stop:
             controller.pausePlayback()
-        case nil:
+        case .sync, nil:
             break
         }
     }
@@ -483,24 +559,13 @@ final class ConnectManager {
     /// the handed-off queue at the handed-off position.
     private func apply(load: ConnectLoad) {
         guard let controller else { return }
-        let entries = load.tracks.compactMap { track -> QueueEntry? in
-            guard ConnectProtocol.isPortable(track.id) else { return nil }
-            return QueueEntry.youtube(
-                videoId: track.id,
-                title: track.title,
-                artist: track.artist ?? "",
-                thumbnailUrl: track.thumbnail,
-                durationText: track.durationMs.map { QueueEntry.formatDuration(Double($0) / 1000) },
-                albumName: track.album,
-                artistId: track.artistId,
-                albumId: track.albumId,
-                isExplicit: track.explicit
-            )
-        }
+        let entries = load.tracks.compactMap(entry)
         guard !entries.isEmpty else {
             link?.send(ConnectError(code: "unplayable", message: "None of those tracks can play here"))
             return
         }
+        leaveRemote()
+        peerHoldsRemote = true
         let index = min(max(load.index, 0), entries.count - 1)
         controller.play(entries, at: index)
         if let repeatMode = load.repeatMode {
@@ -520,8 +585,6 @@ final class ConnectManager {
             refreshAutoplay: false,
             preservePlaybackIntent: !load.playing
         )
-        isControllingRemote = false
-        remoteState = nil
         remoteQueue = nil
     }
 
@@ -529,13 +592,14 @@ final class ConnectManager {
     /// speaker.
     private func apply(release: ConnectRelease) {
         guard let controller else { return }
+        peerHoldsRemote = false
+        if isControllingRemote { leaveRemote(); return }
         if controller.isPlaying || controller.isBuffering {
             controller.pausePlayback()
         }
         if release.stop == true {
             controller.seek(to: 0)
         }
-        isControllingRemote = false
     }
 
     // MARK: Outgoing control and handoff
@@ -549,96 +613,235 @@ final class ConnectManager {
         ))
     }
 
-    /// "Play this there": sends the current queue window and position to the
-    /// connected device, then stops being the speaker.
+    /// "Play this there": the connected device plays the queue from here on, and
+    /// this one holds the remote.
     func handoffToConnectedDevice(controller: PlaybackController) {
-        guard let link, let current = controller.current else { return }
-        let queue = controller.queue
-        let index = controller.playingIndex
-        guard queue.indices.contains(index) else { return }
-        let wasPlaying = controller.isPlaying
-        let positionMs = Int(controller.playbackPosition * 1000)
-        let lower = max(0, index - ConnectProtocol.queueBehind)
-        let upper = min(queue.count, index + ConnectProtocol.queueAhead)
-        let window = Array(queue[lower..<upper])
-        link.send(ConnectLoad(
-            tracks: window.map(connectTrack),
-            index: index - lower,
-            positionMs: positionMs,
-            playing: wasPlaying,
-            repeatMode: connectRepeat(controller.repeatMode),
-            shuffle: controller.shuffleEnabled
-        ))
-        if controller.isPlaying || controller.isBuffering {
-            controller.pausePlayback()
+        guard link != nil, !isControllingRemote, let current = controller.current else { return }
+        guard ConnectProtocol.isPortable(current.id) else {
+            lastError = String(localized: "“\(current.title)” can’t be played on \(speakerName).")
+            return
         }
-        isControllingRemote = true
-        // Immediate banner content until the peer's own State frames arrive.
-        remoteState = ConnectState(
-            active: true,
-            playing: wasPlaying,
-            track: connectTrack(current),
-            positionMs: positionMs,
-            durationMs: Int(controller.duration * 1000),
-            volume: controller.sliderVolume,
-            repeatMode: connectRepeat(controller.repeatMode),
-            shuffle: controller.shuffleEnabled
-        )
+        if CastManager.shared.isCasting { CastManager.shared.disconnect(resumeHere: true) }
+        let (at, playing) = controller.handOverToReceiver()
+        takeRemote(controller)
+        controller.showOnReceiver(controller.playingIndex, at: at)
+        sendLoad(at: at, play: playing)
+        followRemote()
     }
 
-    /// "Play this here": takes the music back from the connected device. If the
-    /// peer was playing something this device did not hand off, that queue is
-    /// loaded here from the Queue frames the peer pushed; otherwise this
-    /// device's own paused queue resumes where the peer left it.
+    /// "Play this here": takes the music back from the connected device, along
+    /// with whatever that was playing.
     func takeBackPlayback(controller: PlaybackController) {
         guard let link else { return }
+        if !isControllingRemote, let state = remoteState { takeUpRemote(state) }
+        // Paused first: a desktop stops on a Release only for music it was
+        // sent, not for its own.
+        sendControl(.pause)
         link.send(ConnectRelease(stop: true))
-        if let state = remoteState, let track = state.track,
-           let queue = remoteQueue,
-           controller.current?.id != track.id {
-            let entries = queue.tracks.compactMap { connectTrack -> QueueEntry? in
-                guard ConnectProtocol.isPortable(connectTrack.id) else { return nil }
-                return QueueEntry.youtube(
-                    videoId: connectTrack.id,
-                    title: connectTrack.title,
-                    artist: connectTrack.artist ?? "",
-                    thumbnailUrl: connectTrack.thumbnail,
-                    durationText: connectTrack.durationMs.map {
-                        QueueEntry.formatDuration(Double($0) / 1000)
-                    },
-                    albumName: connectTrack.album,
-                    artistId: connectTrack.artistId,
-                    albumId: connectTrack.albumId,
-                    isExplicit: connectTrack.explicit
-                )
-            }
-            if !entries.isEmpty {
-                let index = min(max(queue.index, 0), entries.count - 1)
-                controller.play(entries, at: index)
-                controller.loadCurrent(
-                    controller.playingIndex,
-                    startAt: Double(state.positionMs) / 1000,
-                    refreshAutoplay: false,
-                    preservePlaybackIntent: !state.playing
-                )
-                isControllingRemote = false
-                remoteState = nil
-                remoteQueue = nil
-                return
-            }
+        guard isControllingRemote else { return }
+        let at = position ?? 0, playing = remote.wantsPlay
+        endRemote()
+        controller.returnFromReceiver(at: at, playing: playing)
+    }
+
+    // MARK: Holding the remote
+
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// Commands and the published state are the connected device's from here.
+    private func takeRemote(_ controller: PlaybackController) {
+        localVolume = controller.volume
+        remote = ConnectRemote()
+        sentRevision = 0
+        knownRepeat = controller.repeatMode
+        knownShuffle = controller.shuffleEnabled
+        isControllingRemote = true
+        peerHoldsRemote = false
+        remoteTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tickRemote() }
         }
-        // Our own queue is still loaded from before the handoff: resume it where
-        // the peer's State says the music got to.
-        if let state = remoteState, let track = state.track,
-           controller.current?.id == track.id {
-            controller.restoredStart = (track.id, Double(state.positionMs) / 1000)
-        }
-        if controller.current != nil, !controller.isPlaying {
-            controller.togglePlayPause()
-        }
+    }
+
+    private func endRemote() {
+        remoteTimer?.invalidate()
+        remoteTimer = nil
         isControllingRemote = false
-        remoteState = nil
-        remoteQueue = nil
+        if let controller { showVolume(localVolume, on: controller) }
+    }
+
+    /// Lets go of the remote and leaves the music where it is. The player
+    /// stands paused at the same place.
+    private func leaveRemote() {
+        guard isControllingRemote, let controller else { return }
+        let at = position ?? 0
+        endRemote()
+        controller.returnFromReceiver(at: at, playing: false)
+    }
+
+    /// A moment late, so that the queue that follows the report is here too.
+    private func takeUpRemoteSoon() {
+        // Only for a device called from here: one that calls must not replace
+        // the queue of a device nobody has touched.
+        guard called != nil else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, let state = self.remoteState, state.playing, self.called != nil else { return }
+            self.takeUpRemote(state)
+        }
+    }
+
+    /// The connected device plays music of its own: this one shows it and holds
+    /// its remote, as though the music had been handed over from here. Not
+    /// while something plays here, since that is what is being listened to.
+    private func takeUpRemote(_ state: ConnectState) {
+        guard link != nil, !isControllingRemote, let controller, state.active, let track = state.track,
+              ConnectProtocol.isPortable(track.id), !controller.isPlaying, !controller.isBuffering,
+              controller.remoteSpeaker == nil, !PartyStore.shared.inParty else { return }
+        _ = controller.handOverToReceiver()
+        takeRemote(controller)
+        controller.shuffleEnabled = state.shuffle
+        knownShuffle = state.shuffle
+        _ = remote.heard(state, now: now)
+        takeQueue(playing: track)
+        follow(state)
+    }
+
+    /// The speaker is on a track this queue does not have: its queue becomes
+    /// this one.
+    private func takeQueue(playing track: ConnectTrack) {
+        guard let controller, let playing = entry(track) else { return }
+        var entries = [playing], index = 0
+        if let queue = remoteQueue, queue.tracks.indices.contains(queue.index), queue.tracks[queue.index].id == track.id {
+            let before = queue.tracks[..<queue.index].compactMap(entry)
+            entries = before + [playing] + queue.tracks[(queue.index + 1)...].compactMap(entry)
+            index = before.count
+        }
+        controller.takeReceiverQueue(entries, at: index, position: remote.position(now: now))
+        noteSent()
+    }
+
+    /// The other device changed what comes next, by hand, shuffle or AutoPlay.
+    private func takeUpcoming(from queue: ConnectQueue) {
+        guard let controller, isControllingRemote ? remote.awaiting == nil : peerHoldsRemote,
+              queue.tracks.indices.contains(queue.index), queue.tracks[queue.index].id == controller.current?.id,
+              controller.queue.indices.contains(controller.playingIndex) else { return }
+        let theirs = queue.tracks[(queue.index + 1)...].compactMap(entry)
+        let ours = controller.queue[(controller.playingIndex + 1)...].map(\.id).filter(ConnectProtocol.isPortable)
+        guard ConnectRemote.upcomingChanged(theirs: theirs.map(\.id), ours: ours) else { return }
+        controller.takeReceiverUpcoming(theirs)
+        if isControllingRemote { noteSent() }
+    }
+
+    private func follow(_ state: ConnectState) {
+        guard let controller, remote.heard(state, now: now) else { return }
+        if now - volumeChangedAt > 1.5, abs(controller.volume - state.volume) > 0.005 { showVolume(state.volume, on: controller) }
+        sendSettings()
+        let mode = playRepeatMode(state.repeatMode)
+        // A report on its way as repeat was changed here still has the old one.
+        if now - repeatChangedAt > 3, mode != knownRepeat {
+            knownRepeat = mode
+            controller.repeatMode = mode
+        }
+        if let track = state.track, track.id != controller.current?.id {
+            let queue = controller.queue, from = min(controller.playingIndex, queue.count)
+            if let index = queue[from...].firstIndex(where: { $0.id == track.id }) ?? queue[..<from].lastIndex(where: { $0.id == track.id }) {
+                controller.showOnReceiver(index, at: remote.position(now: now))
+            } else {
+                takeQueue(playing: track)
+            }
+        }
+        followRemote()
+    }
+
+    private func tickRemote() {
+        guard isControllingRemote, let controller else { return }
+        sendSettings()
+        if remote.awaiting == nil, controller.queueEditRevision != sentRevision,
+           remote.state?.track?.id == controller.current?.id {
+            let before = remote.sent, window = queueWindow()
+            noteSent()
+            if remote.sent != before { link?.send(ConnectQueue(tracks: window.tracks, index: window.index)) }
+        }
+        followRemote()
+    }
+
+    /// Repeat and shuffle changed here, passed on.
+    private func sendSettings() {
+        guard let controller else { return }
+        if controller.repeatMode != knownRepeat {
+            knownRepeat = controller.repeatMode
+            repeatChangedAt = now
+            sendControl(.repeatMode, repeatMode: connectRepeat(knownRepeat))
+        }
+        if controller.shuffleEnabled != knownShuffle {
+            knownShuffle = controller.shuffleEnabled
+            sendControl(.shuffle, shuffle: knownShuffle)
+        }
+    }
+
+    private func followRemote() {
+        let phase: CastSession.PlayState = switch remote.phase {
+        case .loading: .loading
+        case .playing: .playing
+        case .paused: .paused
+        case .ended: .ended
+        }
+        controller?.followReceiver(phase, at: remote.position(now: now), lasting: remote.duration, loading: phase == .loading)
+    }
+
+    private func showVolume(_ level: Double, on controller: PlaybackController) {
+        followingVolume = true
+        controller.volume = level
+        followingVolume = false
+    }
+
+    // MARK: What goes over
+
+    /// The queue around the playing track, as far as the other device can play
+    /// it, and that track's place in it.
+    private func queueWindow() -> (tracks: [ConnectTrack], index: Int) {
+        guard let controller, controller.queue.indices.contains(controller.playingIndex) else { return ([], 0) }
+        let queue = controller.queue, playing = controller.playingIndex
+        let lower = max(0, playing - ConnectProtocol.queueBehind), upper = min(queue.count, playing + ConnectProtocol.queueAhead)
+        let before = queue[lower..<playing].filter { ConnectProtocol.isPortable($0.id) }
+        let rest = queue[playing..<upper].filter { ConnectProtocol.isPortable($0.id) }
+        return ((before + rest).map(connectTrack), before.count)
+    }
+
+    /// The other device has the queue as it is now.
+    private func noteSent() {
+        guard let controller else { return }
+        sentRevision = controller.queueEditRevision
+        let window = queueWindow()
+        remote.sent(window.tracks.map(\.id))
+    }
+
+    private func sendLoad(at position: Double, play: Bool) {
+        guard let link, let controller, let current = controller.current else { return }
+        let window = queueWindow()
+        remote.asked(for: current.id, at: position, play: play, now: now)
+        noteSent()
+        knownRepeat = controller.repeatMode
+        knownShuffle = controller.shuffleEnabled
+        link.send(ConnectLoad(
+            tracks: window.tracks, index: window.index, positionMs: Int(position * 1000), playing: play,
+            repeatMode: connectRepeat(knownRepeat), shuffle: knownShuffle
+        ))
+    }
+
+    private func entry(_ track: ConnectTrack) -> QueueEntry? {
+        guard ConnectProtocol.isPortable(track.id) else { return nil }
+        return QueueEntry.youtube(
+            videoId: track.id,
+            title: track.title,
+            artist: track.artist ?? "",
+            thumbnailUrl: track.thumbnail,
+            durationText: track.durationMs.map { QueueEntry.formatDuration(Double($0) / 1000) },
+            albumName: track.album,
+            artistId: track.artistId,
+            albumId: track.albumId,
+            isExplicit: track.explicit
+        )
     }
 
     // MARK: State push
@@ -680,7 +883,7 @@ final class ConnectManager {
     }
 
     private func pushQueue() {
-        guard let link, let controller else { return }
+        guard let link, let controller, !isControllingRemote else { return }
         let queue = controller.queue
         guard !queue.isEmpty else { return }
         let index = min(controller.playingIndex, queue.count - 1)
@@ -828,3 +1031,60 @@ private final class LockedFlag: @unchecked Sendable {
 // @MainActor class is main-actor-isolated.
 private let connectPairedRecordsKey = "connect.pairedDevices"
 private let connectPairingKeychainPrefix = "connect.pairing."
+
+// MARK: - The player's commands, while the peer plays
+
+extension ConnectManager: RemoteSpeaker {
+    var speakerName: String { connectedDevice?.name ?? "" }
+    /// The peer is a BitChord of its own, and reports what it plays.
+    var reportsHere: Bool { false }
+    var position: Double? { isControllingRemote ? remote.position(now: now) : nil }
+
+    func load(_ entry: QueueEntry, at position: Double, autoplay: Bool) {
+        guard let controller else { return }
+        guard ConnectProtocol.isPortable(entry.id) else {
+            controller.receiverRefusedTrack()
+            return
+        }
+        controller.castFailures = 0
+        // A track of the queue it has is one step there. Any other queue is
+        // sent whole, or it would look for the track in its old one.
+        if position == 0, autoplay, remote.awaiting == nil, controller.queueEditRevision == sentRevision,
+           let index = remote.sent.firstIndex(of: entry.id) {
+            remote.asked(for: entry.id, at: 0, play: true, now: now)
+            sendControl(.jump, id: entry.id, index: index)
+        } else {
+            sendLoad(at: position, play: autoplay)
+        }
+        followRemote()
+    }
+
+    func togglePlayPause() {
+        if remote.phase == .ended, let entry = controller?.current {
+            sentRevision = 0
+            load(entry, at: 0, autoplay: true)
+            return
+        }
+        ask(toPlay: !remote.wantsPlay)
+    }
+
+    func pause() { ask(toPlay: false) }
+
+    private func ask(toPlay play: Bool) {
+        remote.askedToPlay(play, now: now)
+        sendControl(play ? .play : .pause)
+        followRemote()
+    }
+
+    func seek(to seconds: Double) {
+        remote.askedToSeek(to: max(0, seconds), now: now)
+        sendControl(.seek, positionMs: Int(max(0, seconds) * 1000))
+        followRemote()
+    }
+
+    func setVolume(_ level: Double) {
+        guard !followingVolume else { return }
+        volumeChangedAt = now
+        sendControl(.volume, volume: level)
+    }
+}

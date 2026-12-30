@@ -197,6 +197,56 @@ if case let .hello(decoded)? = ConnectMessage.decode(from: Data(helloJSON.utf8))
 check("a YouTube id is portable", ConnectProtocol.isPortable("dQw4w9WgXcQ"))
 check("a local path is not portable", !ConnectProtocol.isPortable("/tmp/song.mp3"))
 
+// The device holding the remote: what it shows between asking and being told.
+do {
+    func report(_ id: String, at seconds: Double, playing: Bool = true, active: Bool = true, ended: Bool? = nil) -> ConnectState {
+        ConnectState(active: active, playing: playing, ended: ended, track: ConnectTrack(
+            id: id, title: "T", artist: nil, artistId: nil, album: nil, albumId: nil,
+            durationMs: nil, thumbnail: nil, explicit: nil, video: nil
+        ), positionMs: Int(seconds * 1000), durationMs: 200_000, volume: 1, repeatMode: .off, shuffle: false)
+    }
+    var remote = ConnectRemote()
+    remote.asked(for: "new", at: 0, play: true, now: 100)
+    check("a song asked for is loading", remote.phase == .loading)
+    check("a report about the song before is not believed", !remote.heard(report("old", at: 90), now: 101) && remote.phase == .loading)
+    check("the song's own report is", remote.heard(report("new", at: 1), now: 102) && remote.phase == .playing)
+    check("the clock runs between reports", abs(remote.position(now: 105) - 4) < 0.01)
+    check("and stops at the end", remote.position(now: 900) == 200)
+
+    remote.askedToSeek(to: 60, now: 110)
+    _ = remote.heard(report("new", at: 9), now: 110.2)
+    check("a seek is not undone by a report on its way", remote.position(now: 110.3) == 60)
+    _ = remote.heard(report("new", at: 60.5), now: 110.8)
+    check("and is followed once it lands", abs(remote.position(now: 111.8) - 61.5) < 0.01)
+
+    remote.askedToPlay(false, now: 112)
+    let stopped = remote.position(now: 112)
+    check("a pause shows at once", remote.phase == .paused && abs(stopped - 61.7) < 0.01)
+    _ = remote.heard(report("new", at: 62), now: 112.1)
+    check("and a report on its way does not undo it", remote.phase == .paused && !remote.wantsPlay)
+    check("or start its clock", remote.position(now: 113) == 62)
+    _ = remote.heard(report("new", at: 62, playing: false), now: 112.5)
+    check("nor does the clock run", remote.position(now: 120) == 62)
+
+    remote.askedToPlay(true, now: 121)
+    _ = remote.heard(report("new", at: 62, playing: false), now: 121.1)
+    check("Play is not undone by a report on its way either", remote.wantsPlay && remote.phase == .loading)
+    _ = remote.heard(report("new", at: 70), now: 130)
+    check("Play pressed on the other device shows here", remote.phase == .playing && remote.wantsPlay)
+    _ = remote.heard(report("new", at: 200, playing: false, ended: true), now: 131)
+    check("a track that ended says so", remote.phase == .ended)
+
+    remote.asked(for: "never", at: 0, play: true, now: 200)
+    check("one that never starts is given up on", remote.heard(report("other", at: 3), now: 213) && remote.phase == .playing)
+    _ = remote.heard(report("other", at: 4, playing: false, active: false), now: 214)
+    check("the other device letting go is a pause", remote.phase == .paused)
+
+    let ours = ["a", "b", "c"]
+    check("a shorter window is the same queue", !ConnectRemote.upcomingChanged(theirs: ["a", "b"], ours: ours))
+    check("tracks added at its end are not", ConnectRemote.upcomingChanged(theirs: ours + ["d"], ours: ours))
+    check("another order is not", ConnectRemote.upcomingChanged(theirs: ["a", "c", "b"], ours: ours))
+}
+
 print("")
 if failures == 0 {
     print("connect: all \(checks) checks passed")

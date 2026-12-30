@@ -27,7 +27,7 @@ YouTube Music, your own library, DJ-style Automix and Hi-Res playback.
 </div>
 
 > [!IMPORTANT]
-> This is an unofficial Apple-platform port of [BitChord](https://github.com/kushagrasinghx/BitChord) by [Kushagra Singh](https://github.com/kushagrasinghx). It is not affiliated with, endorsed by, or connected to YouTube or Google in any way. Use it at your own discretion.
+> This is an unofficial Apple-platform port of [BitChord](https://github.com/TeamBitChord/BitChord) by [Kushagra Singh](https://github.com/kushagrasinghx). It is not affiliated with, endorsed by, or connected to YouTube or Google in any way. Use it at your own discretion.
 
 ## Download
 
@@ -191,7 +191,7 @@ Bug reports, ideas and pull requests are welcome in [Issues](https://github.com/
 
 **And the BitChord contributors this port builds on**
 
-<a href="https://github.com/kushagrasinghx/BitChord/graphs/contributors"><img src="https://contrib.rocks/image?repo=kushagrasinghx/BitChord&max=60&columns=12" alt="Contributors to upstream BitChord"></a>
+<a href="https://github.com/TeamBitChord/BitChord/graphs/contributors"><img src="https://contrib.rocks/image?repo=TeamBitChord/BitChord&max=60&columns=12" alt="Contributors to upstream BitChord"></a>
 
 </div>
 
@@ -207,9 +207,9 @@ BitChord is an independent, unofficial third-party music player and client. It i
 
 ## Credits and licenses
 
-Derived from [BitChord](https://github.com/kushagrasinghx/BitChord), Copyright © Kushagra Singh and BitChord contributors, licensed under GPLv3. Apple-platform port and additions Copyright © 2026 Martin BAGUMA, also under GPLv3.
+Derived from [BitChord](https://github.com/TeamBitChord/BitChord), Copyright © Kushagra Singh and BitChord contributors, licensed under GPLv3. Apple-platform port and additions Copyright © 2026 Martin BAGUMA, also under GPLv3.
 
-The upstream source is pinned as a Git submodule at [`7fea3d11`](https://github.com/kushagrasinghx/BitChord/tree/7fea3d11); its source, per-file notices, and license are available in `vendor/bitchord-upstream` when the submodule is initialized. See the upstream repository's [maintainers and contributors](https://github.com/kushagrasinghx/BitChord/blob/7fea3d11/MAINTAINERS.md) for upstream attribution.
+The upstream source is pinned as a Git submodule at [`7fea3d11`](https://github.com/TeamBitChord/BitChord/tree/7fea3d11); its source, per-file notices, and license are available in `vendor/bitchord-upstream` when the submodule is initialized. See the upstream repository's [maintainers and contributors](https://github.com/TeamBitChord/BitChord/blob/7fea3d11/MAINTAINERS.md) for upstream attribution.
 
 YouTube stream extraction uses [InnerTubeX](https://github.com/MetrolistGroup/innertubex), the maintained resolver used by current Android upstream. Its source is vendored at revision `8d6cfd71e7342a3b6741a382d9fc6edf92a1fdde` in `vendor/innertubex`, with its GPLv3 license and notices retained. The Apple adapter adds macOS alongside its iOS targets.
 

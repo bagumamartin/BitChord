@@ -289,8 +289,9 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
      * that drops out of the walk the moment it gets busy — and every caller above
      * this reads a failure as "this addon does not have the track", which is a
      * different and wrong conclusion. `Retry-After` is believed when sent;
-     * otherwise the wait doubles. Both are capped, so a rate-limited addon delays a
-     * track rather than stalling it.
+     * otherwise the wait doubles. A wait longer than [MAX_CALL_WAIT] fails the call
+     * instead, so a song or a search moves on to the next source, and the addon is
+     * still left alone until its time is up.
      *
      * A 404 is deliberately its own exception. On `/stream/{id}` it is the
      * protocol's way of saying this addon does not hold that recording, which is
@@ -305,11 +306,8 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
         while (true) {
             quietUntil?.let { quiet ->
                 val remaining = -quiet.elapsedNow()
-                if (remaining > Duration.ZERO) {
-                    delay(remaining.coerceAtMost(MAX_QUIET))
-                } else {
-                    quietUntil = null
-                }
+                if (remaining > MAX_CALL_WAIT) throw AddonUnavailable("This addon is rate limiting BitChord")
+                if (remaining > Duration.ZERO) delay(remaining) else quietUntil = null
             }
 
             val wait = try {
@@ -356,7 +354,10 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
                     // always correct.
                     response.status >= 500 -> throw AddonUnavailable("HTTP ${response.status}")
                     response.status != 429 -> throw AddonException("HTTP ${response.status}")
-                    attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting BitChord")
+                    attempt >= MAX_RETRIES -> {
+                        quietFor(retryAfter(response.retryAfter, response.body, attempt))
+                        throw AddonUnavailable("This addon is rate limiting BitChord")
+                    }
                     else -> retryAfter(response.retryAfter, response.body, attempt)
                 }
             } catch (e: CancellationException) {
@@ -368,7 +369,7 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
             } catch (e: AddonUnavailable) {
                 throw e
             }
-            quietUntil = TimeSource.Monotonic.markNow() + wait
+            quietFor(wait)
             attempt++
         }
         @Suppress("UNREACHABLE_CODE")
@@ -422,6 +423,13 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
             URLBuilder(currentUrl).apply { takeFrom(location) }.build().toString()
         }.getOrNull() ?: return null
         return next.takeIf { CredentialPolicy.mayRedirect(currentUrl, it, carriesCredentials = false) }
+    }
+
+    /** Leaves the addon alone for [wait], or for longer when it already asked for that. */
+    private fun quietFor(wait: Duration) {
+        val until = TimeSource.Monotonic.markNow() + wait
+        val known = quietUntil
+        if (known == null || -known.elapsedNow() < wait) quietUntil = until
     }
 
     /**
@@ -566,8 +574,10 @@ class AddonClient(rawBaseUrl: String, refreshSource: String? = null) {
         private const val MAX_RETRIES = 2
         private const val MAX_REDIRECTS = 3
         private val BACKOFF_BASE: Duration = 500.milliseconds
-        private val BACKOFF_CAP: Duration = 8.seconds
-        private val MAX_QUIET: Duration = 8.seconds
+        private val BACKOFF_CAP: Duration = 60.seconds
+
+        /** The longest one call waits before another source is the better answer. */
+        private val MAX_CALL_WAIT: Duration = 4.seconds
         private const val CALL_TIMEOUT_MS = 20_000L
         private const val USER_AGENT = "BitChord"
 

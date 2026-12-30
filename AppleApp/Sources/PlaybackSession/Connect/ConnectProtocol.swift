@@ -220,6 +220,8 @@ enum ConnectControlAction: String, Sendable {
     case play, pause, seek, next, previous, jump, volume
     case repeatMode = "repeat"
     case shuffle, autoplay, stop
+    /// Change nothing, only report State and Queue now.
+    case sync
 }
 
 struct ConnectControl: Codable, Sendable {

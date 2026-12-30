@@ -18,6 +18,7 @@ struct LibraryGridView: View {
     #endif
     @State private var searchQuery = ""
     @State private var sortOrder: SortOrder = .defaultOrder
+    @AppStorage(LibraryLayout.listKey) private var asList = false
 
     enum SortOrder: String, CaseIterable, Identifiable {
         case defaultOrder = "Default"
@@ -55,14 +56,19 @@ struct LibraryGridView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
-                if isPlaylists {
-                    NewPlaylistTile {
-                        appModel.playlistPicker = PlaylistPickerRequest(videoId: "", title: "")
+            Group {
+                if asList {
+                    LazyVStack(spacing: 0) {
+                        if isPlaylists { NewPlaylistRow(onCreate: createPlaylist) }
+                        ForEach(sortedAndFilteredItems) { LibraryCardRow(card: $0) }
                     }
-                }
-                ForEach(sortedAndFilteredItems) { card in
-                    ShelfCardView(card: card)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
+                        if isPlaylists { NewPlaylistTile(onCreate: createPlaylist) }
+                        ForEach(sortedAndFilteredItems) { card in
+                            ShelfCardView(card: card)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 24)
@@ -74,6 +80,7 @@ struct LibraryGridView: View {
         .searchable(text: $searchQuery, prompt: "Filter \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                LibraryLayoutButton(circled: true)
                 Menu {
                     Picker("Sort by", selection: $sortOrder) {
                         ForEach(SortOrder.allCases) { order in
@@ -96,6 +103,7 @@ struct LibraryGridView: View {
         #else
         .searchable(text: $searchQuery, prompt: "Filter \(title)")
         .toolbar {
+            ToolbarItem { LibraryLayoutButton() }
             ToolbarItem {
                 Menu {
                     Picker("Sort by", selection: $sortOrder) {
@@ -120,6 +128,10 @@ struct LibraryGridView: View {
             }
         }
         #endif
+    }
+
+    private func createPlaylist() {
+        appModel.playlistPicker = PlaylistPickerRequest(videoId: "", title: "")
     }
 }
 

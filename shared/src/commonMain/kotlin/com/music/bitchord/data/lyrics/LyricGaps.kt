@@ -20,3 +20,23 @@ internal fun List<LyricLineDto>.withInstrumentalGaps(): List<LyricLineDto> {
     }
     return out
 }
+
+/** Notes a source writes in place of words, the emoji ones as their two halves. */
+private val NOTES = setOf('\u2669', '\u266A', '\u266B', '\u266C', '\uD83C', '\uDFB5', '\uDFB6')
+
+/** What may follow an emoji to say how it is drawn. */
+private val VARIATIONS = setOf('\uFE0E', '\uFE0F')
+
+/**
+ * True for a line that is only music notes, like YouTube Music's "♪": the
+ * source's way of saying that nobody sings here.
+ */
+internal fun isInstrumentalMark(text: String): Boolean =
+    text.any { it in NOTES } && text.all { it in NOTES || it in VARIATIONS || it.isWhitespace() }
+
+/** [text], or the empty text of a break when it is only notes. */
+internal fun lyricText(text: String): String = if (isInstrumentalMark(text)) "" else text
+
+/** Drops a break right after another one, which only repeats it. */
+internal fun List<LyricLineDto>.withoutDoubledGaps(): List<LyricLineDto> =
+    filterIndexed { index, line -> !line.isGap || getOrNull(index - 1)?.isGap != true }

@@ -13,7 +13,7 @@ import AppKit
 // Transport: play/pause, next and previous, repeat, shuffle and seeking.
 extension PlaybackController {
     func audioInterruptionBegan() {
-        guard !CastManager.shared.isCasting, isPlaying || isBuffering else { return }
+        guard remoteSpeaker == nil, isPlaying || isBuffering else { return }
         pausePlayback(releaseAudioSession: true, cause: .interruption)
         wasInterrupted = true
     }
@@ -26,8 +26,8 @@ extension PlaybackController {
     }
 
     func togglePlayPause() {
-        // While casting, the transport is the receiver's.
-        if CastManager.shared.isCasting { CastManager.shared.togglePlayPause(); return }
+        // While another device plays, the transport is its.
+        if let remoteSpeaker { remoteSpeaker.togglePlayPause(); return }
         // A manual Play supersedes interruption recovery. Otherwise the later
         // interruption-ended event can toggle already resumed audio back off.
         wasInterrupted = false
@@ -207,10 +207,10 @@ extension PlaybackController {
     }
 
     func pausePlayback(releaseAudioSession: Bool = false, cause: BluetoothResumePolicy.PauseCause = .user) {
-        if CastManager.shared.isCasting {
+        if let remoteSpeaker {
             // A call on this device, or its headphones coming out, is nothing
             // to a TV across the room.
-            if cause == .user || cause == .sleepTimer { CastManager.shared.pause() }
+            if cause == .user || cause == .sleepTimer { remoteSpeaker.pause() }
             return
         }
         deferredNetworkRecovery = nil
@@ -460,7 +460,7 @@ extension PlaybackController {
         // Ordinary pause retains the session and the prepared successor.
         // Never promote while an interruption, a held load or a route change
         // still needs a fresh activation.
-        guard queue.indices.contains(target), !CastManager.shared.isCasting else { return false }
+        guard queue.indices.contains(target), remoteSpeaker == nil else { return false }
         let pausedSkip = state == .paused && !wasInterrupted && !holdAfterLoad
             && loadingGeneration == nil && dolbyRenderer == nil
             && engineLoadedId != nil && engineLoadedId == current?.id
@@ -571,7 +571,7 @@ extension PlaybackController {
     }
 
     func seek(to requestedSeconds: Double) {
-        if CastManager.shared.isCasting { CastManager.shared.seek(to: requestedSeconds); return }
+        if let remoteSpeaker { remoteSpeaker.seek(to: requestedSeconds); return }
         guard dolbyRenderer?.isLiveBroadcast != true else { return }
         guard requestedSeconds.isFinite else { return }
         var seconds = max(0, requestedSeconds)

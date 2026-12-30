@@ -2,8 +2,8 @@ import SwiftUI
 import BitChordShared
 
 /// Karaoke: real source separation into four stems, each with its own
-/// slider, plus the Sing vocal reduction that remains the fallback when this
-/// device cannot run the stem model.
+/// slider, or the vocals alone where the device cannot run the stem model,
+/// plus the Sing vocal reduction that needs no model at all.
 ///
 /// Native system controls only — a switch, sliders, a progress view — in a
 /// List, so the sheet looks like every other settings surface. When the
@@ -15,6 +15,8 @@ struct KaraokeSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var store: AutomixModelStore { .shared }
+    private var vocalsOnly: Bool { KaraokeDevice.shared.engine == .vocals }
+    private var model: AutomixModelStore.ModelID { KaraokeDevice.shared.engine.model }
 
     /// When the current output route bypasses BitChord's DSP entirely,
     /// nothing in this sheet changes what is heard.
@@ -25,8 +27,9 @@ struct KaraokeSheet: View {
     /// The model's download and state; once Karaoke has it there is nothing to
     /// do about it, and before there is anything there is only the switch.
     private var showsModel: Bool {
-        switch store.status(of: .stems) {
-        case .installed: !controller.karaokeEnabled
+        switch store.status(of: model) {
+        // The vocal model is Automix's too, and is removed from its settings.
+        case .installed: !controller.karaokeEnabled && !vocalsOnly
         case .notInstalled: controller.karaokeEnabled
         default: true
         }
@@ -56,7 +59,7 @@ struct KaraokeSheet: View {
                         get: { controller.karaokeEnabled },
                         set: { controller.setKaraokeEnabled($0) }
                     ))
-                    .disabled(!KaraokeDevice.shared.mayRun || bypassReason != nil)
+                    .disabled(bypassReason != nil)
                     if let reason = bypassReason {
                         Text(reason)
                             .font(.footnote)
@@ -73,7 +76,11 @@ struct KaraokeSheet: View {
                 } header: {
                     Text(String(localized: "Source separation"))
                 } footer: {
-                    Text(String(localized: "Splits the song into vocals, drums, bass and other, each at its own level. Automix pauses while Karaoke is on."))
+                    if vocalsOnly {
+                        Text(String(localized: "Turns the singer down and keeps the music. Splitting every instrument needs a faster device. Automix pauses while Karaoke is on."))
+                    } else {
+                        Text(String(localized: "Splits the song into vocals, drums, bass and other, each at its own level. Automix pauses while Karaoke is on."))
+                    }
                 }
 
                 if controller.karaokeEnabled {
@@ -81,7 +88,7 @@ struct KaraokeSheet: View {
                 }
 
                 if showsModel {
-                    Section(store.spec(.stems).displayName) { ModelDownloadRows(download: ModelDownload(ids: [.stems])) }
+                    Section(store.spec(model).displayName) { ModelDownloadRows(download: ModelDownload(ids: [model])) }
                 }
 
                 if !controller.karaokeEnabled { singSection }
@@ -106,7 +113,7 @@ struct KaraokeSheet: View {
 
     private var stemsSection: some View {
         Section {
-            ForEach(KaraokeStem.allCases) { stem in
+            ForEach(vocalsOnly ? [KaraokeStem.vocals] : KaraokeStem.allCases) { stem in
                 VStack(alignment: .leading, spacing: 4) {
                     LabeledContent(stem.label, value: percent(controller.karaokeLevel(stem: stem)))
                     Slider(
@@ -125,9 +132,11 @@ struct KaraokeSheet: View {
             }
             .disabled(bypassReason != nil)
         } header: {
-            Text(String(localized: "Stems"))
+            if !vocalsOnly { Text(String(localized: "Stems")) }
         } footer: {
-            Text(String(localized: "Vocals starts turned down so you can sing along. Reset returns vocals to 20% and the rest to full."))
+            if !vocalsOnly {
+                Text(String(localized: "Vocals starts turned down so you can sing along. Reset returns vocals to 20% and the rest to full."))
+            }
         }
         .disabled(bypassReason != nil)
     }

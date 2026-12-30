@@ -414,9 +414,9 @@ struct RecapStoryView: View {
 
     private func startMusic() {
         // A speaker across the room is playing: the story is watched in silence.
-        music.muted = CastManager.shared.isCasting
+        music.muted = controller.remoteSpeaker != nil
         music.onStart = {
-            guard controller.isPlaying, !CastManager.shared.isCasting else { return }
+            guard controller.isPlaying, controller.remoteSpeaker == nil else { return }
             interruptedListener = true
             controller.pausePlayback()
         }

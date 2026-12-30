@@ -130,6 +130,38 @@ fn compute(left: &[f32], right: &[f32], sample_rate: f64) -> Option<Spectrogram>
 }
 
 fn infer(model: &rten::Model, spec: Spectrogram) -> Option<Vec<f32>> {
+    let frames = spec.frames;
+    run(model, spec, |mix, target| reduce_to_band_curve(mix, target, frames))
+}
+
+/// How much of every bin is voice, 0 none of it to 255 all of it,
+/// `[channel][bin][frame]`, for Karaoke. The audio is planar at [`SAMPLE_RATE`].
+/// The caller owns `model`: a second mapping of the file Automix reads.
+pub(crate) fn shares(model: &rten::Model, left: &[f32], right: &[f32]) -> Option<(Vec<u8>, usize)> {
+    let spec = compute(left, right, SAMPLE_RATE)?;
+    let frames = spec.frames;
+    if frames > FIXED_FRAMES {
+        return None;
+    }
+    let values = run(model, spec, |mix, target| {
+        let mut values = vec![0u8; CHANNELS * BINS * frames];
+        for row in 0..CHANNELS * BINS {
+            let from = row * FIXED_FRAMES;
+            for (frame, value) in values[row * frames..(row + 1) * frames].iter_mut().enumerate() {
+                let whole = mix[from + frame];
+                if whole > 1e-6 {
+                    *value = ((target[from + frame] / whole).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+        values
+    })?;
+    Some((values, frames))
+}
+
+/// One pass of the graph, then `read` over the mix and the voice in it, both
+/// [`FIXED_FRAMES`] wide.
+fn run<T>(model: &rten::Model, spec: Spectrogram, read: impl FnOnce(&[f32], &[f32]) -> T) -> Option<T> {
     let input_id = *model.input_ids().first()?;
     let usable_frames = spec.frames;
     // Consume `spec.values` before running the model so we never hold two
@@ -159,7 +191,7 @@ fn infer(model: &rten::Model, spec: Spectrogram) -> Option<Vec<f32>> {
     if target.len() < CHANNELS * BINS * FIXED_FRAMES {
         return None;
     }
-    Some(reduce_to_band_curve(&mix, &target, usable_frames))
+    Some(read(&mix, &target))
 }
 
 fn fill_fixed_frames(values: &[f32], frames: usize) -> Vec<f32> {

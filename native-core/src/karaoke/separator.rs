@@ -9,6 +9,7 @@
 //! by (frame `f` centred on sample `f * HOP` at [RATE]).
 
 use super::fft;
+use crate::analyzer::vocal;
 use rten_tensor::NdTensorView;
 
 /// The model's sample rate and the segment it was exported for (~7.8 s).
@@ -47,8 +48,13 @@ impl Stems {
 
 /// The separator around one loaded graph. Owned by the karaoke inference
 /// thread; never touched from the mixer thread.
+///
+/// The graph may also be Automix's vocal model, for a device that cannot run
+/// SCNet: the voice is then the vocals stem and all the rest "other", so the
+/// cut works as it does on four stems.
 pub struct StemSeparator {
     model: rten::Model,
+    vocals_only: bool,
 }
 
 impl Drop for StemSeparator {
@@ -60,7 +66,7 @@ impl Drop for StemSeparator {
 impl StemSeparator {
     pub fn load(path: &str) -> Result<Self, String> {
         crate::analyzer::models::load_model_file(path)
-            .map(|model| Self { model })
+            .map(|model| Self { vocals_only: takes_magnitudes(&model), model })
             .map_err(|e| e.to_string())
     }
 
@@ -71,6 +77,10 @@ impl StemSeparator {
         assert_eq!(left.len(), right.len());
         assert!(left.len() >= 1 && left.len() <= SEGMENT_SAMPLES);
         let started = std::time::Instant::now();
+        if self.vocals_only {
+            let stems = self.separate_vocals(left, right)?;
+            return Some((stems, started.elapsed()));
+        }
         let mut input = vec![0.0f32; 4 * BINS * FRAMES];
         spectrum_of(left, 0, &mut input);
         spectrum_of(right, 1, &mut input);
@@ -113,6 +123,44 @@ impl StemSeparator {
         let stems = shares_of(out_data, mean, std, frames);
         Some((stems, started.elapsed()))
     }
+
+    fn separate_vocals(&self, left: &[f32], right: &[f32]) -> Option<Stems> {
+        // Zero-padded like SCNet's segment: a track's last window can be
+        // shorter than one transform.
+        let whole = |side: &[f32]| {
+            let mut side = side.to_vec();
+            side.resize(SEGMENT_SAMPLES, 0.0);
+            side
+        };
+        let (mask, masked) = vocal::shares(&self.model, &whole(left), &whole(right))?;
+        Some(vocal_stems(&mask, masked, (left.len() - 1) / HOP + 1))
+    }
+}
+
+/// The vocal model reads two channels of magnitudes, SCNet four of real and
+/// imaginary parts.
+fn takes_magnitudes(model: &rten::Model) -> bool {
+    model
+        .input_ids()
+        .first()
+        .and_then(|id| model.node_info(*id))
+        .and_then(|info| info.shape())
+        .is_some_and(|shape| matches!(shape.get(1), Some(rten::Dimension::Fixed(vocal::CHANNELS))))
+}
+
+/// The voice as the vocals stem and the rest of each bin as "other". Both
+/// models share one frame grid: frame `f` is centred on sample `f * HOP`.
+fn vocal_stems(mask: &[u8], masked: usize, frames: usize) -> Stems {
+    let mut values = vec![0u8; STEMS * CHANNELS * BINS * frames];
+    let row = |stem: usize, line: usize| (stem * CHANNELS * BINS + line) * frames;
+    for line in 0..CHANNELS * BINS {
+        for frame in 0..frames {
+            let voice = if frame < masked { mask[line * masked + frame] } else { 0 };
+            values[row(VOCALS, line) + frame] = voice;
+            values[row(OTHER, line) + frame] = 255 - voice;
+        }
+    }
+    Stems { values, frames }
 }
 
 /// One channel's STFT into input channels `2c` (real) and `2c + 1`
@@ -255,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn a_vocal_mask_becomes_vocals_and_other() {
+        // Three masked frames read as two, then as five.
+        let mask: Vec<u8> = (0..CHANNELS * BINS * 3).map(|i| (i % 256) as u8).collect();
+        for frames in [2, 5] {
+            let stems = vocal_stems(&mask, 3, frames);
+            for (channel, bin) in [(0, 0), (0, 77), (1, BINS - 1)] {
+                for frame in 0..frames {
+                    let voice = if frame < 3 { mask[(channel * BINS + bin) * 3 + frame] } else { 0 };
+                    assert_eq!(stems.share(VOCALS, channel, bin, frame), voice);
+                    assert_eq!(stems.share(OTHER, channel, bin, frame), 255 - voice);
+                    assert_eq!(stems.share(DRUMS, channel, bin, frame), 0);
+                    assert_eq!(stems.share(BASS, channel, bin, frame), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn silent_input_gives_even_shares() {
         // total == 0 falls back to 0.25 per stem, which rounds to 64.
         let out = vec![0.0f32; STEMS * 4 * BINS * FRAMES];
@@ -285,6 +351,45 @@ mod model_tests {
             .into_iter()
             .flatten()
             .find(|p| std::path::Path::new(p).is_file())
+    }
+
+    /// The vocal model on part of a song, sung or not:
+    /// `BITCHORD_VOCAL_MODEL=… BITCHORD_SONG=file BITCHORD_AT=seconds`.
+    #[test]
+    #[ignore]
+    fn vocal_model_finds_the_voice() {
+        let model = std::env::var("BITCHORD_VOCAL_MODEL").expect("BITCHORD_VOCAL_MODEL");
+        let song = std::env::var("BITCHORD_SONG").expect("BITCHORD_SONG");
+        let mut separator = StemSeparator::load(&model).expect("vocal model loads");
+        assert!(separator.vocals_only);
+        for at in std::env::var("BITCHORD_AT").unwrap_or("0".into()).split(',') {
+            let kind = crate::decode::SourceKind::parse(&song);
+            let mut decoder = crate::decode::SymphoniaDecoder::open_available(&kind, &Default::default()).unwrap();
+            decoder.seek_seconds(at.parse().unwrap()).unwrap();
+            let rate = decoder.sample_rate() as f64;
+            let mut pcm = Vec::new();
+            while (pcm.len() / 2) as f64 / rate < SEGMENT_SECONDS {
+                let chunk = decoder.read_stereo(4096).unwrap();
+                if chunk.is_empty() { break; }
+                pcm.extend_from_slice(&chunk);
+            }
+            let side = |c: usize| {
+                let side: Vec<f32> = pcm.chunks_exact(2).map(|p| p[c]).collect();
+                let mut side = crate::analyzer::resample(&side, rate, RATE);
+                side.truncate(SEGMENT_SAMPLES);
+                side
+            };
+            let (stems, took) = separator.separate(&side(0), &side(1)).expect("a mask");
+            let mut sum = 0u64;
+            for bin in 20..370 {
+                for frame in 0..stems.frames {
+                    sum += stems.share(VOCALS, 0, bin, frame) as u64;
+                }
+            }
+            eprintln!("{at}s: voice {:.0}% of 215 Hz-4 kHz, in {took:?}", sum as f64 / (350 * stems.frames) as f64 / 2.55);
+        }
+        // A last scrap shorter than one transform still has stems.
+        assert_eq!(separator.separate(&[0.1; 900], &[0.1; 900]).unwrap().0.frames, 1);
     }
 
     #[test]
