@@ -456,7 +456,7 @@ pub(super) fn plan_from_with_phrase_bars(
     let out_bpm = outgoing.bpm;
     let in_bpm = incoming.bpm;
     let ratio = normalized_tempo_ratio(out_bpm, in_bpm);
-    let same_beat = (1.0 - ratio).abs() <= 0.05
+    let same_beat = (1.0 - ratio).abs() <= MAX_BEATMATCH_STRETCH
         && (outgoing.beat_confidence >= 0.2 || incoming.beat_confidence >= 0.2);
     // Only Beatmatched may stretch, and only inside MAX_BEATMATCH_STRETCH.
     // DjAssisted used to warp up to ±10% on the 0.9–1.1 band — that is the
@@ -491,7 +491,7 @@ pub(super) fn plan_from_with_phrase_bars(
     }
     let overlap_beats = if long {
         LONG_BLEND_BEATS as f64
-    } else if !vocal_conflict && ((1.0 - ratio).abs() > 0.07 || key_distance.is_some_and(|d| d > 4))
+    } else if !vocal_conflict && ((1.0 - ratio).abs() > 0.08 || key_distance.is_some_and(|d| d > 4))
     {
         16.0
     } else {
@@ -845,9 +845,9 @@ pub(super) fn pair_salt(outgoing: &Analysis, incoming: &Analysis) -> usize {
     (a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.rotate_left(29) ^ c) as usize
 }
 
-/// Whether a pair's blend is a clash an effect should season. The 4–7 %
-/// DjFilter band is still a usable blend; only a gap past seven percent or a key
-/// the stretch cannot reconcile earns an effect.
+/// Whether a pair's blend is a clash an effect should season. The 7–7.5 %
+/// DjFilter band is still a usable resonant filter blend; only a gap past
+/// 7.5 % or a key the stretch cannot reconcile earns an effect.
 ///
 /// A vocal overlap is deliberately *not* on this list. Two records singing at
 /// once is what a filter blend and the mid duck are for — `mix_shape` deepens
@@ -857,7 +857,7 @@ pub(super) fn pair_salt(outgoing: &Analysis, incoming: &Analysis) -> usize {
 /// corpus, so it can tell a real one from silence; it is simply not evidence
 /// that a blend is impossible.
 pub(super) fn effect_earned(key_clash: bool, tempo_gap: f64) -> bool {
-    key_clash || tempo_gap > 0.07
+    key_clash || tempo_gap > 0.08
 }
 
 /// Does at least one side fall away under the handover?

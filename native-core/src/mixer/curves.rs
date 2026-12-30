@@ -5,12 +5,12 @@ use super::fx;
 use super::types::{TransitionPlan, TransitionStyle};
 use crate::transition_filter::TransitionFilter;
 
-pub(super) const FILTER_ENTRY_HZ: f64 = 7_000.0;
-pub(super) const FILTER_FLOOR_HZ: f64 = 300.0;
+pub(super) const FILTER_ENTRY_HZ: f64 = 10_000.0;
+pub(super) const FILTER_FLOOR_HZ: f64 = 240.0;
 pub(super) const BASS_SWAP_HZ: f64 = 200.0;
 pub(super) const BASS_SWAP_WIDTH: f64 = 0.10;
 pub(super) const FILTER_SWEEP_SHAPE: f64 = 0.75;
-pub(super) const ENTRY_HIGH_PASS_HZ: f64 = 1_200.0;
+pub(super) const ENTRY_HIGH_PASS_HZ: f64 = 1_600.0;
 pub(super) const ENTRY_OPEN_BY: f64 = 0.6;
 pub(super) const ENTRY_SHAPE: f64 = 0.35;
 pub(super) const VOCAL_SEPARATION_FLOOR_HZ: f64 = 1_600.0;
@@ -295,10 +295,14 @@ pub(super) fn ride_filter_sweep(
 ) {
     let sweep = plan.filter_sweep.clamp(0.0, 1.0);
     if sweep <= 0.0 {
+        out.set_resonant(false);
+        inc.set_resonant(false);
         out.open();
         inc.open();
         return;
     }
+    out.set_resonant(true);
+    inc.set_resonant(true);
     let open = TransitionFilter::open_hz() as f64;
     let entry = glide(open, FILTER_ENTRY_HZ, sweep);
     let floor = glide(open, FILTER_FLOOR_HZ, sweep);
@@ -316,6 +320,8 @@ pub(super) fn ride_vocal_separation(
     out: &mut TransitionFilter,
     inc: &mut TransitionFilter,
 ) {
+    out.set_resonant(false);
+    inc.set_resonant(false);
     let amount = plan.vocal_overlap.clamp(0.0, 1.0);
     if amount <= 0.0 {
         out.open();
@@ -345,6 +351,8 @@ pub(super) fn ride_bass_swap(
     out: &mut TransitionFilter,
     inc: &mut TransitionFilter,
 ) {
+    out.set_resonant(false);
+    inc.set_resonant(false);
     let swap_at = plan.bass_swap_fraction.clamp(0.05, 0.95);
     let handover = ((progress - swap_at) / BASS_SWAP_WIDTH * 0.5 + 0.5).clamp(0.0, 1.0);
     let clash = plan.vocal_overlap.clamp(0.0, 1.0);
@@ -398,7 +406,9 @@ pub(super) fn ride_filters(
         | TransitionStyle::ReverbWash
         | TransitionStyle::DropCut
         | TransitionStyle::Texture
-        | TransitionStyle::Brake => {
+        | TransitionStyle::Brake
+        | TransitionStyle::Backspin
+        | TransitionStyle::DubEcho => {
             out.open();
             inc.open();
         }

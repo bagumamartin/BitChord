@@ -7,7 +7,7 @@ fn bass_swap_fraction_defaults_and_stays_bounded() {
     let out = analysis(0.5, 200.0, vec![0.5, 1.0, 1.5, 2.0]);
     let inc = analysis(0.5, 200.0, vec![0.5, 1.0, 1.5, 2.0]);
     // Non-positive overlap returns the fixed default.
-    assert!((bass_swap_fraction_for(&out, &inc, 0.0, 0.5, 0.5, 0.5, 0.0, 16) - 0.7).abs() < 1e-9);
+    assert!((bass_swap_fraction_for(&out, &inc, 0.0, 0.5, 0.5, 0.5, 0.0, 16) - 0.5).abs() < 1e-9);
     // A normal overlap stays bounded even with no low-energy structure.
     let fraction = bass_swap_fraction_for(&out, &inc, 0.0, 0.5, 0.5, 0.5, 6.0, 16);
     assert!((0.0..=1.0).contains(&fraction), "fraction {fraction}");

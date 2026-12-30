@@ -223,6 +223,8 @@ extension VisualMixTechnique {
         case .dropCut: self = .dropCut
         case .texture: self = .texture
         case .brake: self = .brake
+        case .backspin: self = .backspin
+        case .dubEcho: self = .dubEcho
         }
     }
 }

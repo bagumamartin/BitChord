@@ -44,6 +44,8 @@ pub(crate) enum Technique {
     Cut,
     Texture,
     Brake,
+    Backspin,
+    DubEcho,
 }
 
 impl Technique {
@@ -55,18 +57,20 @@ impl Technique {
             TransitionStyle::DropCut => Some(Self::Cut),
             TransitionStyle::Texture => Some(Self::Texture),
             TransitionStyle::Brake => Some(Self::Brake),
+            TransitionStyle::Backspin => Some(Self::Backspin),
+            TransitionStyle::DubEcho => Some(Self::DubEcho),
             _ => None,
         }
     }
 
     /// The base window, in beats, and where in it the incoming record lands.
-    /// Loop roll and cut add the overlap on top of this; the others already
-    /// have that much room after their landing.
+    /// Loop roll, cut, brake, and backspin add the overlap on top of this;
+    /// the others already have that much room after their landing.
     pub(crate) fn shape(self) -> (f64, f64) {
         match self {
             // One beat to throw the echo, four for it to ring out under the
             // new record.
-            Self::EchoOut => (5.0, 1.0 / 5.0),
+            Self::EchoOut | Self::DubEcho => (5.0, 1.0 / 5.0),
             // Capture one beat, then ½, ¼ and ⅛ repeats, one beat each.
             Self::LoopRoll => (4.0, 1.0),
             // Four beats of wash, the new record arriving halfway.
@@ -75,12 +79,17 @@ impl Technique {
             Self::Cut => (2.0, 1.0),
             Self::Texture => (8.0, 0.5),
             Self::Brake => (4.0, 1.0),
+            // Capture two beats, then whip them backward over two beats into beat 1.
+            Self::Backspin => (4.0, 1.0),
         }
     }
 
     /// Whether the window has to grow by the overlap after the landing.
     fn extends_window(self) -> bool {
-        matches!(self, Self::LoopRoll | Self::Cut | Self::Brake)
+        matches!(
+            self,
+            Self::LoopRoll | Self::Cut | Self::Brake | Self::Backspin
+        )
     }
 }
 
@@ -91,7 +100,8 @@ fn overlap_seconds(style: TransitionStyle, beat_seconds: f64) -> f64 {
     };
     let beat = sane_beat(beat_seconds);
     match technique {
-        Technique::Cut => (beat / 4.0).max(DROP_CUT_MIN_SECONDS),
+        Technique::Cut | Technique::Backspin => (beat / 4.0).max(DROP_CUT_MIN_SECONDS),
+        Technique::EchoOut | Technique::DubEcho | Technique::LoopRoll => (beat * 0.5).max(0.12),
         _ => (beat * OVERLAP_BEATS).max(MIN_OVERLAP_SECONDS),
     }
 }
@@ -117,8 +127,10 @@ pub(crate) fn window_seconds_for_phrase(
     phrase_bars: u32,
 ) -> Option<f64> {
     let beat = sane_beat(beat_seconds);
-    if matches!(style, TransitionStyle::EchoOut | TransitionStyle::ReverbWash)
-        && matches!(phrase_bars, 8 | 16)
+    if matches!(
+        style,
+        TransitionStyle::EchoOut | TransitionStyle::DubEcho | TransitionStyle::ReverbWash
+    ) && matches!(phrase_bars, 8 | 16)
     {
         Some(phrase_bars as f64 * 4.0 * beat)
     } else {
@@ -142,8 +154,10 @@ pub(crate) fn landing_fraction_for_window(
     planned_window_seconds: f64,
 ) -> Option<f64> {
     let adaptive_window = window_seconds(style, beat_seconds)?;
-    if matches!(style, TransitionStyle::EchoOut | TransitionStyle::ReverbWash)
-        && planned_window_seconds.is_finite()
+    if matches!(
+        style,
+        TransitionStyle::EchoOut | TransitionStyle::DubEcho | TransitionStyle::ReverbWash
+    ) && planned_window_seconds.is_finite()
         && planned_window_seconds > adaptive_window
     {
         Some(
@@ -177,6 +191,7 @@ pub(crate) struct DeckFx {
     build: HighPass,
     texture: Flanger,
     brake: BrakeStop,
+    backspin: VinylBackspin,
 }
 
 impl DeckFx {
@@ -197,13 +212,20 @@ impl DeckFx {
         let (base_beats, base_land) = technique.shape();
         let base_window_frames = (base_beats * beat_frames as f64).round().max(1.0) as u64;
         let phrase_window_frames = requested_window_seconds
-            .filter(|_| matches!(style, TransitionStyle::EchoOut | TransitionStyle::ReverbWash))
+            .filter(|_| {
+                matches!(
+                    style,
+                    TransitionStyle::EchoOut
+                        | TransitionStyle::DubEcho
+                        | TransitionStyle::ReverbWash
+                )
+            })
             .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
             .map(|seconds| (seconds * rate).round().max(1.0) as u64);
         let window_base_frames = phrase_window_frames.unwrap_or(base_window_frames);
         let land_frame = if phrase_window_frames.is_some() {
             match technique {
-                Technique::EchoOut | Technique::ReverbWash => {
+                Technique::EchoOut | Technique::DubEcho | Technique::ReverbWash => {
                     window_base_frames.saturating_sub(4 * beat_frames as u64)
                 }
                 _ => (base_land * window_base_frames as f64).round() as u64,
@@ -228,6 +250,10 @@ impl DeckFx {
         // A dotted eighth: the delay DJs set by default, because it lands
         // between the beats instead of doubling them.
         let echo_frames = (beat_frames as f64 * 0.75).round() as usize;
+        let mut delay = StereoDelay::new(echo_frames.max(1), rate);
+        if technique == Technique::DubEcho {
+            delay.feedback = 0.72;
+        }
         Some(Self {
             technique,
             rate,
@@ -236,12 +262,13 @@ impl DeckFx {
             land_frame,
             overlap_frames,
             elapsed: 0,
-            delay: StereoDelay::new(echo_frames.max(1), rate),
+            delay,
             reverb: Reverb::new(rate),
             roll: BeatRepeat::new(beat_frames),
             build: HighPass::default(),
             texture: Flanger::new(rate),
             brake: BrakeStop::new(beat_frames),
+            backspin: VinylBackspin::new(beat_frames),
         })
     }
 
@@ -287,9 +314,12 @@ impl DeckFx {
         (p * core::f64::consts::FRAC_PI_2).sin() as f32
     }
 
-    /// The outgoing dry level for the next sample. Echo, loop roll and cut are
-    /// 1 at the landing and cosine down over the overlap; the wash keeps its
-    /// own dissolve into the landing (the reverb tail covers the crossing).
+    /// The outgoing dry level for the next sample.
+    ///
+    /// * `ReverbWash` dissolves dry into the landing while a high-pass clears its bass.
+    /// * Every other technique holds dry at unity until `land_frame` and then
+    ///   crosses out on an equal-power cosine matching `incoming_gain()` over
+    ///   `overlap_frames` (½ beat for EchoOut/DubEcho/LoopRoll, ¼ beat for Cut/Backspin).
     pub(crate) fn dry_gain(&self) -> f32 {
         match self.technique {
             Technique::ReverbWash => {
@@ -349,15 +379,14 @@ impl DeckFx {
                         let divisor = 1usize << segment.min(3);
                         self.roll.repeat(self.beat_frames / divisor)
                     };
-                    // The rising high-pass across the roll is the build; it
-                    // reaches its corner at the landing and holds through the
-                    // crossing while the dry ramps out.
+                    // The rising high-pass across the roll builds real DJ tension
+                    // up to 1.8 kHz, then snaps out cleanly on the landing drop.
                     let rise = if land > beat {
                         ((n - beat) / (land - beat)).clamp(0.0, 1.0)
                     } else {
                         1.0
                     };
-                    self.build.set(glide(20.0, 900.0, rise * rise), self.rate);
+                    self.build.set(glide(20.0, 1_800.0, rise * rise), self.rate);
                     let (hl, hr) = self.build.process(sl, sr);
                     let out = self.dry_gain();
                     (hl * out, hr * out)
@@ -365,14 +394,18 @@ impl DeckFx {
                 Technique::ReverbWash => {
                     let dry = self.dry_gain();
                     let p = (n / land).clamp(0.0, 1.0);
+                    // High-pass the outgoing dry as the wash swells so the low
+                    // end clears out for the incoming track's kick/bass.
+                    self.build.set(glide(20.0, 1_400.0, p * p), self.rate);
+                    let (hl, hr) = self.build.process(l, r);
                     let send = (p.sqrt()) as f32;
-                    let (wl, wr) = self.reverb.process(l * send, r * send);
+                    let (wl, wr) = self.reverb.process(hl * send, hr * send);
                     let tail = ((window - n) / (window - land).max(1.0)).clamp(0.0, 1.0) as f32;
-                    (l * dry + wl * tail, r * dry + wr * tail)
+                    (hl * dry + wl * tail, hr * dry + wr * tail)
                 }
                 Technique::Cut => {
                     let rise = (n / land).clamp(0.0, 1.0);
-                    self.build.set(glide(20.0, 600.0, rise * rise * rise), self.rate);
+                    self.build.set(glide(20.0, 1_400.0, rise * rise * rise), self.rate);
                     let (hl, hr) = self.build.process(l, r);
                     let out = self.dry_gain();
                     (hl * out, hr * out)
@@ -382,12 +415,39 @@ impl DeckFx {
                     let (wl, wr) = self.texture.process(l * send, r * send, n, self.rate);
                     let wet_fade = ((window - n) / (window - land).max(1.0)).clamp(0.0, 1.0) as f32;
                     let dry = self.dry_gain();
-                    (l * dry + wl * wet_fade * 0.32, r * dry + wr * wet_fade * 0.32)
+                    let wet_mix = wet_fade * 0.55;
+                    let dry_trim = 1.0 - wet_mix * 0.45 * send;
+                    (l * dry * dry_trim + wl * wet_mix, r * dry * dry_trim + wr * wet_mix)
                 }
                 Technique::Brake => {
                     let (bl, br) = self.brake.process(l, r, n, beat, land);
                     let dry = self.dry_gain();
                     (bl * dry, br * dry)
+                }
+                Technique::Backspin => {
+                    let (bl, br) = self.backspin.process(l, r, n, beat, land);
+                    let spin_start = 2.0 * beat;
+                    let (out_l, out_r) = if n >= spin_start {
+                        let p = ((n - spin_start) / (land - spin_start).max(1.0)).clamp(0.0, 1.0);
+                        self.build.set(glide(80.0, 2_200.0, p * p), self.rate);
+                        self.build.process(bl, br)
+                    } else {
+                        (bl, br)
+                    };
+                    let dry = self.dry_gain();
+                    (out_l * dry, out_r * dry)
+                }
+                Technique::DubEcho => {
+                    let dry = self.dry_gain();
+                    let send = echo_send_gain(n, land, beat, window);
+                    // Rising high-pass sweep feeds the dub delay so each repeat
+                    // climbs out of the incoming track's bass/kick pocket.
+                    let sweep_p = (n / window.max(1.0)).clamp(0.0, 1.0);
+                    self.build.set(glide(140.0, 3_200.0, sweep_p), self.rate);
+                    let (sl, sr) = self.build.process(l * send, r * send);
+                    let (wl, wr) = self.delay.process(sl, sr);
+                    let tail = ((window - n) / beat).clamp(0.0, 1.0) as f32;
+                    (l * dry + wl * tail, r * dry + wr * tail)
                 }
             };
             dest[i * 2] += out_l;
@@ -407,6 +467,7 @@ fn texture_send_gain(elapsed: f64, land: f64, beat: f64) -> f32 {
 struct Flanger {
     buffer: Vec<[f32; 2]>,
     write: usize,
+    feedback: f32,
 }
 
 impl Flanger {
@@ -414,14 +475,14 @@ impl Flanger {
         Self {
             buffer: vec![[0.0; 2]; (rate * 0.02).ceil().max(2.0) as usize],
             write: 0,
+            feedback: 0.55,
         }
     }
 
     fn process(&mut self, left: f32, right: f32, elapsed: f64, rate: f64) -> (f32, f32) {
-        let phase = elapsed / rate.max(1.0) * 2.0 * core::f64::consts::PI * 0.7;
-        let delay = (rate * (0.005 + 0.004 * (phase.sin() * 0.5 + 0.5)))
+        let phase = elapsed / rate.max(1.0) * 2.0 * core::f64::consts::PI * 0.55;
+        let delay = (rate * (0.0015 + 0.0070 * (phase.sin() * 0.5 + 0.5)))
             .clamp(1.0, (self.buffer.len() - 1) as f64);
-        self.buffer[self.write] = [left, right];
         let read = (self.write as f64 - delay).rem_euclid(self.buffer.len() as f64);
         let index = read.floor() as usize;
         let next = (index + 1) % self.buffer.len();
@@ -430,53 +491,116 @@ impl Flanger {
             self.buffer[index][0] + (self.buffer[next][0] - self.buffer[index][0]) * fraction,
             self.buffer[index][1] + (self.buffer[next][1] - self.buffer[index][1]) * fraction,
         ];
+        self.buffer[self.write] = [
+            (left + delayed[0] * self.feedback).clamp(-1.0, 1.0),
+            (right + delayed[1] * self.feedback).clamp(-1.0, 1.0),
+        ];
         self.write = (self.write + 1) % self.buffer.len();
-        (delayed[0], delayed[1])
+        let norm = 1.0 / (1.0 + self.feedback);
+        (delayed[0] * norm, delayed[1] * norm)
     }
 }
 
-/// A varispeed tape stop. The first beat is captured at unity, then the
-/// captured phrase loops while its playback head decelerates toward the drop.
+/// Iconic DJ vinyl backspin: records two beats of the outgoing track, then
+/// whips the platter backward at accelerating speed (1.0× -> 3.8×) into beat 1
+/// of the incoming track.
+struct VinylBackspin {
+    buffer: Vec<[f32; 2]>,
+    cursor: f64,
+    spinning: bool,
+}
+
+impl VinylBackspin {
+    fn new(beat_frames: usize) -> Self {
+        Self {
+            buffer: Vec::with_capacity(beat_frames.max(1) * 3),
+            cursor: 0.0,
+            spinning: false,
+        }
+    }
+
+    fn process(&mut self, left: f32, right: f32, elapsed: f64, beat: f64, land: f64) -> (f32, f32) {
+        let spin_start = 2.0 * beat;
+        if elapsed < spin_start {
+            self.buffer.push([left, right]);
+            return (left, right);
+        }
+        let len = self.buffer.len();
+        if len < 2 {
+            return (left, right);
+        }
+        if !self.spinning {
+            self.spinning = true;
+            self.cursor = (len - 1) as f64;
+        }
+        let speed = backspin_speed(elapsed, spin_start, land);
+        let pos = self.cursor.rem_euclid(len as f64);
+        let index = pos.floor() as usize;
+        let next = (index + 1) % len;
+        let fraction = (pos - index as f64) as f32;
+        let out_l = self.buffer[index][0] + (self.buffer[next][0] - self.buffer[index][0]) * fraction;
+        let out_r = self.buffer[index][1] + (self.buffer[next][1] - self.buffer[index][1]) * fraction;
+        // Fade the tail smoothly right before the landing drop.
+        let p = ((elapsed - spin_start) / (land - spin_start).max(1.0)).clamp(0.0, 1.0);
+        let env = (1.0 - p * p * 0.45) as f32;
+        self.cursor -= speed;
+        (out_l * env, out_r * env)
+    }
+}
+
+fn backspin_speed(elapsed: f64, spin_start: f64, land: f64) -> f64 {
+    let p = ((elapsed - spin_start) / (land - spin_start).max(1.0)).clamp(0.0, 1.0);
+    1.0 + 2.8 * p.powf(1.6)
+}
+
+/// True continuous vinyl/turntable power-down brake. Audio streams into a
+/// contiguous history buffer while a decelerating playhead slows smoothly from
+/// 1.0× down to 0.0× at the landing beat — no looping stutter.
 struct BrakeStop {
     buffer: Vec<[f32; 2]>,
-    captured: usize,
     cursor: f64,
+    started: bool,
 }
 
 impl BrakeStop {
     fn new(beat_frames: usize) -> Self {
         Self {
-            buffer: vec![[0.0; 2]; beat_frames.max(1)],
-            captured: 0,
+            buffer: Vec::with_capacity(beat_frames.max(1) * 4),
             cursor: 0.0,
+            started: false,
         }
     }
 
     fn process(&mut self, left: f32, right: f32, elapsed: f64, beat: f64, land: f64) -> (f32, f32) {
-        if elapsed < beat && self.captured < self.buffer.len() {
-            self.buffer[self.captured] = [left, right];
-            self.captured += 1;
+        if elapsed < beat {
             return (left, right);
         }
-        if self.captured == 0 {
+        if !self.started {
+            self.started = true;
+            self.cursor = 0.0;
+        }
+        self.buffer.push([left, right]);
+        let len = self.buffer.len();
+        if len < 2 {
             return (left, right);
         }
         let rate = brake_varispeed(elapsed, beat, land);
-        let index = self.cursor.floor() as usize % self.captured;
-        let next = (index + 1) % self.captured;
-        let fraction = (self.cursor - self.cursor.floor()) as f32;
-        let output = [
-            self.buffer[index][0] + (self.buffer[next][0] - self.buffer[index][0]) * fraction,
-            self.buffer[index][1] + (self.buffer[next][1] - self.buffer[index][1]) * fraction,
-        ];
-        self.cursor = (self.cursor + rate).rem_euclid(self.captured as f64);
-        (output[0], output[1])
+        let max_idx = (len - 1) as f64;
+        let pos = self.cursor.clamp(0.0, max_idx);
+        let index = (pos.floor() as usize).min(len - 2);
+        let fraction = (pos - index as f64) as f32;
+        let out_l = self.buffer[index][0] + (self.buffer[index + 1][0] - self.buffer[index][0]) * fraction;
+        let out_r = self.buffer[index][1] + (self.buffer[index + 1][1] - self.buffer[index][1]) * fraction;
+        // Smoothly mute right as the platter comes to a dead stop (rate -> 0).
+        let stop_fade = (rate / 0.08).clamp(0.0, 1.0) as f32;
+        self.cursor += rate;
+        (out_l * stop_fade, out_r * stop_fade)
     }
 }
 
 fn brake_varispeed(elapsed: f64, beat: f64, land: f64) -> f64 {
     let progress = ((elapsed - beat) / (land - beat).max(1.0)).clamp(0.0, 1.0);
-    1.0 - 0.75 * progress * progress
+    (1.0 - progress).powf(2.2)
 }
 
 fn echo_send_gain(elapsed: f64, land: f64, beat: f64, _window: f64) -> f32 {
@@ -585,7 +709,7 @@ impl StereoDelay {
         let mut tone = [OnePole::default(), OnePole::default()];
         let mut thin = [HighPass1::default(), HighPass1::default()];
         for t in &mut tone {
-            t.set(2_800.0, rate);
+            t.set(3_600.0, rate);
         }
         for t in &mut thin {
             t.set(220.0, rate);
@@ -594,7 +718,7 @@ impl StereoDelay {
             buffer: vec![0.0; length * 2],
             write: 0,
             length,
-            feedback: 0.52,
+            feedback: 0.68,
             tone,
             thin,
         }
@@ -844,7 +968,7 @@ mod tests {
         assert_eq!(window_seconds_for_phrase(TransitionStyle::EchoOut, beat, 16), Some(32.0));
         assert_eq!(window_seconds_for_phrase(TransitionStyle::ReverbWash, beat, 8), Some(16.0));
         assert_eq!(window_seconds_for_phrase(TransitionStyle::ReverbWash, beat, 16), Some(32.0));
-        assert_eq!(window_seconds_for_phrase(TransitionStyle::LoopRoll, beat, 16), Some(3.0));
+        assert_eq!(window_seconds_for_phrase(TransitionStyle::LoopRoll, beat, 16), Some(2.25));
         assert_eq!(
             window_seconds_for_phrase(TransitionStyle::DropCut, beat, 16),
             window_seconds(TransitionStyle::DropCut, beat)
@@ -979,7 +1103,12 @@ mod tests {
 
     #[test]
     fn texture_and_brake_change_the_outgoing_render_without_clipping() {
-        for style in [TransitionStyle::Texture, TransitionStyle::Brake] {
+        for style in [
+            TransitionStyle::Texture,
+            TransitionStyle::Brake,
+            TransitionStyle::Backspin,
+            TransitionStyle::DubEcho,
+        ] {
             let rate = 48_000u32;
             let mut fx = DeckFx::new(style, rate, 0.5).unwrap();
             let input = tone(fx.window_frames as usize, rate as f64);
@@ -1030,8 +1159,10 @@ mod tests {
     fn echo_loop_and_cut_cross_over_equal_power() {
         for style in [
             TransitionStyle::EchoOut,
+            TransitionStyle::DubEcho,
             TransitionStyle::LoopRoll,
             TransitionStyle::DropCut,
+            TransitionStyle::Backspin,
         ] {
             let rate = 48_000u32;
             let mut fx = DeckFx::new(style, rate, 0.5).unwrap();
@@ -1105,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn texture_send_ramps_to_the_landing_and_brake_reaches_quarter_speed() {
+    fn texture_send_ramps_to_the_landing_and_brake_reaches_full_stop() {
         let beat = 24_000.0;
         let land = 4.0 * beat;
         assert_eq!(texture_send_gain(land - 2.0 * beat, land, beat), 0.0);
@@ -1113,20 +1244,27 @@ mod tests {
         assert_eq!(texture_send_gain(land, land, beat), 0.0);
         assert!((brake_varispeed(beat, beat, land) - 1.0).abs() < 1e-9);
         assert!(brake_varispeed(2.0 * beat, beat, land) < 1.0);
-        assert!((brake_varispeed(land, beat, land) - 0.25).abs() < 1e-9);
+        assert!(brake_varispeed(land, beat, land).abs() < 1e-9);
+        assert!((backspin_speed(2.0 * beat, 2.0 * beat, land) - 1.0).abs() < 1e-9);
+        assert!(backspin_speed(land, 2.0 * beat, land) > 3.5);
     }
 
     #[test]
     fn only_the_window_extending_techniques_grow() {
         let beat = 0.5;
         assert!((window_seconds(TransitionStyle::EchoOut, beat).unwrap() - 2.5).abs() < 1e-9);
+        assert!((window_seconds(TransitionStyle::DubEcho, beat).unwrap() - 2.5).abs() < 1e-9);
         assert!((window_seconds(TransitionStyle::ReverbWash, beat).unwrap() - 4.0).abs() < 1e-9);
-        assert!((window_seconds(TransitionStyle::LoopRoll, beat).unwrap() - 3.0).abs() < 1e-9);
+        assert!((window_seconds(TransitionStyle::LoopRoll, beat).unwrap() - 2.25).abs() < 1e-9);
         assert!((window_seconds(TransitionStyle::DropCut, beat).unwrap() - 1.125).abs() < 1e-9);
         assert!((window_seconds(TransitionStyle::Texture, beat).unwrap() - 4.0).abs() < 1e-9);
         assert!((window_seconds(TransitionStyle::Brake, beat).unwrap() - 3.0).abs() < 1e-9);
-        assert!((landing_fraction(TransitionStyle::LoopRoll, beat).unwrap() - 2.0 / 3.0).abs() < 1e-9);
+        assert!((window_seconds(TransitionStyle::Backspin, beat).unwrap() - 2.125).abs() < 1e-9);
+        assert!(
+            (landing_fraction(TransitionStyle::LoopRoll, beat).unwrap() - 2.0 / 2.25).abs() < 1e-9
+        );
         assert!((landing_fraction(TransitionStyle::EchoOut, beat).unwrap() - 0.2).abs() < 1e-9);
+        assert!((landing_fraction(TransitionStyle::DubEcho, beat).unwrap() - 0.2).abs() < 1e-9);
     }
 
     #[test]

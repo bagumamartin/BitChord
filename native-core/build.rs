@@ -158,7 +158,7 @@ fn main() {
     }
     lcc.compile("bitchord_lyrics_ggml");
     if use_metal {
-        for framework in ["Metal", "MetalKit", "Foundation", "Accelerate"] {
+        for framework in ["Metal", "MetalKit", "Foundation"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
@@ -168,6 +168,7 @@ fn main() {
             .flag("-fvisibility=hidden")
             .compile("bitchord_apple_aac");
         println!("cargo:rustc-link-lib=framework=AudioToolbox");
+        println!("cargo:rustc-link-lib=framework=Accelerate");
     }
     if target.ends_with("apple-darwin") {
         println!("cargo:rerun-if-changed=src/apple_spatial_output.m");

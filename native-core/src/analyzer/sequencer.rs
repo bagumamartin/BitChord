@@ -74,7 +74,9 @@ pub fn rank_candidates(
             | TransitionStyle::ReverbWash
             | TransitionStyle::DropCut
             | TransitionStyle::Texture
-            | TransitionStyle::Brake => cost += 0.1,
+            | TransitionStyle::Brake
+            | TransitionStyle::Backspin
+            | TransitionStyle::DubEcho => cost += 0.1,
         }
         // Prefer candidates the planner already trusts enough to blend.
         if matches!(plan.style, TransitionStyle::DjBlend) && stretch <= 0.04 {

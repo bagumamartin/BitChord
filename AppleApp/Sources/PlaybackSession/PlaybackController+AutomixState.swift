@@ -95,7 +95,7 @@ extension PlaybackController {
     /// must not cut across.
     private static func isRealMix(_ plan: TransitionPlanRec) -> Bool {
         switch plan.style {
-        case .djBlend, .djFilter, .echoOut, .loopRoll, .reverbWash, .dropCut, .texture, .brake: return true
+        case .djBlend, .djFilter, .echoOut, .loopRoll, .reverbWash, .dropCut, .texture, .brake, .backspin, .dubEcho: return true
         case .equalPower, .gapless: return plan.fadeSeconds >= 1
         }
     }
@@ -118,6 +118,8 @@ extension PlaybackController {
         case .dropCut: return String(localized: "cut on the one")
         case .texture: return String(localized: "texture sweep")
         case .brake: return String(localized: "tape stop")
+        case .backspin: return String(localized: "vinyl backspin")
+        case .dubEcho: return String(localized: "dub echo")
         }
     }
 

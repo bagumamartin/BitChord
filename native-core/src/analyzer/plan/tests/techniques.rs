@@ -373,14 +373,14 @@ fn mismatched_tempos_get_a_dj_technique_not_a_fade() {
 #[test]
 fn effect_earned_only_for_a_real_clash() {
     assert!(!effect_earned(false, 0.0));
-    // The 4–7 % DjFilter band is still a blend.
-    assert!(!effect_earned(false, 0.049));
-    assert!(!effect_earned(false, 0.069));
+    // The 7–8 % DjFilter band is still a resonant filter blend.
+    assert!(!effect_earned(false, 0.071));
+    assert!(!effect_earned(false, 0.079));
     // A key the stretch cannot reconcile, or a gap past the filter band,
     // earns an effect; a vocal overlap never does on its own — the blend
     // ducks it instead.
     assert!(effect_earned(true, 0.0));
-    assert!(effect_earned(false, 0.071));
+    assert!(effect_earned(false, 0.081));
 }
 
 /// A pair that clears every LoopMix gate: the same confident 120 BPM grid on

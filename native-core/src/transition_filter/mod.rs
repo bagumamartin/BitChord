@@ -13,6 +13,9 @@ const MAX_HIGH_PASS_HZ: f32 = 2_000.0;
 const MIN_HZ: f32 = 10.0;
 const STAGES: usize = 2;
 const BUTTERWORTH_Q: [f32; 2] = [0.54120, 1.30656];
+/// Subtle DJ-mixer resonance (Pioneer DJM / Xone style) for `DjFilter` sweeps:
+/// adds presence around the moving cutoff without self-oscillating or clipping.
+const RESONANT_Q: [f32; 2] = [0.70711, 2.0];
 const GLIDE_FRAMES: usize = 64;
 const GLIDE_RATE: f32 = 0.05;
 const SETTLED_HZ: f32 = 1.0;
@@ -23,6 +26,7 @@ const MAX_CUTOFF_FRACTION: f32 = 0.45;
 pub struct TransitionFilter {
     channels: usize,
     sample_rate: u32,
+    resonant: bool,
 
     target_low_pass_hz: f32,
     target_high_pass_hz: f32,
@@ -49,6 +53,7 @@ impl TransitionFilter {
         let mut filter = Self {
             channels: channels.max(1),
             sample_rate: sample_rate.max(1),
+            resonant: false,
             target_low_pass_hz: OPEN_HZ,
             target_high_pass_hz: OFF_HZ,
             current_low_pass_hz: OPEN_HZ,
@@ -94,6 +99,12 @@ impl TransitionFilter {
     #[cfg(test)]
     pub(crate) fn target_high_pass_hz(&self) -> f32 {
         self.target_high_pass_hz
+    }
+
+    /// Enable subtle DJ-mixer filter resonance (for `DjFilter` sweeps) or
+    /// flat Butterworth response (for clean bass swaps and vocal separation).
+    pub fn set_resonant(&mut self, resonant: bool) {
+        self.resonant = resonant;
     }
 
     /// Aims the filter. `low_pass_hz` at or above [`OPEN_HZ`] and
@@ -204,8 +215,9 @@ impl TransitionFilter {
         let g = (core::f64::consts::PI * self.usable_cutoff(self.current_low_pass_hz) as f64
             / self.sample_rate as f64)
             .tan() as f32;
+        let qs = if self.resonant { RESONANT_Q } else { BUTTERWORTH_Q };
         for stage in 0..STAGES {
-            let k = 1.0 / BUTTERWORTH_Q[stage];
+            let k = 1.0 / qs[stage];
             let a1 = 1.0 / (1.0 + g * (g + k));
             self.low_a1[stage] = a1;
             self.low_a2[stage] = g * a1;
@@ -217,8 +229,9 @@ impl TransitionFilter {
         let g = (core::f64::consts::PI * self.usable_cutoff(self.current_high_pass_hz) as f64
             / self.sample_rate as f64)
             .tan() as f32;
+        let qs = if self.resonant { RESONANT_Q } else { BUTTERWORTH_Q };
         for stage in 0..STAGES {
-            let k = 1.0 / BUTTERWORTH_Q[stage];
+            let k = 1.0 / qs[stage];
             let a1 = 1.0 / (1.0 + g * (g + k));
             self.high_a1[stage] = a1;
             self.high_a2[stage] = g * a1;
@@ -358,5 +371,32 @@ mod tests {
         assert!(filter.current_low_pass_hz < OPEN_HZ - SETTLED_HZ);
         assert!(filter.current_low_pass_hz > 1_000.0);
         assert_ne!(block, before);
+    }
+
+    #[test]
+    fn resonant_mode_adds_presence_at_cutoff_without_instability() {
+        let mut flat = TransitionFilter::new(2, 48_000);
+        flat.set_resonant(false);
+        flat.set_cutoffs(1_000.0, OFF_HZ);
+        let mut res = TransitionFilter::new(2, 48_000);
+        res.set_resonant(true);
+        res.set_cutoffs(1_000.0, OFF_HZ);
+        for _ in 0..200 {
+            let mut w1 = sine(1_000.0, 48_000, 64);
+            let mut w2 = w1.clone();
+            flat.process(&mut w1);
+            res.process(&mut w2);
+        }
+        let mut buf_flat = sine(1_000.0, 48_000, 4096);
+        let mut buf_res = buf_flat.clone();
+        flat.process(&mut buf_flat);
+        res.process(&mut buf_res);
+        assert!(buf_res.iter().all(|v| v.is_finite()));
+        assert!(
+            rms(&buf_res) > rms(&buf_flat) * 1.15,
+            "resonant cutoff RMS {} should exceed flat {}",
+            rms(&buf_res),
+            rms(&buf_flat)
+        );
     }
 }

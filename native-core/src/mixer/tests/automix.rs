@@ -77,6 +77,8 @@ fn all_ten_transition_styles_have_unique_stable_telemetry_names() {
         TransitionStyle::DropCut,
         TransitionStyle::Texture,
         TransitionStyle::Brake,
+        TransitionStyle::Backspin,
+        TransitionStyle::DubEcho,
     ];
     let names: Vec<_> = styles.iter().map(|style| style.telemetry_name()).collect();
     assert_eq!(
@@ -92,14 +94,21 @@ fn all_ten_transition_styles_have_unique_stable_telemetry_names() {
             "drop_cut",
             "texture",
             "brake",
+            "backspin",
+            "dub_echo",
         ]
     );
-    assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 10);
+    assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 12);
 }
 
 #[test]
 fn texture_and_brake_round_trip_through_the_plan_record() {
-    for style in [TransitionStyle::Texture, TransitionStyle::Brake] {
+    for style in [
+        TransitionStyle::Texture,
+        TransitionStyle::Brake,
+        TransitionStyle::Backspin,
+        TransitionStyle::DubEcho,
+    ] {
         let record = crate::TransitionPlanRec::from(TransitionPlan {
             style,
             ..TransitionPlan::default()

@@ -51,10 +51,9 @@ const MIN_BPM: f64 = 40.0;
 const MAX_BPM: f64 = 220.0;
 /// How far a Beatmatched pair may drift from unity and still stretch.
 ///
-/// Apple AutoMix's documented failure mode is comic warps (reviewers report
-/// ~0.75×–1.5×). Beatmatched stretch stays inside this band; DjAssisted never
-/// stretches at all — it rides filters instead.
-const MAX_STRETCH_DEVIATION: f64 = 0.04;
+/// Standard CDJ/DJ pitch-fader range (±7%): wide enough for classic 120→128 BPM
+/// transitions (6.25%) while avoiding Apple AutoMix's comic ~0.75×–1.5× warps.
+const MAX_STRETCH_DEVIATION: f64 = 0.07;
 /// Alias used at call sites that stretch an incoming track onto the outgoing.
 const MAX_BEATMATCH_STRETCH: f64 = MAX_STRETCH_DEVIATION;
 const VOCAL_ACTIVE_THRESHOLD: f64 = 0.6;
@@ -100,9 +99,9 @@ const MIX_IN_END_MARGIN_SECONDS: f64 = 10.0;
 const MAX_CUE_SECONDS: f64 = 8.0;
 const MAX_CUE_BEATS: f64 = 16.0;
 const MAX_CUE_FRACTION: f64 = 0.06;
-/// Upstream bass-swap tuning constants (TransitionPlanner.kt:351-364).
+/// Bass-swap tuning constants: crisp handoff at the phrase midpoint (50%).
 const HANDOFF_FRACTION: f64 = 0.5;
-const DEFAULT_BASS_SWAP_FRACTION: f64 = 0.7;
+const DEFAULT_BASS_SWAP_FRACTION: f64 = 0.5;
 const MAX_BASS_SWAP_FRACTION: f64 = 0.85;
 const MIN_BASS_STRUCTURE_SCORE: f64 = 0.25;
 const BASS_SWAP_MAX_SECONDS: f64 = 6.0;
@@ -138,8 +137,10 @@ const POST_BLEND_GLIDE_BEATS: f64 = 8.0;
 /// blend, which is inside what the ear hears as one beat. Matching it would
 /// buy nothing and run the whole blend through the stretcher.
 const NEGLIGIBLE_STRETCH: f64 = 0.010 / LONG_BLEND_SECONDS;
-/// Incoming level while it plays underneath, before the swap.
-const BED_GAIN_DB: f64 = -14.0;
+/// Incoming level while it plays underneath, before the swap. At -7.5 dB the
+/// incoming groove is clearly audible under the outgoing track without
+/// fighting its low end (which stays high-passed until the bass swap).
+const BED_GAIN_DB: f64 = -7.5;
 const ARRANGEMENT_OVERLAP_BEATS: f64 = 8.0;
 const MIN_CLEARANCE_SECONDS: f64 = 5.0;
 const VOCAL_CLASH_TOLERANCE: f64 = 0.05;

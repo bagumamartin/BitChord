@@ -24,10 +24,10 @@ pub struct SmoothnessReport {
 ///   this stack refuses in planning.
 pub fn score_plan(plan: &TransitionPlan) -> SmoothnessReport {
     let deviation = (plan.playback_rate - 1.0).abs();
-    let forced_stretch = deviation > 0.04 + 1e-9;
-    let stretch_cost = (deviation / 0.08).clamp(0.0, 1.0);
+    let forced_stretch = deviation > 0.07 + 1e-9;
+    let stretch_cost = (deviation / 0.12).clamp(0.0, 1.0);
     let style_bonus = match plan.style {
-        TransitionStyle::DjBlend if deviation <= 0.04 + 1e-9 => 0.25,
+        TransitionStyle::DjBlend if deviation <= 0.07 + 1e-9 => 0.25,
         TransitionStyle::DjBlend => 0.05,
         TransitionStyle::DjFilter => 0.10,
         TransitionStyle::Gapless => 0.15,
@@ -37,7 +37,9 @@ pub fn score_plan(plan: &TransitionPlan) -> SmoothnessReport {
         | TransitionStyle::ReverbWash
         | TransitionStyle::DropCut
         | TransitionStyle::Texture
-        | TransitionStyle::Brake => 0.12,
+        | TransitionStyle::Brake
+        | TransitionStyle::Backspin
+        | TransitionStyle::DubEcho => 0.12,
     };
     let vocal_penalty = (plan.vocal_overlap * 0.2).clamp(0.0, 0.2);
     let raw = (1.0 - stretch_cost) * 0.7 + style_bonus - vocal_penalty;

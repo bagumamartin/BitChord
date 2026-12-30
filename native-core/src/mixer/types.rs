@@ -90,6 +90,12 @@ pub enum TransitionStyle {
     Texture,
     /// A tape-style varispeed slowdown that brakes the outgoing phrase into the handoff.
     Brake,
+    /// A vinyl backspin: captures two beats, then whips them backward at accelerating
+    /// speed through a rising high-pass sweep into beat 1 of the incoming track.
+    Backspin,
+    /// Pioneer DJM-style Dub Echo: a rising high-pass sweep feeding a dotted-eighth
+    /// ping-pong delay so the repeats soar cleanly over the incoming kick and bass.
+    DubEcho,
 }
 
 impl TransitionStyle {
@@ -108,6 +114,8 @@ impl TransitionStyle {
             Self::DropCut => "drop_cut",
             Self::Texture => "texture",
             Self::Brake => "brake",
+            Self::Backspin => "backspin",
+            Self::DubEcho => "dub_echo",
         }
     }
 

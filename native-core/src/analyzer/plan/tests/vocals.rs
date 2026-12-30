@@ -4,10 +4,8 @@ use super::*;
 
 #[test]
 fn a_vocal_handover_ducks_the_blend_instead_of_earning_an_effect() {
-    // 100 against 106 BPM is a 6 % gap — inside the filter band — and both
-    // records sing through the handover, which used to fire the effect rule
-    // through the whole-track vocal probability. The answer is a filtered,
-    // ducked blend, not an EchoOut that throws the outgoing record away.
+    // 100 against 107.8 BPM is a 7.8 % gap — outside the ±7 % beatmatch band,
+    // inside the filter band — and both records sing through the handover.
     let mut out = analysis(0.0, 205.0, vec![0.0, 2.0, 4.0]);
     out.bpm = 100.0;
     out.beat_interval = 0.6;
@@ -16,8 +14,8 @@ fn a_vocal_handover_ducks_the_blend_instead_of_earning_an_effect() {
     out.vocal_probability = 0.85;
     with_vocal_curve(&mut out, 205.0, 0.85);
     let mut inc = analysis(0.0, 200.0, vec![0.0, 2.0, 4.0]);
-    inc.bpm = 106.0;
-    inc.beat_interval = 60.0 / 106.0;
+    inc.bpm = 107.8;
+    inc.beat_interval = 60.0 / 107.8;
     inc.beat_confidence = 0.8;
     inc.vocal_probability = 0.85;
     with_vocal_curve(&mut inc, 200.0, 0.85);
@@ -54,8 +52,8 @@ fn an_instrumental_outro_is_not_a_vocal_clash() {
         *value = 0.15;
     }
     let mut inc = analysis(0.0, 200.0, vec![0.0, 2.0, 4.0]);
-    inc.bpm = 106.0;
-    inc.beat_interval = 60.0 / 106.0;
+    inc.bpm = 107.8;
+    inc.beat_interval = 60.0 / 107.8;
     inc.beat_confidence = 0.8;
     inc.vocal_probability = 0.85;
     with_vocal_curve(&mut inc, 200.0, 0.85);
@@ -80,6 +78,21 @@ fn is_vocal_clash_needs_both_sides_above_threshold() {
     assert!(!is_vocal_clash(Some(0.8), Some(0.5)));
     assert!(!is_vocal_clash(None, Some(0.9)));
     assert!(!is_vocal_clash(Some(0.9), None));
+}
+
+#[test]
+fn dj_pitch_range_beatmatches_120_to_128_bpm() {
+    let mut out = analysis(0.0, 200.0, (0..100).map(|i| i as f64 * 2.0).collect());
+    out.bpm = 120.0;
+    out.beat_interval = 0.5;
+    out.beat_confidence = 0.85;
+    let mut inc = analysis(0.0, 200.0, (0..100).map(|i| i as f64 * 1.875).collect());
+    inc.bpm = 128.0;
+    inc.beat_interval = 60.0 / 128.0;
+    inc.beat_confidence = 0.85;
+    let plan = plan_from(&out, &inc, 8.0, false);
+    assert_eq!(plan.style, TransitionStyle::DjBlend, "got: {}", plan.reason);
+    assert!((plan.playback_rate - (120.0 / 128.0)).abs() < 0.002);
 }
 
 #[test]

@@ -14,6 +14,8 @@ enum VisualMixTechnique: String, Sendable {
     case dropCut
     case texture
     case brake
+    case backspin
+    case dubEcho
 }
 
 /// Chooses the visual mixing style for a blend and maps the audio's progress
@@ -49,6 +51,8 @@ struct VisualMixDirector {
         .dropCut: [.hardCut, .zoomThrough],
         .texture: [.grainHalftone, .glitchBlocks],
         .brake: [.tapeStop, .loopStutter],
+        .backspin: [.glitchBlocks, .hardCut],
+        .dubEcho: [.echoTrails, .rippleBloom],
     ]
 
     /// LoopMix plans carry the DjBlend style, so the loop fields identify the

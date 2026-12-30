@@ -383,6 +383,8 @@ fn every_style_has_no_hole_at_the_handover() {
         TransitionStyle::DropCut,
         TransitionStyle::Texture,
         TransitionStyle::Brake,
+        TransitionStyle::Backspin,
+        TransitionStyle::DubEcho,
         TransitionStyle::EqualPower,
         TransitionStyle::DjBlend,
         TransitionStyle::DjFilter,

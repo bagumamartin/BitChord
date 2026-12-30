@@ -377,6 +377,18 @@ pub(super) fn technique_plan(
             "varispeed brake: the outgoing phrase slows into the handoff",
         ));
     }
+    if grid && outgoing.beat_confidence >= 0.4 && !slow && !outgoing_falls && out_vocal < 0.55 {
+        eligible.push((
+            TransitionStyle::Backspin,
+            "vinyl backspin: whips the outgoing phrase backward into beat 1",
+        ));
+    }
+    if grid && (key_clash || tempo_gap > MAX_STRETCH_DEVIATION) {
+        eligible.push((
+            TransitionStyle::DubEcho,
+            "dub echo: high-passed ping-pong repeats clear the low end for the drop",
+        ));
+    }
     // A cut needs a record still going: on a tail that is already falling
     // it holds the next record back across a quiet stretch, a gap.
     if grid && incoming_grid && energetic_in && !outgoing_falls {
@@ -461,9 +473,11 @@ pub(super) fn technique_plan(
         && matches!(
             style,
             TransitionStyle::EchoOut
+                | TransitionStyle::DubEcho
                 | TransitionStyle::ReverbWash
                 | TransitionStyle::Texture
                 | TransitionStyle::Brake
+                | TransitionStyle::Backspin
         )
         && (mix_end - duration).abs() <= 1.5
     {
@@ -631,6 +645,12 @@ pub(super) fn technique_style_weight(
         TransitionStyle::Texture => 1.0 + instrumental * 0.25,
         TransitionStyle::Brake => {
             0.68 + (if slow { 0.4 } else { 0.0 }) + (if falling_tail { 0.3 } else { 0.0 })
+        }
+        TransitionStyle::Backspin => {
+            0.78 + (if energetic_incoming { 0.45 } else { 0.0 }) + instrumental * 0.25
+        }
+        TransitionStyle::DubEcho => {
+            0.85 + outgoing_vocal * 0.45 + (if key_clash { 0.25 } else { 0.0 })
         }
         TransitionStyle::EqualPower
         | TransitionStyle::DjFilter

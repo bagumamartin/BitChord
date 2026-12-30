@@ -236,7 +236,7 @@ final class PlaybackController {
 
         private static func isEffect(_ style: TransitionStyleRec) -> Bool {
             switch style {
-            case .echoOut, .loopRoll, .reverbWash, .dropCut, .texture, .brake: return true
+            case .echoOut, .loopRoll, .reverbWash, .dropCut, .texture, .brake, .backspin, .dubEcho: return true
             case .equalPower, .djFilter, .djBlend, .gapless: return false
             }
         }

@@ -95,6 +95,8 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: CoreMedia.framework
       - sdk: CoreMotion.framework
+      - sdk: Accelerate.framework
+      - sdk: Metal.framework
       - sdk: MusicUnderstanding.framework
         weak: true
       - sdk: Speech.framework

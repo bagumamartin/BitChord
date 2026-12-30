@@ -56,6 +56,8 @@ pub enum TransitionStyleRec {
     DropCut,
     Texture,
     Brake,
+    Backspin,
+    DubEcho,
 }
 
 impl From<TransitionStyleRec> for TransitionStyle {
@@ -71,6 +73,8 @@ impl From<TransitionStyleRec> for TransitionStyle {
             TransitionStyleRec::DropCut => TransitionStyle::DropCut,
             TransitionStyleRec::Texture => TransitionStyle::Texture,
             TransitionStyleRec::Brake => TransitionStyle::Brake,
+            TransitionStyleRec::Backspin => TransitionStyle::Backspin,
+            TransitionStyleRec::DubEcho => TransitionStyle::DubEcho,
         }
     }
 }
@@ -225,6 +229,8 @@ impl From<TransitionPlan> for TransitionPlanRec {
                 TransitionStyle::DropCut => TransitionStyleRec::DropCut,
                 TransitionStyle::Texture => TransitionStyleRec::Texture,
                 TransitionStyle::Brake => TransitionStyleRec::Brake,
+                TransitionStyle::Backspin => TransitionStyleRec::Backspin,
+                TransitionStyle::DubEcho => TransitionStyleRec::DubEcho,
             },
             bass_swap: plan.bass_swap,
             bass_swap_fraction: plan.bass_swap_fraction,
