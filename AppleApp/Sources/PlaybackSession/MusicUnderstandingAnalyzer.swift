@@ -57,6 +57,99 @@ enum MusicUnderstandingAnalyzer {
 #endif
     }()
     private static let gpuSuspendLock = NSLock()
+    /// Awake-time ceiling for Apple's `MusicUnderstandingSession` (init +
+    /// `analyze`). Uses `SuspendingClock` so Mac/iOS sleep never counts against
+    /// the budget, and starts only after queue wait and PCM transcoding finish.
+    static let sessionTimeout: Duration = .seconds(60)
+    /// Consecutive timeouts in one launch before suspending Music Understanding
+    /// for the rest of this launch (never persisted across launches).
+    static let maxConsecutiveTimeouts = 2
+    private static var consecutiveTimeouts = 0
+    private static var sessionDisabledForLaunch = false
+
+    static var isSessionDisabledForLaunch: Bool {
+        gpuSuspendLock.lock()
+        defer { gpuSuspendLock.unlock() }
+        return sessionDisabledForLaunch
+    }
+
+    static func recordSessionSuccess() {
+        gpuSuspendLock.lock()
+        consecutiveTimeouts = 0
+        gpuSuspendLock.unlock()
+    }
+
+    /// Returns `true` when this timeout tripped the launch-scoped circuit breaker.
+    @discardableResult
+    static func recordSessionTimeout() -> Bool {
+        gpuSuspendLock.lock()
+        defer { gpuSuspendLock.unlock() }
+        consecutiveTimeouts += 1
+        if consecutiveTimeouts >= maxConsecutiveTimeouts {
+            sessionDisabledForLaunch = true
+        }
+        return sessionDisabledForLaunch
+    }
+
+    private final class TimeoutGate<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resumed = false
+        private var continuation: CheckedContinuation<Value?, Error>?
+
+        func attach(_ cont: CheckedContinuation<Value?, Error>) {
+            lock.lock()
+            continuation = cont
+            lock.unlock()
+        }
+
+        func finish(_ result: Result<Value?, Error>) -> Bool {
+            lock.lock()
+            guard !resumed, let cont = continuation else {
+                lock.unlock()
+                return false
+            }
+            resumed = true
+            continuation = nil
+            lock.unlock()
+            cont.resume(with: result)
+            return true
+        }
+    }
+
+    /// Runs `operation` with a `SuspendingClock` deadline (pauses during system
+    /// sleep). If `operation` hangs past `timeout`, invokes `onTimeout` and
+    /// returns `nil` immediately so both `MusicAnalysisQueue` and
+    /// `AnalysisTurns` unblock without overlapping active work.
+    static func runWithAwakeTimeout<T: Sendable>(
+        _ timeout: Duration,
+        onTimeout: @escaping @Sendable () -> Void,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T? {
+        let gate = TimeoutGate<T>()
+        return try await withCheckedThrowingContinuation { continuation in
+            gate.attach(continuation)
+            let worker = Task {
+                do {
+                    let value = try await operation()
+                    _ = gate.finish(.success(value))
+                } catch {
+                    _ = gate.finish(.failure(error))
+                }
+            }
+            let watchdog = Task(priority: .utility) {
+                try? await Task.sleep(for: timeout, clock: SuspendingClock())
+                guard !Task.isCancelled else { return }
+                if gate.finish(.success(nil)) {
+                    worker.cancel()
+                    onTimeout()
+                }
+            }
+            Task(priority: .utility) {
+                _ = await worker.result
+                watchdog.cancel()
+            }
+        }
+    }
 
     /// Call from the scene's `.inactive` transition so GPU/MPS sessions stop
     /// before iOS suspends graphics execution at screen lock, without marking
@@ -162,9 +255,9 @@ enum MusicUnderstandingAnalyzer {
         // it avoids an entire GPU analysis on each queue/transport update.
         if AutomixOverlayCache.seedCached(forFilePath: path) { return true }
         guard allowAccelerator else { return false }
-        // A background stretch goes straight to the disk cache without an
-        // await: no MainActor hop, no race with the lock button.
-        if isGpuSuspended() {
+        // A background stretch or launch-disabled session goes straight to the
+        // disk cache without an await: no MainActor hop, no race with the lock button.
+        if isGpuSuspended() || isSessionDisabledForLaunch {
             return AutomixOverlayCache.seedCached(forFilePath: path)
         }
         // Only an uncached, complete file needs accelerator work. Otherwise
@@ -218,19 +311,36 @@ enum MusicUnderstandingAnalyzer {
                 transcoded = pcm
                 url = pcm
             }
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled, !isGpuSuspended(), !isSessionDisabledForLaunch else { return false }
             let asset = AVURLAsset(
                 url: url,
                 options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
             )
-            let session = try await MusicUnderstandingSession(asset: asset)
-            guard !Task.isCancelled, !isGpuSuspended(), await isForeground() else { await session.cancel(); return false }
             // Omit `.instrumentActivity` — its MPS graph aborts the process.
             // Omit `.pace` for the same Metal family until Apple stabilizes it.
             let wantsRhythm = !AutomixModelLoader.hasNeuralEngineBeatModel
-            let result: MusicUnderstandingSession.SessionResult
-            do {
-                result = try await withTaskCancellationHandler {
+            final class SessionBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var session: MusicUnderstandingSession?
+                func set(_ s: MusicUnderstandingSession) {
+                    lock.lock(); session = s; lock.unlock()
+                }
+                func cancel() {
+                    lock.lock(); let s = session; lock.unlock()
+                    if let s { Task { await s.cancel() } }
+                }
+            }
+            let sessionBox = SessionBox()
+            let maybeResult: MusicUnderstandingSession.SessionResult? = try await withTaskCancellationHandler {
+                try await runWithAwakeTimeout(sessionTimeout, onTimeout: {
+                    sessionBox.cancel()
+                }) {
+                    let session = try await MusicUnderstandingSession(asset: asset)
+                    sessionBox.set(session)
+                    guard !Task.isCancelled, !isGpuSuspended(), await isForeground() else {
+                        await session.cancel()
+                        throw CancellationError()
+                    }
                     // `.structure` is left out on purpose: measured on a
                     // four-minute track its model holds about 270 MB resident
                     // in this process after the session is over (rhythm and
@@ -244,15 +354,32 @@ enum MusicUnderstandingAnalyzer {
                     // Engine beat model is not loaded: it cost about 5 s of
                     // CPU per track, and its grid is a fixed tempo at a
                     // rounded BPM where Beat This! follows the beats.
-                    try await session.analyze(for: wantsRhythm ? [.rhythm, .key] : [.key])
-                } onCancel: {
-                    Task { await session.cancel() }
+                    do {
+                        return try await session.analyze(for: wantsRhythm ? [.rhythm, .key] : [.key])
+                    } catch {
+                        await session.cancel()
+                        throw error
+                    }
                 }
-            } catch {
-                await session.cancel()
-                throw error
+            } onCancel: {
+                sessionBox.cancel()
             }
-            guard !Task.isCancelled, !isGpuSuspended(), fingerprint == AutomixOverlayCache.fingerprint(forFilePath: path) else { await session.cancel(); return false }
+            guard let result = maybeResult else {
+                if !Task.isCancelled && !isGpuSuspended() {
+                    let tripped = recordSessionTimeout()
+                    NSLog(
+                        "[BitChord] Music Understanding timed out after 60s awake for %@%@",
+                        path,
+                        tripped ? " — disabled for this launch" : " — will retry on next track"
+                    )
+                }
+                return false
+            }
+            recordSessionSuccess()
+            guard !Task.isCancelled, !isGpuSuspended(), fingerprint == AutomixOverlayCache.fingerprint(forFilePath: path) else {
+                sessionBox.cancel()
+                return false
+            }
             let overlay = overlay(from: result)
             AutomixOverlayCache.store(overlay, rhythmAnalysed: wantsRhythm, forFilePath: path, expected: fingerprint)
             MemoryRelief.soon()
