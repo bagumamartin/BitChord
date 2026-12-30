@@ -9,6 +9,11 @@ use super::{
 use rten_tensor::NdTensor;
 
 pub const CHUNK_FRAMES: usize = 1500;
+/// Smaller window for the CPU `rten` fallback: `beat_this` uses quadratic
+/// unblocked attention, so 750-frame (15 s) chunks cut peak `ri_phys_footprint`
+/// from ~700 MiB to ~229 MiB (3.1x less RAM) while keeping full beat/downbeat
+/// context. Core ML still uses [`CHUNK_FRAMES`] (fixed 1500-frame ANE graph).
+pub const RTEN_CHUNK_FRAMES: usize = 750;
 pub const BORDER_FRAMES: usize = 6;
 pub const WINDOW_SECONDS: f64 = (CHUNK_FRAMES - 2 * BORDER_FRAMES) as f64 / 50.0;
 /// The head window when the accelerator is registered: a few frames past one
@@ -243,9 +248,9 @@ fn try_accelerated(
     }
     let accelerator = accelerator?;
     let inference = infer_accelerated(accelerator, values, frames);
-    // Explicitly release ~430 MB of Core ML ANE buffers now that the whole
-    // track's beat pass is complete (never mid-pass between windows), before
-    // the vocal-separation pass loads its ~250 MB workspace.
+    // Explicitly release Core ML ANE buffers now that the whole track's beat
+    // pass is complete (never mid-pass between windows), before the
+    // vocal-separation pass loads its workspace.
     accelerator.release();
     if inference.is_none() {
         log::warn!(
@@ -340,15 +345,15 @@ fn accelerator_chunk_plan(frames: usize) -> Vec<Chunk> {
     plan
 }
 
-/// The rten chunk plan, unchanged: a window every 1488 frames, with the last one
-/// as short as the track needs, and six frames of context trimmed at each
-/// interior edge.
+/// The rten chunk plan: a 750-frame (15 s) window every 738 frames, with the
+/// last one as short as the track needs, and six frames of context trimmed at
+/// each interior edge. Keeps CPU fallback peak RAM at ~229 MiB instead of ~700 MiB.
 fn rten_chunk_plan(frames: usize) -> Vec<Chunk> {
-    let stride = CHUNK_FRAMES - 2 * BORDER_FRAMES;
+    let stride = RTEN_CHUNK_FRAMES - 2 * BORDER_FRAMES;
     let mut plan = Vec::new();
     let mut start = 0usize;
     while start < frames {
-        let length = CHUNK_FRAMES.min(frames - start);
+        let length = RTEN_CHUNK_FRAMES.min(frames - start);
         if length <= 2 * BORDER_FRAMES && start > 0 {
             break;
         }
@@ -799,12 +804,20 @@ mod tests {
             );
 
             let rten = rten_chunk_plan(frames);
-            for (accelerated, regular) in plan.iter().zip(&rten).take(plan.len() - 1) {
-                assert_eq!(
-                    accelerated, regular,
-                    "frames {frames}: everything but the tail matches rten"
-                );
+            assert!(
+                rten.iter().all(|chunk| chunk.length <= RTEN_CHUNK_FRAMES),
+                "frames {frames}: every rten window fits in RTEN_CHUNK_FRAMES: {rten:?}"
+            );
+            let mut rten_covered = vec![0u8; frames];
+            for chunk in &rten {
+                for frame in chunk.start + chunk.keep_from..chunk.start + chunk.keep_to {
+                    rten_covered[frame] += 1;
+                }
             }
+            assert!(
+                rten_covered.iter().all(|count| *count == 1),
+                "frames {frames}: rten covers every frame exactly once: {rten:?}"
+            );
         }
     }
 

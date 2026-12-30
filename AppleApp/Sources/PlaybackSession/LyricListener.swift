@@ -10,14 +10,15 @@ import Foundation
 actor LyricListener {
     static let shared = LyricListener()
 
-    /// What the model takes: 30 s at 16 kHz, and what the last frame looks past
-    /// its end.
+    /// What the model takes: 14 s at 16 kHz for the zero-copy GGUF path
+    /// (224,080 samples = 700 frames: 2 s left + 10 s step + 2 s right), or
+    /// 30 s (480,080 samples) for the legacy Core ML bundle while updating.
     private static let rate = 16_000
-    private static let window = 480_080
+    private static var window: Int { LyricModelFile.isGGUF ? 224_080 : 480_080 }
     /// Heard at both ends of a window and thrown away: the model hears the
     /// edges poorly.
     private static let context = 2
-    static let step = 26
+    static var step: Int { LyricModelFile.isGGUF ? 10 : 26 }
     private static let framesPerSecond = 50
     static let frameMs = 20.0
 
@@ -48,6 +49,13 @@ actor LyricListener {
     func letters() -> LyricAlphabet? {
         guard let url = LyricModelFile.compiled else { return nil }
         if let alphabet, loadedFrom == url { return alphabet }
+        if url.pathExtension == "gguf" {
+            guard let tokens = lyricsModelLetters(path: url.path) else { return nil }
+            let made = LyricAlphabet(tokens: tokens)
+            alphabet = made
+            loadedFrom = url
+            return made
+        }
         guard load() != nil else { return nil }
         release()
         return alphabet
@@ -55,6 +63,10 @@ actor LyricListener {
 
     /// Has the model in memory before the lyric that needs it arrives.
     func warm() {
+        guard let url = LyricModelFile.compiled else { return }
+        // GGUF loads via zero-copy mmap (~1.8 ms CPU / ~80 ms Metal) on first
+        // inference, so preloading up front is unnecessary.
+        if url.pathExtension == "gguf" { return }
         guard load() != nil else { return }
         scheduleRelease()
     }
@@ -62,6 +74,9 @@ actor LyricListener {
     /// Hears where a song starts while its lyric is still being looked for, so
     /// the first lines' words are ready about when the lyric itself is.
     func open(_ song: String, durationSeconds: Double, from start: Double, decode: @escaping LyricsAudioAligner.Decode) {
+        // The GGUF path computes only the song's ~40 active letters once the
+        // lyrics arrive (309 ms on Metal), avoiding a full-vocab pre-pass.
+        guard let url = LyricModelFile.compiled, url.pathExtension != "gguf" else { return }
         guard load() != nil else { return }
         scheduleRelease()
         let seconds = Int(durationSeconds.rounded(.up))
@@ -306,7 +321,60 @@ actor LyricListener {
     }
 
     private func predict(_ audio: [Float], columns: [[Int]], frames: Int) -> Data? {
-        autoreleasepool { logits(audio).flatMap { Self.pick(columns, from: $0, frames: frames) } }
+        if let url = LyricModelFile.compiled, url.pathExtension == "gguf" {
+            return predictGGUF(url: url, audio: audio, columns: columns, frames: frames)
+        }
+        return autoreleasepool { logits(audio).flatMap { Self.pick(columns, from: $0, frames: frames) } }
+    }
+
+    /// Zero-copy `mmap` + Metal/CPU `ggml` wav2vec2 inference computing ONLY
+    /// the unique token IDs referenced by `columns` (~30–50 letters instead of
+    /// all 10,288).
+    private func predictGGUF(url: URL, audio: [Float], columns: [[Int]], frames: Int) -> Data? {
+        var unique: [Int32] = []
+        var indexByToken: [Int: Int] = [:]
+        for group in columns {
+            for token in group where indexByToken[token] == nil {
+                indexByToken[token] = unique.count
+                unique.append(Int32(token))
+            }
+        }
+        guard !unique.isEmpty else { return nil }
+        #if arch(arm64)
+        let useGPU = !MusicUnderstandingAnalyzer.isBackgrounded
+            && AnalysisResourceGovernor.shared.budget.allowCoreMLAccelerator
+        #else
+        let useGPU = false
+        #endif
+        let threads: UInt32 = MusicUnderstandingAnalyzer.isBackgrounded ? 1 : 4
+        guard let flat = lyricsModelInfer(
+            path: url.path,
+            audio: audio,
+            activeIds: unique,
+            useGpu: useGPU,
+            nThreads: threads
+        ) else {
+            PlaybackDebugLog.shared.record("lyrics: ggml word timing inference failed")
+            return nil
+        }
+        scheduleRelease()
+        let stride = unique.count
+        let first = Self.context * Self.framesPerSecond
+        guard flat.count >= (first + frames) * stride else { return nil }
+        var out = [Float](repeating: 0, count: frames * columns.count)
+        for frame in 0..<frames {
+            let base = (first + frame) * stride
+            for (colIndex, same) in columns.enumerated() {
+                var top = -Float.infinity
+                for token in same {
+                    if let idx = indexByToken[token] {
+                        top = max(top, flat[base + idx])
+                    }
+                }
+                out[frame * columns.count + colIndex] = top
+            }
+        }
+        return out.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
     /// How likely every letter is in every frame.
@@ -421,17 +489,13 @@ actor LyricListener {
 
     private func load() -> MLModel? {
         guard let url = LyricModelFile.compiled else { model = nil; loadedFrom = nil; return nil }
-        // On Apple Silicon, route to the Apple Neural Engine (`.cpuAndNeuralEngine`,
-        // never `.all` / `.cpuAndGPU` which bloats Metal MPSGraph buffers to >2 GB).
-        // On Intel Macs (`x86_64`, no Neural Engine), use paced `.cpuOnly` so
-        // word timing runs cleanly without bloating GPU VRAM.
-        #if arch(x86_64)
+        // Always route to `.cpuOnly` across macOS and iOS/iPadOS:
+        // `.cpuAndNeuralEngine` pins ~230 MB in `ri_phys_footprint` (~388 MiB
+        // peak) and retains ~229 MB even after `model = nil`, while `.all` /
+        // `.cpuAndGPU` bloats Metal MPSGraph buffers to >2 GB. `.cpuOnly` holds
+        // ~94 MB during a pass (~64 MB after release) and still runs >30x
+        // faster than real-time (~0.95 s per 30 s window).
         let desiredUnits: MLComputeUnits = .cpuOnly
-        #else
-        let desiredUnits: MLComputeUnits = AnalysisResourceGovernor.shared.budget.allowCoreMLAccelerator
-            ? .cpuAndNeuralEngine
-            : .cpuOnly
-        #endif
         if let model, loadedFrom == url, loadedComputeUnits == desiredUnits { return model }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = desiredUnits
@@ -472,9 +536,10 @@ actor LyricListener {
         releaseTask?.cancel()
         releaseTask = nil
         model = nil
+        lyricsModelRelease()
     }
 
-    /// Releases the Core ML model and cached emission arrays immediately when
+    /// Releases the model and cached emission arrays immediately when
     /// entering the background on iOS to cut background memory footprint and
     /// reduce Jetsam risk.
     func releaseForBackground() {
@@ -484,26 +549,47 @@ actor LyricListener {
         opening = nil
         heard.removeAll(keepingCapacity: false)
         model = nil
+        lyricsModelRelease()
     }
 }
 
-/// Where the compiled lyric model lives once it has been downloaded, and
+/// Where the lyric model lives once it has been downloaded, and
 /// whether the listener wants it used.
 enum LyricModelFile {
-    /// Off until asked for: local on-device word alignment (Core ML or Apple
-    /// Speech) only runs when enabled here or requested manually; already
+    /// Off until asked for: local on-device word alignment (ggml/Core ML or
+    /// Apple Speech) only runs when enabled here or requested manually; already
     /// word-synced provider lyrics always display word-by-word automatically.
     static let switchKey = "lyric_word_timing"
     static var wanted: Bool { UserDefaults.standard.bool(forKey: switchKey) }
 
-    static let name = AutomixModelStore.ModelSpec.lyricsCompiledName
+    static let name = AutomixModelStore.ModelSpec.lyrics.fileName
+    private static let legacyName = AutomixModelStore.ModelSpec.lyricsCompiledName
 
-    static var url: URL {
+    private static var modelsDirectory: URL {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return root.appendingPathComponent("BitChord/Models/\(name)", isDirectory: true)
+        return root.appendingPathComponent("BitChord/Models", isDirectory: true)
+    }
+
+    static var url: URL {
+        modelsDirectory.appendingPathComponent(name, isDirectory: false)
+    }
+
+    private static var legacyURL: URL {
+        modelsDirectory.appendingPathComponent(legacyName, isDirectory: true)
+    }
+
+    static var isGGUF: Bool {
+        FileManager.default.fileExists(atPath: url.path)
     }
 
     /// Nil when it is switched off or not here: nothing then loads it.
-    static var compiled: URL? { wanted && FileManager.default.fileExists(atPath: url.path) ? url : nil }
+    /// Prefers the zero-copy GGUF model, falling back to the legacy Core ML
+    /// bundle while the automatic update downloads.
+    static var compiled: URL? {
+        guard wanted else { return nil }
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        if FileManager.default.fileExists(atPath: legacyURL.path) { return legacyURL }
+        return nil
+    }
 }

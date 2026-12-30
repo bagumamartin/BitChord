@@ -20,6 +20,7 @@ pub mod diagnostics;
 pub mod eq;
 pub mod karaoke;
 pub mod lyric_fit;
+pub mod lyrics;
 pub mod metadata;
 pub mod mixer;
 pub mod picture;
@@ -47,7 +48,8 @@ mod tests;
 pub use api::{
     align_versions, configure_analyzer, configure_karaoke_model, constrain_automix_plan,
     constrain_automix_plan_for_sources, core_version, detect_playback_regions,
-    last_automix_analysis_sources, mix_pair_info, mix_waveform, next_energy_dip,
+    last_automix_analysis_sources, lyrics_model_infer, lyrics_model_letters, lyrics_model_release,
+    mix_pair_info, mix_waveform, next_energy_dip,
     rank_automix_candidates, read_track_metadata,
     read_track_metadata_summary, seed_automix_analysis, set_beat_accelerator, set_http_proxy,
     write_track_tags, write_track_tags_with_lyrics,

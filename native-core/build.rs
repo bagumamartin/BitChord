@@ -1,6 +1,9 @@
 use sha2::{Digest, Sha256};
 fn main() {
     println!("cargo:rerun-if-changed=vendor/soxr-0.1.3");
+    println!("cargo:rerun-if-changed=vendor/ggml");
+    println!("cargo:rerun-if-changed=src/lyrics/lyrics_ggml.h");
+    println!("cargo:rerun-if-changed=src/lyrics/lyrics_ggml.cpp");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=Cargo.toml");
@@ -89,6 +92,76 @@ fn main() {
     let dst = cfg.build();
     println!("cargo:rustc-link-search=native={}/lib", dst.display());
     println!("cargo:rustc-link-lib=static=soxr");
+
+    // Build minimal vendored ggml (CPU + Metal on Apple Silicon) for the
+    // zero-copy mmap wav2vec2 lyrics aligner.
+    let use_metal = target == "aarch64-apple-darwin" || target == "aarch64-apple-ios";
+    let mut gcfg = cmake::Config::new("vendor/ggml");
+    gcfg.profile("Release")
+        .define("BUILD_SHARED_LIBS", "OFF")
+        .define("GGML_METAL", if use_metal { "ON" } else { "OFF" })
+        .define("GGML_METAL_EMBED_LIBRARY", if use_metal { "ON" } else { "OFF" })
+        .define("GGML_BLAS", "OFF")
+        .define("GGML_OPENMP", "OFF")
+        .define("GGML_NATIVE", "OFF")
+        .define("GGML_BUILD_TESTS", "OFF")
+        .define("GGML_BUILD_EXAMPLES", "OFF");
+    if target.contains("apple") {
+        gcfg.define(
+            "CMAKE_OSX_DEPLOYMENT_TARGET",
+            if target.contains("ios") { "18.0" } else { "15.0" },
+        );
+        if target.contains("ios") {
+            let sdk = if target.contains("sim") {
+                "iphonesimulator"
+            } else {
+                "iphoneos"
+            };
+            let output = std::process::Command::new("xcrun")
+                .args(["--sdk", sdk, "--show-sdk-path"])
+                .output()
+                .expect("xcrun SDK");
+            assert!(output.status.success());
+            gcfg.define("CMAKE_SYSTEM_NAME", "iOS");
+            gcfg.define(
+                "CMAKE_OSX_SYSROOT",
+                String::from_utf8(output.stdout).unwrap().trim(),
+            );
+            gcfg.define("CMAKE_OSX_ARCHITECTURES", "arm64");
+        } else {
+            gcfg.define(
+                "CMAKE_OSX_ARCHITECTURES",
+                if target.starts_with("x86_64") { "x86_64" } else { "arm64" },
+            );
+        }
+    }
+    let gdst = gcfg.build();
+    println!("cargo:rustc-link-search=native={}/lib", gdst.display());
+    println!("cargo:rustc-link-search=native={}/build/src", gdst.display());
+    println!("cargo:rustc-link-search=native={}/build/src/ggml-metal", gdst.display());
+    println!("cargo:rustc-link-lib=static=ggml");
+    println!("cargo:rustc-link-lib=static=ggml-cpu");
+    if use_metal {
+        println!("cargo:rustc-link-lib=static=ggml-metal");
+    }
+    println!("cargo:rustc-link-lib=static=ggml-base");
+
+    let mut lcc = cc::Build::new();
+    lcc.cpp(true)
+        .file("src/lyrics/lyrics_ggml.cpp")
+        .include("vendor/ggml/include")
+        .include("src/lyrics")
+        .flag("-std=c++17")
+        .flag("-fvisibility=hidden");
+    if use_metal {
+        lcc.define("GGML_USE_METAL", None);
+    }
+    lcc.compile("bitchord_lyrics_ggml");
+    if use_metal {
+        for framework in ["Metal", "MetalKit", "Foundation", "Accelerate"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     if target.contains("apple") {
         cc::Build::new()
             .file("src/decode/apple_aac.c")

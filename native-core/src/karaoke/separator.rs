@@ -51,9 +51,15 @@ pub struct StemSeparator {
     model: rten::Model,
 }
 
+impl Drop for StemSeparator {
+    fn drop(&mut self) {
+        crate::analyzer::models::reclaim_heap();
+    }
+}
+
 impl StemSeparator {
     pub fn load(path: &str) -> Result<Self, String> {
-        rten::Model::load_file(path)
+        crate::analyzer::models::load_model_file(path)
             .map(|model| Self { model })
             .map_err(|e| e.to_string())
     }

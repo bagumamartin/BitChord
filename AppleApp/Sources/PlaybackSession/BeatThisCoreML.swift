@@ -40,15 +40,13 @@ final class BeatThisCoreML: BeatAccelerator, @unchecked Sendable {
 
     /// How long the loaded model outlives its last prediction.
     ///
-    /// The first prediction makes the Neural Engine allocate its working
-    /// buffers, about 430 MB for this graph, and macOS charges them to the app
-    /// for as long as the `MLModel` lives — up to a minute after a plan's beat
-    /// pass ended. A plan predicts its windows a few hundred milliseconds
-    /// apart, so the model stays for the whole pass and is let go soon after;
-    /// loading it again from the compiled cache costs about 60 ms.
-    /// Long enough to outlast paced inter-window rests (up to 1.5 s) so the
-    /// ~430 MB Core ML model never unloads and reloads mid-pass, while still
-    /// releasing its ANE working buffers promptly once a track's beat pass ends.
+    /// Beat This! Core ML v2 (150-row blocked attention) holds ~14–28 MB
+    /// in-process (`ri_phys_footprint`) and ~90 MB of ANE working buffers
+    /// (down from ~430–460 MB in v1). A plan predicts its windows a few
+    /// hundred milliseconds apart, so the model stays for the whole pass and
+    /// is let go soon after; loading it again from the compiled cache costs
+    /// about 60 ms. Long enough to outlast paced inter-window rests (up to
+    /// 1.5 s) while releasing promptly once a track's beat pass ends.
     static let idleRelease: TimeInterval = 2.5
 
     private let modelURL: URL
@@ -107,7 +105,7 @@ final class BeatThisCoreML: BeatAccelerator, @unchecked Sendable {
         return logits
     }
 
-    /// Explicitly drops the ~430 MB ANE model buffers once a track's beat pass
+    /// Explicitly drops the ANE model buffers once a track's beat pass
     /// completes (never called between beat windows) so the vocal-separation
     /// model does not stack on top of Core ML's working set.
     func release() {

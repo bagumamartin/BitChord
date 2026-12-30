@@ -415,6 +415,32 @@ pub fn rank_automix_candidates(
     )
 }
 
+/// Read the vocabulary letters embedded in a GGUF wav2vec2 lyrics model.
+#[uniffi::export]
+pub fn lyrics_model_letters(path: String) -> Option<Vec<String>> {
+    crate::lyrics::letters(&path)
+}
+
+/// Run zero-copy `mmap` + Metal/CPU `ggml` wav2vec2 CTC inference for `audio`
+/// (16 kHz mono PCM) and return flattened `[frame][active_idx]` f32 logits for
+/// ONLY the requested `active_ids`.
+#[uniffi::export]
+pub fn lyrics_model_infer(
+    path: String,
+    audio: Vec<f32>,
+    active_ids: Vec<i32>,
+    use_gpu: bool,
+    n_threads: u32,
+) -> Option<Vec<f32>> {
+    crate::lyrics::infer(&path, &audio, &active_ids, use_gpu, n_threads)
+}
+
+/// Release the loaded GGUF lyrics model, Metal buffers, and mmap immediately.
+#[uniffi::export]
+pub fn lyrics_model_release() {
+    crate::lyrics::release();
+}
+
 /// Load Automix ONNX graphs. Paths are bundle-resolved by Swift; empty unloads.
 #[uniffi::export]
 pub fn configure_analyzer(beat_model_path: String, vocal_model_path: String) -> bool {

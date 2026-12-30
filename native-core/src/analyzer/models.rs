@@ -29,6 +29,40 @@ struct Slot {
     reaping: bool,
 }
 
+/// Loads a graph via `Model::load_mmap` when possible so `.rten` (and
+/// external-weight ONNX) files stay clean, file-backed pages outside
+/// `ri_phys_footprint`. Falls back to `Model::load_file`, and finally to
+/// magic-byte buffer loading (`Model::load`) so `.prev` fallback graphs parked
+/// during an automatic model update load cleanly regardless of extension.
+///
+/// Safety: model files in BitChord's model store are immutable once verified
+/// and replaced atomically via rename, never truncated in place.
+pub(crate) fn load_model_file(path: &str) -> Result<Model, rten::LoadError> {
+    // SAFETY: BitChord verifies model files before exposing their paths and
+    // replaces updates atomically rather than mutating mapped files in place.
+    unsafe { Model::load_mmap(path) }
+        .or_else(|_| Model::load_file(path))
+        .or_else(|err| match std::fs::read(path) {
+            Ok(bytes) => Model::load(bytes),
+            Err(_) => Err(err),
+        })
+}
+
+/// Ask Apple's `libmalloc` to return freed large allocations (e.g. temporary
+/// `rten` inference buffers or a dropped model) to the OS immediately instead
+/// of retaining them in magazine caches inside `ri_phys_footprint`.
+pub(crate) fn reclaim_heap() {
+    #[cfg(target_vendor = "apple")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        unsafe {
+            let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}
+
 impl Slot {
     const fn new(name: &'static str, idle: std::time::Duration) -> Self {
         Self { name, idle, path: String::new(), model: None, broken: false, last_used: None, reaping: false }
@@ -47,7 +81,7 @@ impl Slot {
     fn load(&mut self) -> Option<&Model> {
         if self.model.is_none() && self.ready() {
             let started = std::time::Instant::now();
-            match Model::load_file(&self.path) {
+            match load_model_file(&self.path) {
                 Ok(model) => {
                     log::info!("automix: loaded {} model in {} ms", self.name, started.elapsed().as_millis());
                     self.model = Some(model);
@@ -64,19 +98,23 @@ impl Slot {
 
 /// Runs `f` on the loaded graph, then leaves it to be dropped once idle.
 fn with_slot<T>(slot: &'static Mutex<Slot>, f: impl FnOnce(&Model) -> T) -> Option<T> {
-    let mut held = slot.lock().unwrap();
-    let output = held.load().map(f);
-    held.last_used = Some(std::time::Instant::now());
-    if held.model.is_some() && !held.reaping {
-        held.reaping = true;
-        let started = std::thread::Builder::new()
-            .name("automix-models".into())
-            .stack_size(64 * 1024)
-            .spawn(move || reap(slot));
-        if started.is_err() {
-            held.reaping = false;
+    let output = {
+        let mut held = slot.lock().unwrap();
+        let output = held.load().map(f);
+        held.last_used = Some(std::time::Instant::now());
+        if held.model.is_some() && !held.reaping {
+            held.reaping = true;
+            let started = std::thread::Builder::new()
+                .name("automix-models".into())
+                .stack_size(64 * 1024)
+                .spawn(move || reap(slot));
+            if started.is_err() {
+                held.reaping = false;
+            }
         }
-    }
+        output
+    };
+    reclaim_heap();
     output
 }
 
@@ -92,14 +130,20 @@ fn reap(slot: &'static Mutex<Slot>) {
 
 /// Drops an idle graph, or says how long it has left.
 fn reap_now(slot: &Mutex<Slot>) -> Option<std::time::Duration> {
-    let mut held = slot.lock().unwrap();
-    let timeout = held.idle;
-    let idle = held.last_used.map_or(timeout, |used| used.elapsed());
-    if held.model.is_some() && idle < timeout {
-        return Some(timeout - idle);
+    let dropped = {
+        let mut held = slot.lock().unwrap();
+        let timeout = held.idle;
+        let idle = held.last_used.map_or(timeout, |used| used.elapsed());
+        if held.model.is_some() && idle < timeout {
+            return Some(timeout - idle);
+        }
+        let had = held.model.take().is_some();
+        held.reaping = false;
+        had
+    };
+    if dropped {
+        reclaim_heap();
     }
-    held.model = None;
-    held.reaping = false;
     None
 }
 /// A digest of the two graphs this process actually loaded. The analysis cache

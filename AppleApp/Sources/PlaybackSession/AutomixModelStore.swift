@@ -93,18 +93,19 @@ final class AutomixModelStore {
         }
 
         // Beat This! final0 (CPJKU, MIT). Dynamic int8 quantization of the
-        // official final0 checkpoint (81,058,141 B, sha256 8c328b45…), exported
-        // with torch 2.14.1 + onnxscript, opset 18. 20.25M parameters, 23.5 MB.
+        // official final0 checkpoint (81,058,141 B, sha256 8c328b45…), converted
+        // to zero-copy mmap-compatible .rten format via rten-convert. 20.25M
+        // parameters, 21.7 MB.
         // Provenance: https://github.com/CPJKU/beat_this (final0 checkpoint).
         static let beat = ModelSpec(
             id: .beat,
-            fileName: "beat_this.onnx",
+            fileName: "beat_this.rten",
             displayName: String(localized: "Beat Detection"),
             detail: String(localized: "Lands transitions on the beat."),
-            byteCount: 23_478_460,
-            sha256: "9f10e5efa37d3e120da2121141825fe54b23b487b32dd25a54f89039fd8f85cb",
+            byteCount: 21_683_648,
+            sha256: "e3a8e727849cb05228dfbe59994c6e947e4f818df5fec29d77fd57e66ccf237a",
             // The owner's release asset; the tag is the pin, not a branch.
-            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-beat-this-final0-v1/beat_this_full_int8.onnx")!
+            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-rten-v1/beat_this.rten")!
         )
 
         // Core ML compilation of the same Beat This! final0 checkpoint (CPJKU,
@@ -132,19 +133,19 @@ final class AutomixModelStore {
         static let coreMLPackageName = "BeatThisFinal0.mlpackage"
 
         // open-unmix umxhq (SigSep/Inria, MIT). The official vocals checkpoint
-        // (vocals-b62c91ce.pth, Zenodo record 3370489) exported to standard ONNX
-        // LSTM ops, opset 17, then dynamic int8 on MatMul/Gemm only. The BiLSTMs
-        // stay float; 23.2 MB. Contract: [1, 2, 2049, 960] magnitude spectrogram
-        // -> vocals magnitude in the same shape.
+        // (vocals-b62c91ce.pth, Zenodo record 3370489) exported to ONNX with
+        // dynamic int8 on MatMul/Gemm only (BiLSTMs stay float), then converted
+        // to zero-copy mmap-compatible .rten format via rten-convert; 23.2 MB.
+        // Contract: [1, 2, 2049, 960] magnitude spectrogram -> vocals magnitude.
         static let vocals = ModelSpec(
             id: .vocals,
-            fileName: "vocals_umxhq_int8.onnx",
+            fileName: "vocals_umxhq_int8.rten",
             displayName: String(localized: "Vocal Detection"),
             detail: String(localized: "Keeps two singers from overlapping."),
-            byteCount: 23_209_009,
-            sha256: "7eba6bebce0cc2e2d3b5c0e490a8074e66ce27f64170c6802b245740dcaf21ef",
+            byteCount: 23_212_224,
+            sha256: "4a61caa41aa8427be876333d928c57df1c9e4105b5a67beace8d2d866e00b504",
             // The owner's release asset; the tag is the pin, not a branch.
-            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-umxhq-vocals-v1/vocals_umxhq_int8.onnx")!
+            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-rten-v1/vocals_umxhq_int8.rten")!
         )
 
         // SCNet (MIT, github.com/starrytong/SCNet) as exported by
@@ -161,18 +162,19 @@ final class AutomixModelStore {
             url: URL(string: "https://github.com/kushagrasinghx/BitChord/releases/download/v1.11.1/model_stems_scnet_q8.onnx")!
         )
 
-        // Meta's Omnilingual ASR CTC 300M v2 (Apache-2.0), exported by
-        // scripts/lyrics-model/export.py. It scores how well each letter of a
-        // lyric fits each moment of a song, in over 1,600 languages. Only the
-        // compiled bundle is kept once the archive has been verified.
+        // Meta's Omnilingual ASR CTC 300M v2 (Apache-2.0), converted to
+        // zero-copy mmap-compatible GGUF Q4_0 by scripts/lyrics-model/convert_gguf.py.
+        // Scores how well each letter of a lyric fits each 20 ms of singing in
+        // over 1,600 languages, running on Metal/CPU via ggml (~55 MiB peak
+        // footprint, zero on-device compilation).
         static let lyrics = ModelSpec(
             id: .lyrics,
-            fileName: "lyric_timing.aar",
+            fileName: "lyric_timing_q4_0.gguf",
             displayName: String(localized: "Word Timing Model"),
             detail: String(localized: "Works in most languages."),
-            byteCount: 245_425_387,
-            sha256: "dbb6e150a0854a3d73f18f9f50d3667711d70707fde03fced49df83ca5539b1d",
-            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-lyric-timing-v1/lyric_timing.aar")!
+            byteCount: 202_740_448,
+            sha256: "42bfe528adfabb0917154352f3c0a23fb7e0dbc2cd2c4194f283f926b29daa38",
+            url: URL(string: "https://github.com/bagumamartin/BitChord/releases/download/model-lyric-timing-v2/lyric_timing_q4_0.gguf")!
         )
         static let lyricsCompiledName = "LyricTiming.mlmodelc"
     }
@@ -210,9 +212,25 @@ final class AutomixModelStore {
         var isInstalled: Bool { self == .installed }
     }
 
+    /// User-visible progress/completion for automatic background model updates
+    /// triggered by ``updateOutdated()``.
+    enum AutoUpdateNotice: Equatable {
+        case updating(Int)
+        case completed(Int64)
+    }
+
     static let shared = AutomixModelStore()
 
     private(set) var status: [ModelID: Status] = [:]
+    private(set) var autoUpdateNotice: AutoUpdateNotice?
+
+    private var autoUpdatingIDs: Set<ModelID> = []
+    private var autoUpdateSucceeded = false
+    private var autoUpdateFreedBytes: Int64 = 0
+
+    func clearAutoUpdateNotice() {
+        autoUpdateNotice = nil
+    }
 
     /// Fired on the main actor after any install or removal, so the app can reload
     /// the analyzer and let the player use what is now on disk.
@@ -418,7 +436,7 @@ final class AutomixModelStore {
             let fallback = directory.appendingPathComponent(previousName(for: spec), isDirectory: false)
             var hasPrevious = FileManager.default.fileExists(atPath: fallback.path)
 
-            if id == .lyrics {
+            if id == .lyrics, !spec.fileName.hasSuffix(".gguf") {
                 hasPrevious = FileManager.default.fileExists(atPath: lyricsCompiled.path)
                 if hasPrevious, records[spec.fileName]?.sha256 == spec.sha256 {
                     status[id] = .installed
@@ -430,17 +448,23 @@ final class AutomixModelStore {
                     try? FileManager.default.removeItem(at: part)
                     try? FileManager.default.moveItem(at: file, to: part)
                 }
+            } else if id == .lyrics, FileManager.default.fileExists(atPath: lyricsCompiled.path) {
+                // Legacy 236 MB Core ML bundle from v1: keep it usable while
+                // the zero-copy GGUF downloads automatically, then remove it.
+                hasPrevious = true
             }
 
             if FileManager.default.fileExists(atPath: file.path) {
                 let size = sizeOnDisk(of: spec.fileName)
                 if size == spec.byteCount, records[spec.fileName]?.sha256 == spec.sha256 {
-                    // The new graph is in place; the fallback copy is dead weight.
+                    // The new graph is in place; the fallback and any superseded
+                    // filename from an older format are dead weight.
                     if hasPrevious {
                         try? FileManager.default.removeItem(at: fallback)
                         hasPrevious = false
                         changed = true
                     }
+                    if removeSupersededFiles(for: spec) > 0 { changed = true }
                     if id == .beatCoreML { discardCoreMLPrevious() }
                     status[id] = .installed
                     continue
@@ -452,6 +476,7 @@ final class AutomixModelStore {
                         try? FileManager.default.removeItem(at: fallback)
                         hasPrevious = false
                     }
+                    _ = removeSupersededFiles(for: spec)
                     if id == .beatCoreML { discardCoreMLPrevious() }
                     status[id] = .installed
                     changed = true
@@ -489,6 +514,9 @@ final class AutomixModelStore {
                     saveRecords()
                     changed = true
                 }
+            } else if !hasPrevious, migrateSupersededToFallback(for: spec, fallback: fallback) {
+                hasPrevious = true
+                changed = true
             }
 
             let partSize = sizeOnDisk(of: spec.fileName + ".part")
@@ -724,8 +752,33 @@ final class AutomixModelStore {
     /// Update.
     func updateOutdated() {
         guard AutomixModelsPolicy.allowMetered else { return }
-        for id in ModelID.allCases {
-            if case .outdated = status(of: id) { start(id, allowMetered: true) }
+        let outdated = ModelID.everyCase.filter {
+            if case .outdated = status(of: $0) { return true }
+            return false
+        }
+        guard !outdated.isEmpty else { return }
+        autoUpdatingIDs.formUnion(outdated)
+        autoUpdateSucceeded = false
+        autoUpdateFreedBytes = 0
+        autoUpdateNotice = .updating(autoUpdatingIDs.count)
+        for id in outdated {
+            start(id, allowMetered: true)
+        }
+    }
+
+    private func finishAutoUpdate(_ id: ModelID) {
+        guard autoUpdatingIDs.remove(id) != nil else { return }
+        if status(of: id).isInstalled {
+            autoUpdateSucceeded = true
+        }
+        if autoUpdatingIDs.isEmpty {
+            if autoUpdateSucceeded {
+                autoUpdateNotice = .completed(autoUpdateFreedBytes)
+            } else {
+                autoUpdateNotice = nil
+            }
+            autoUpdateSucceeded = false
+            autoUpdateFreedBytes = 0
         }
     }
 
@@ -736,6 +789,7 @@ final class AutomixModelStore {
         tasks[id] = Task { [weak self] in
             await self?.download(id, allowMetered: allowMetered)
             self?.tasks[id] = nil
+            self?.finishAutoUpdate(id)
         }
     }
 
@@ -906,7 +960,7 @@ final class AutomixModelStore {
     func verify(_ id: ModelID) async -> Bool {
         let spec = spec(id)
         let file = fileURL(for: spec)
-        if id == .lyrics {
+        if id == .lyrics, !spec.fileName.hasSuffix(".gguf") {
             // The archive is gone, so the check is whether the model opens.
             status[id] = .verifying
             let model = lyricsCompiled
@@ -993,8 +1047,86 @@ final class AutomixModelStore {
         spec.fileName + ".prev"
     }
 
+    /// The filename a model used under an earlier format (`.onnx` before the
+    /// zero-copy `.rten` migration). Parked into `.prev` so Automix stays active
+    /// while the replacement downloads, then removed once the new file verifies.
+    private func supersededFileName(for spec: ModelSpec) -> String? {
+        let legacy: String? = switch spec.id {
+        case .beat: "beat_this.onnx"
+        case .vocals: "vocals_umxhq_int8.onnx"
+        case .lyrics: "lyric_timing.aar"
+        default: nil
+        }
+        guard let legacy, legacy != spec.fileName else { return nil }
+        return legacy
+    }
+
+    /// Parks a verified graph from an earlier filename into `fallback` so
+    /// ``refresh()`` reports `.outdated` and ``updateOutdated()`` replaces it
+    /// automatically without interrupting Automix.
+    private func migrateSupersededToFallback(for spec: ModelSpec, fallback: URL) -> Bool {
+        guard let oldName = supersededFileName(for: spec) else { return false }
+        let oldURL = directory.appendingPathComponent(oldName, isDirectory: false)
+        guard FileManager.default.fileExists(atPath: oldURL.path) else { return false }
+        let size = sizeOnDisk(of: oldName)
+        guard size > 0,
+              let previous = records[oldName],
+              previous.bytes == size,
+              hashMatches(oldURL, sha256: previous.sha256)
+        else {
+            _ = removeSupersededFiles(for: spec)
+            return false
+        }
+        do {
+            try? FileManager.default.removeItem(at: fallback)
+            try FileManager.default.moveItem(at: oldURL, to: fallback)
+            for suffix in [".part", ".prev"] {
+                let extra = directory.appendingPathComponent(oldName + suffix, isDirectory: false)
+                try? FileManager.default.removeItem(at: extra)
+                records[oldName + suffix] = nil
+            }
+            records[oldName] = nil
+            saveRecords()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Removes any leftover files from an earlier filename once the new file is
+    /// installed, returning the bytes freed.
+    private func removeSupersededFiles(for spec: ModelSpec) -> Int64 {
+        var freed: Int64 = 0
+        var changed = false
+        if spec.id == .lyrics, spec.fileName.hasSuffix(".gguf") {
+            let legacyBundle = lyricsCompiled
+            if FileManager.default.fileExists(atPath: legacyBundle.path) {
+                freed += sizeOnDisk(of: ModelSpec.lyricsCompiledName)
+                try? FileManager.default.removeItem(at: legacyBundle)
+                changed = true
+            }
+        }
+        if let oldName = supersededFileName(for: spec) {
+            for suffix in ["", ".part", ".prev"] {
+                let name = oldName + suffix
+                let url = directory.appendingPathComponent(name, isDirectory: false)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    freed += sizeOnDisk(of: name)
+                    try? FileManager.default.removeItem(at: url)
+                    changed = true
+                }
+                if records[name] != nil {
+                    records[name] = nil
+                    changed = true
+                }
+            }
+        }
+        if changed { saveRecords() }
+        return freed
+    }
+
     /// The vocals graph this store used to download (113 MB, UMX-L). It is gone:
-    /// the current graph is `vocals_umxhq_int8.onnx`, so this suffix loop cannot
+    /// the current graph is `vocals_umxhq_int8.rten`, so this suffix loop cannot
     /// touch it. The old download, its resume file, its fallback and its record
     /// are removed once, freeing the space.
     static let legacyVocalsFileName = "vocals_umxhq.onnx"
@@ -1061,7 +1193,7 @@ final class AutomixModelStore {
             try? FileManager.default.removeItem(at: part)
             return .failed(String(localized: "The downloaded file did not match its checksum and was removed."))
         }
-        if spec.id == .lyrics { return await installLyrics(part: part, spec: spec) }
+        if spec.id == .lyrics, !spec.fileName.hasSuffix(".gguf") { return await installLyrics(part: part, spec: spec) }
         let destination = fileURL(for: spec)
         do {
             if FileManager.default.fileExists(atPath: destination.path) {
@@ -1077,13 +1209,17 @@ final class AutomixModelStore {
             return .failed(error.localizedDescription)
         }
         // Only now is the fallback spent: the verified pinned graph is in place.
+        let prevName = previousName(for: spec)
+        var freed = sizeOnDisk(of: prevName)
         try? FileManager.default.removeItem(
-            at: directory.appendingPathComponent(previousName(for: spec), isDirectory: false)
+            at: directory.appendingPathComponent(prevName, isDirectory: false)
         )
-        records[previousName(for: spec)] = nil
+        records[prevName] = nil
+        freed += removeSupersededFiles(for: spec)
         if spec.id == .beatCoreML {
             // The archive is verified, but the planner needs the compiled
             // bundle. Rebuild it here so an install is usable in this session.
+            freed += sizeOnDisk(of: ModelSpec.coreMLCompiledName + ".prev")
             try? FileManager.default.removeItem(at: compiledDestination(previous: true))
             let epoch = compileEpochs[.beatCoreML, default: 0]
             switch await compileCoreMLArchiveAsync(destination, to: compiledDestination(previous: false)) {
@@ -1099,6 +1235,9 @@ final class AutomixModelStore {
                 saveRecords()
                 return .failed(String(localized: "The beat model downloaded but could not be prepared for Core ML."))
             }
+        }
+        if autoUpdatingIDs.contains(spec.id) {
+            autoUpdateFreedBytes += freed
         }
         records[spec.fileName] = Record(sha256: spec.sha256, bytes: spec.byteCount, installedAt: Date())
         saveRecords()

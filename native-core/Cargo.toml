@@ -62,7 +62,7 @@ rtrb = "0.4"
 # the same staticlib links on macOS, iOS, and the iOS simulator — no extra
 # onnxruntime xcframework. The app downloads both graphs at runtime from the
 # project's GitHub releases; rten is the engine.
-rten = "0.28"
+rten = { version = "0.28", features = ["mmap", "rten_format"] }
 rten-tensor = "0.28"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }

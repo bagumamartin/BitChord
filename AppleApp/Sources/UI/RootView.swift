@@ -1552,6 +1552,7 @@ extension EnvironmentValues {
 private struct PlaybackWatcher: View {
     @Environment(PlaybackController.self) private var controller
     @Environment(ToastCenter.self) private var toast
+    private let modelStore = AutomixModelStore.shared
 
     var body: some View {
         Color.clear
@@ -1562,6 +1563,22 @@ private struct PlaybackWatcher: View {
             .onChange(of: controller.lastError) { _, message in
                 guard let message, !message.isEmpty else { return }
                 toast.show(message, kind: .failure)
+            }
+            .onChange(of: modelStore.autoUpdateNotice) { _, notice in
+                guard let notice else { return }
+                switch notice {
+                case .updating(let count):
+                    let message = count == 1
+                        ? String(localized: "Updating Automix model for lower memory…")
+                        : String(localized: "Updating Automix models for lower memory…")
+                    toast.show(message, kind: .info)
+                case .completed(let freed):
+                    let message = freed > 0
+                        ? String(localized: "Automix models updated · Cleared \(AutomixModelStore.bytes(freed)) of old files")
+                        : String(localized: "Automix models updated")
+                    toast.show(message, kind: .success)
+                    modelStore.clearAutoUpdateNotice()
+                }
             }
     }
 }
