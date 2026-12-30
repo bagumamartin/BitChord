@@ -82,23 +82,18 @@ actor MusicAnalysisQueue {
 /// sound: a transition already has its safety overlap queued, and a video map
 /// is built ahead of the toggle. Taking turns makes them a little later and
 /// keeps the machine quiet. First come, first served; a job is never nested in
-/// another, so a turn cannot wait on itself. A job that hangs loses its turn, or
-/// nothing would be analysed again until the app is relaunched.
+/// another, so a turn cannot wait on itself.
 actor AnalysisTurns {
     static let shared = AnalysisTurns()
-    /// The job that has the turn, and since when.
-    private var holder: (id: UUID, since: Date)?
+    private var busy = false
     private var waiting: [(id: UUID, turn: CheckedContinuation<Bool, Never>)] = []
-    private var watch: Task<Void, Never>?
-    /// Far longer than any analysis takes, a paced one in the background included.
-    private static let longestTurn = 120.0
     /// Jobs somebody is watching a screen for, that have not asked yet.
     private var hurried: Set<UUID> = []
 
     /// True when the job holds the turn and has to give it back.
     private func acquire(_ id: UUID) async -> Bool {
         let isHurried = hurried.remove(id) != nil
-        guard holder != nil else { holder = (id, Date()); return true }
+        guard busy else { busy = true; return true }
         return await withCheckedContinuation { continuation in
             // Hurried (user-facing) jobs jump to the front of the queue so they
             // start the moment the single active turn finishes, instead of
@@ -108,35 +103,16 @@ actor AnalysisTurns {
             } else {
                 waiting.append((id, continuation))
             }
-            keepWatch()
         }
     }
 
     private func release() {
-        guard !waiting.isEmpty else { holder = nil; return }
-        let next = waiting.removeFirst()
-        holder = (next.id, Date())
-        next.turn.resume(returning: true)
-    }
-
-    /// Runs only while somebody waits.
-    private func keepWatch() {
-        guard watch == nil else { return }
-        watch = Task {
-            while !waiting.isEmpty {
-                try? await Task.sleep(for: .seconds(5))
-                guard let holder, !waiting.isEmpty, Date().timeIntervalSince(holder.since) > Self.longestTurn else { continue }
-                NSLog("[BitChord] an analysis held its turn for over %.0f s; going on without it", Self.longestTurn)
-                release()
-            }
-            watch = nil
-        }
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().turn.resume(returning: true) }
     }
 
     private func finished(_ id: UUID, held: Bool) {
         hurried.remove(id)
-        // Not when the turn was taken away meanwhile.
-        if held, holder?.id == id { release() }
+        if held { release() }
     }
 
     /// Prioritizes a user-facing job to the front of the turn queue so it runs
