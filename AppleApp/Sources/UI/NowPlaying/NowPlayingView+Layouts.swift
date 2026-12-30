@@ -68,10 +68,12 @@ extension NowPlayingView {
                         .ignoresSafeArea()
                     if !isIPad && !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) && fullBleedOn && !videoShowing {
                         ArtworkContinuation(entry: controller.current, seam: geo.size.width)
+                            .modifier(FollowsPlayerScroll(scroll: pageScroll))
                             .ignoresSafeArea(edges: .bottom)
                     }
                     if !isIPad, !videoShowing, !PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height) {
                         readabilityFoot(width: geo.size.width)
+                            .modifier(FollowsPlayerScroll(scroll: pageScroll))
                             .ignoresSafeArea(edges: .bottom)
                     }
                     // One blurred cover under every pane, with the lyrics'
@@ -88,7 +90,8 @@ extension NowPlayingView {
                         enabled: canvasBackdropEnabled && pane == .lyrics && !VideoPlayback.shared.showsVideo && !VideoPlayback.shared.holdsDeck
                     )
                     .ignoresSafeArea()
-                    .opacity(blurred ? 1 : 0)
+                    // Comes up under the cards as well, as the cover leaves.
+                    .modifier(ShowsWithPlayerScroll(scroll: pageScroll, shown: blurred))
                     .animation(blurred ? .easeOut(duration: 0.1) : .easeInOut(duration: 0.25).delay(0.2), value: blurred)
                 }
                 .animation(.easeInOut(duration: 0.28), value: pane)
@@ -96,19 +99,28 @@ extension NowPlayingView {
                 // One decision, then one of two arrangements. The
                 // cross-fade is bound to `pane` rather than to the shape,
                 // so rotating still hard-cuts the way it always has.
-                ZStack {
-                    if showsTwoColumns(size: geo.size) {
-                        twoColumnPlayer(size: geo.size)
-                            .transition(.opacity)
-                    } else {
-                        portraitPlayer
-                            .transition(.opacity)
+                let compact = PlayerLayout.isCompactLandscape(width: geo.size.width, height: geo.size.height)
+                // Beside an open panel the page has the rest of the screen.
+                let page = CGSize(
+                    width: geo.size.width - (side == nil ? 0 : PlayerSidePanel<EmptyView>.width), height: geo.size.height
+                )
+                playerPage(size: page, foot: geo.safeAreaInsets.bottom, compact: compact) { size in
+                    ZStack {
+                        if showsTwoColumns(size: page) {
+                            twoColumnPlayer(size: size, compact: compact)
+                                .transition(.opacity)
+                        } else {
+                            portraitPlayer
+                                .transition(.opacity)
+                        }
                     }
+                    // The portrait phone's panes bring their own space at the
+                    // top. Moving the whole stage for them shifted the cover's
+                    // start and end points as it set off.
+                    .padding(.top, isIPad ? 16 : (pane != .main && showsTwoColumns(size: geo.size) ? 14 : 0))
                 }
-                // The portrait phone's panes bring their own space at the
-                // top. Moving the whole stage for them shifted the cover's
-                // start and end points as it set off.
-                .padding(.top, isIPad ? 16 : (pane != .main && showsTwoColumns(size: geo.size) ? 14 : 0))
+                .frame(width: isIPad ? page.width : nil)
+                .frame(maxWidth: .infinity, alignment: .leading)
                     #if os(iOS)
                 .overlay(alignment: .top) {
                     if !isIPad, fullBleedOn, !videoShowing,
@@ -120,6 +132,7 @@ extension NowPlayingView {
                                 pane == .main ? .easeInOut(duration: 0.2).delay(0.15) : .easeOut(duration: 0.1),
                                 value: pane == .main
                             )
+                            .modifier(FollowsPlayerScroll(scroll: pageScroll))
                     }
                 }
                     #endif
@@ -136,6 +149,18 @@ extension NowPlayingView {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            GeometryReader { geo in
+                let beside = side == nil ? 0 : PlayerSidePanel<EmptyView>.width
+                compactBar(wide: geo.size.width - beside >= 560)
+                    .frame(maxWidth: 760)
+                    .padding(.horizontal, 14)
+                    .padding(.trailing, beside)
+                    .padding(.top, geo.safeAreaInsets.top > 0 ? 0 : 10)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .overlay(alignment: .trailing) { sidePanel(head: 44) }
         // Keep the grabber outside the scrollable panes.
         .overlay(alignment: .top) {
             Button { dismiss() } label: {
@@ -147,6 +172,8 @@ extension NowPlayingView {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
+            .opacity(pageScroll.folded && pane == .main ? 0 : 1)
+            .animation(.easeInOut(duration: 0.2), value: pageScroll.folded)
         }
         .toolbar(.hidden, for: .navigationBar)
         .toolbarTitleDisplayMode(.inline)
@@ -206,8 +233,7 @@ extension NowPlayingView {
     /// held upright with the lyrics or Up Next open — takes the wide variant:
     /// Apple Music's two-column player, transport always on the left and the pane
     /// on the right.
-    func twoColumnPlayer(size: CGSize) -> some View {
-        let compact = PlayerLayout.isCompactLandscape(width: size.width, height: size.height)
+    func twoColumnPlayer(size: CGSize, compact: Bool) -> some View {
         let gutter = PlayerLayout.gutter(compact: compact)
         return Group {
             if compact {
@@ -310,6 +336,9 @@ extension NowPlayingView {
                     // to sit inside the iOS gate below, so macOS never showed
                     // it at all.
                     actionRowPill
+                        .onGeometryChange(for: CGFloat.self) { pill in
+                            (pill.bounds(of: .named("columns"))?.maxY ?? 0) - pill.size.height / 2
+                        } action: { if $0 > 0 { pillRise = $0 } }
                     #if os(iOS)
                     Text(outputCaption)
                         .font(.caption.weight(.medium))
@@ -345,7 +374,7 @@ extension NowPlayingView {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.bottom, 72)
+                .padding(.bottom, max(72, pillRise + 34))
                 .padding(.trailing, gutter)
                 .playerChrome()
                 .transition(.opacity)
@@ -353,10 +382,15 @@ extension NowPlayingView {
         }
         .frame(maxWidth: maximumWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .coordinateSpace(.named("columns"))
         .overlay(alignment: .bottomTrailing) {
+            // In line with the pill, whatever is under or over that.
             landscapePaneSwitcher
+                .frame(height: 0)
                 .padding(.trailing, gutter)
-                .padding(.bottom, 12)
+                .padding(.bottom, pillRise)
+                // The bar has both of them once the page is under way.
+                .modifier(LeavesWithPlayerScroll(scroll: pageScroll))
                 .playerChrome()
         }
         .animation(.easeInOut(duration: 0.2), value: pane)

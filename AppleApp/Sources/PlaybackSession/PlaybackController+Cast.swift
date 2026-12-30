@@ -79,8 +79,8 @@ extension PlaybackController {
         lastError = nil
         state = .buffering
         scrobbleArmed = false
-        scrobbleSent = false
-        resonanceScrobbleSent = false
+        scrobbleSent = current?.isPodcast == true
+        resonanceScrobbleSent = scrobbleSent
         receiverAnnouncedId = nil
         refreshArtwork(entry, source: entry.source)
         fetchLyrics(for: entry)

@@ -298,6 +298,18 @@ final class InnertubeDetail: Sendable {
         }
     }
 
+    @MainActor
+    func credits(videoId: String) async throws -> SongCreditsPayload {
+        try await PageRequests.load("detail:credits:\(videoId)", force: false) {
+            try await withCheckedThrowingContinuation { cont in
+                DetailBridge.shared.credits(videoId: videoId, callback: DetailCallback { json, msg in
+                    guard let json else { return cont.resume(throwing: DetailError(msg ?? "credits failed")) }
+                    cont.resume(with: Result { try JSONDecoder().decode(SongCreditsPayload.self, from: Data(json.utf8)) })
+                })
+            }
+        }
+    }
+
     func more(token: String) async throws -> DetailPageModel {
         try await withCheckedThrowingContinuation { cont in
             DetailBridge.shared.more(token: token, callback: DetailCallback { json, msg in

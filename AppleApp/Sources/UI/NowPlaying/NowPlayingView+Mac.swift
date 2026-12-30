@@ -24,7 +24,10 @@ extension NowPlayingView {
         // that is not wide enough gets the portrait player rather than a
         // two-column layout whose columns cannot hold what they are given.
         GeometryReader { geo in
-            let wide = PlayerLayout.takesLandscapeShape(width: geo.size.width, height: geo.size.height)
+            // Beside an open panel the page has the rest of the window.
+            let beside = side == nil ? 0 : PlayerSidePanel<EmptyView>.width
+            let page = CGSize(width: geo.size.width - beside, height: geo.size.height)
+            let wide = PlayerLayout.takesLandscapeShape(width: page.width, height: page.height)
             ZStack {
                 macBackdrop(size: geo.size)
                     .modifier(MacPlayerShell())
@@ -34,12 +37,29 @@ extension NowPlayingView {
                 Color.clear
                     .contentShape(Rectangle())
                     .ignoresSafeArea()
-                Group {
-                    if wide { twoColumnPlayer(size: geo.size) } else { portraitPlayer }
+                playerPage(size: page, foot: geo.safeAreaInsets.bottom) { size in
+                    Group {
+                        if wide {
+                            twoColumnPlayer(
+                                size: size,
+                                compact: PlayerLayout.isCompactLandscape(width: page.width, height: page.height)
+                            )
+                        } else {
+                            portraitPlayer
+                        }
+                    }
+                    .padding(.top, max(0, Self.bar - geo.safeAreaInsets.top))
                 }
-                .padding(.top, max(0, Self.bar - geo.safeAreaInsets.top))
+                .frame(width: page.width)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .allowsHitTesting(!VideoTheaterHost.shared.presented)
                 .accessibilityHidden(VideoTheaterHost.shared.presented)
+
+                if !VideoTheaterHost.shared.presented {
+                    sidePanel(head: max(0, Self.bar - geo.safeAreaInsets.top))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .zIndex(5)
+                }
 
                 // The full-screen video player fills the window as an overlay,
                 // not a sheet: the window stays in place, and the video grows
@@ -61,10 +81,26 @@ extension NowPlayingView {
             }
             .overlay(alignment: .top) {
                 if !VideoTheaterHost.shared.presented {
-                    macBar
-                        .playerChrome()
-                        .ignoresSafeArea()
-                        .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+                    // The folded player sits in the title row where there is
+                    // room between its buttons, and under it where there is not.
+                    let trailing = max(beside + 14, 222)
+                    let roomy = geo.size.width - trailing >= 222 + 500
+                    ZStack(alignment: .top) {
+                        TitleRowFade(scroll: pageScroll, shown: pane == .main)
+                            .padding(.trailing, beside)
+                            .playerChrome()
+                        macBar(holding: roomy ? trailing : nil)
+                            .playerChrome()
+                        if !roomy {
+                            compactBar(wide: page.width >= 640)
+                                .frame(maxWidth: 680)
+                                .padding(.horizontal, 20)
+                                .padding(.trailing, beside)
+                                .padding(.top, Self.bar + 4)
+                        }
+                    }
+                    .ignoresSafeArea()
+                    .transition(.opacity.animation(.easeInOut(duration: 0.2)))
                 }
             }
             .gesture(macPull(wide: wide, width: geo.size.width))
@@ -112,7 +148,8 @@ extension NowPlayingView {
     /// The lyrics and the queue keep their own drags and scrolling.
     private func macTakesPull(at point: CGPoint, wide: Bool, width: CGFloat) -> Bool {
         guard !VideoTheaterHost.shared.presented, !mixViewOpen else { return false }
-        return pane == .main || (wide && point.x < width * 0.45)
+        // Scrolled, the page's own scrolling comes first.
+        return (pane == .main && pageScroll.atTop) || (wide && pane != .main && point.x < width * 0.45)
     }
 
     private func macPull(wide: Bool, width: CGFloat) -> some Gesture {
@@ -136,7 +173,10 @@ extension NowPlayingView {
 
     // ---- The row beside the traffic lights ----------------------------------
 
-    private var macBar: some View {
+    /// `trailing` is the room the folded player leaves at its end, when it is in
+    /// this row. It belongs to the row itself: laid over it from outside, the
+    /// row's own window dragging took its clicks.
+    private func macBar(holding trailing: CGFloat?) -> some View {
         HStack(spacing: 10) {
             Button {
                 appModel.nowPlayingPresented = false
@@ -170,12 +210,30 @@ extension NowPlayingView {
 
             OutputPickerButton()
                 .buttonStyle(MacBarButtonStyle())
+
+            if let side {
+                Button { openBeside(side) } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(MacBarButtonStyle())
+                .help("Close")
+                .accessibilityLabel("Close")
+                .transition(.opacity.combined(with: .scale(scale: 0.6)))
+            }
         }
         .foregroundStyle(.white)
         .padding(.leading, macFullScreen ? 16 : 92)
         .padding(.trailing, 16)
         .frame(height: Self.bar)
-        .modifier(MacTitleRow())
+        .overlay {
+            if let trailing {
+                compactBar(wide: true, inTitleRow: true)
+                    .frame(maxWidth: 680)
+                    .padding(.leading, 222)
+                    .padding(.trailing, trailing)
+            }
+        }
+        .modifier(MacTitleRow(taken: pageScroll.folded && pane == .main ? trailing.map { (222, $0) } : nil))
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in macFullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in macFullScreen = false }
         .onAppear { macFullScreen = MacFullScreenButton.playerWindow?.styleMask.contains(.fullScreen) ?? false }

@@ -221,7 +221,7 @@ extension PlaybackController {
         guard entry.source.hasPrefix("yt:") else {
             let sourceScheme = URL(string: entry.source)?.scheme?.lowercased()
             let isLocalFile = entry.isLocal && (sourceScheme == nil || sourceScheme == "file")
-            if !isLocalFile && StreamBitrateCapPolicy.blocksUnreducibleRemoteOriginal(maxKbps: prefs.maxKbps) {
+            if !isLocalFile && !entry.isPodcast && StreamBitrateCapPolicy.blocksUnreducibleRemoteOriginal(maxKbps: prefs.maxKbps) {
                 throw InnertubeStreamResolver.StreamError(
                     message: StreamBitrateCapPolicy.unreducibleRemoteMessage
                 )

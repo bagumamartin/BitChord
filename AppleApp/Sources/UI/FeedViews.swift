@@ -1054,9 +1054,21 @@ struct ExternalScrollPosition: ViewModifier {
 /// Navigation destination for detail drill-down from any shelf.
 enum BrowseDestination: Hashable, Identifiable {
     case detail(browseId: String, title: String)
+    /// Every card of one shelf.
+    case shelf(FeedShelf, title: String)
+
     var id: String {
         switch self {
         case .detail(let browseId, _): browseId
+        case .shelf(let shelf, _): shelf.id
+        }
+    }
+
+    @MainActor @ViewBuilder
+    var page: some View {
+        switch self {
+        case .detail(let browseId, let title): DetailView(browseId: browseId, initialTitle: title)
+        case .shelf(let shelf, let title): ShelfCollectionView(shelf: shelf, title: title)
         }
     }
 }

@@ -346,6 +346,39 @@ final class ListeningStore {
         summary(period: .allTime, includeGenres: includeGenres)
     }
 
+    /// What the listener and one artist have behind them, and this song's part
+    /// of it.
+    struct Together: Equatable {
+        var plays = 0
+        var seconds = 0.0
+        var songPlays = 0
+        /// The month they were first played here.
+        var since: Date?
+        /// The covers of their most played songs, one of each.
+        var covers: [String] = []
+    }
+
+    func together(with artist: String, songId: String?) -> Together {
+        let key = (Self.primaryArtist(artist) ?? artist).lowercased()
+        var found = Together()
+        var first: String?
+        var covers: [String: Int] = [:]
+        for month in allMonths(period: .allTime, now: Date()) {
+            for track in month.tracks where (Self.primaryArtist(track.artist) ?? track.artist).lowercased() == key {
+                if let art = track.art, !art.isEmpty { covers[art, default: 0] += track.plays }
+            }
+            for entry in month.artists where (Self.primaryArtist(entry.name) ?? entry.name).lowercased() == key {
+                found.plays += entry.plays
+                found.seconds += entry.ms / 1000
+                if entry.plays > 0, first == nil || month.month < first! { first = month.month }
+            }
+            if let songId { found.songPlays += month.tracks.first { $0.id == songId }?.plays ?? 0 }
+        }
+        found.covers = covers.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(3).map(\.key)
+        found.since = first.flatMap { Self.date(fromDayKey: "\($0)-01") }
+        return found
+    }
+
     /// Period-filtered top songs / artists / albums / genres.
     func summary(
         period: ListeningPeriod,

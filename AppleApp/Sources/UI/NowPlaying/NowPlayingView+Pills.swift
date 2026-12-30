@@ -92,6 +92,17 @@ extension NowPlayingView {
             }
         }
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        .allowsHitTesting(peeking == nil)
+        .accessibilityHidden(peeking != nil)
+        // Floats over the pill, which stays where it is behind it.
+        .overlay {
+            if let peeking {
+                peekPill(peeking)
+                    .transition(motionReduced ? .opacity : .opacity.combined(with: .offset(y: 18)).combined(with: .scale(scale: 0.92)))
+            }
+        }
+        .animation(motionReduced ? .easeInOut(duration: 0.2) : .spring(duration: 0.5, bounce: 0.18), value: peeking)
+        .zIndex(1)
     }
 
     /// Which of the three panes is showing.

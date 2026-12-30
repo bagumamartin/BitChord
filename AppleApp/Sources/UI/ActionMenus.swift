@@ -36,7 +36,7 @@ struct SongActionButtons: View {
                 Task { await SongRatingActions.toggleDislike(videoId: vid, controller: controller, toast: toast) }
             }
             Button("Add to Playlist…", systemImage: "music.note.list") {
-                appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title)
+                appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title, cover: entry.thumbnailUrl)
             }
             // Only history rows carry a feedback token, so this row appears
             // only on the History screen — same gate as upstream's
@@ -325,7 +325,7 @@ struct NowPlayingMorePopover: View {
                 }
                 if auth.signedIn, let vid {
                     popoverRow("Add to Playlist…", systemImage: "music.note.list") {
-                        appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title)
+                        appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title, cover: entry.thumbnailUrl)
                     }
                 }
                 if !entry.isLocal {
@@ -651,7 +651,7 @@ struct NowPlayingMoreMenuContent: View {
         }
         if auth.signedIn, let vid {
             Button("Add to Playlist…", systemImage: "music.note.list") {
-                appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title)
+                appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title, cover: entry.thumbnailUrl)
             }
         }
         if !entry.isLocal {
@@ -1107,7 +1107,7 @@ struct BrowseActionButtons: View {
             toast.show(String(localized: "There are no playable songs to add."), kind: .failure)
             return
         }
-        appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: card.title)
+        appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: card.title, covers: [card.thumbnailUrl])
     }
 }
 
@@ -1178,17 +1178,20 @@ struct PlaylistPickerRequest: Identifiable {
     let id = UUID()
     let videoIds: [String]
     let title: String
+    /// What is being added, to be seen at the head of the sheet.
+    let covers: [String]
 
-    init(videoIds: [String], title: String) {
+    init(videoIds: [String], title: String, covers: [String?] = []) {
         self.videoIds = videoIds
         self.title = title
+        var seen = Set<String>()
+        self.covers = Array(covers.compactMap { $0 }.filter { seen.insert($0).inserted }.prefix(3))
     }
 
     /// Single-song convenience, kept so every existing call site — including
     /// those passing an empty videoId just to create a playlist — works as-is.
-    init(videoId: String, title: String) {
-        self.videoIds = videoId.isEmpty ? [] : [videoId]
-        self.title = title
+    init(videoId: String, title: String, cover: String? = nil) {
+        self.init(videoIds: videoId.isEmpty ? [] : [videoId], title: title, covers: [cover])
     }
 }
 
@@ -1219,6 +1222,10 @@ struct PlaylistPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ToastCenter.self) private var toast
     @State private var playlists: [UserPlaylistDTO] = []
+    @State private var loading = true
+    /// The new playlist's own fields are open.
+    @State private var creating = false
+    @FocusState private var naming: Bool
     @State private var title = ""
     @State private var privacy = "PRIVATE"
     @State private var error: String?
@@ -1240,106 +1247,254 @@ struct PlaylistPickerView: View {
         }
     }
 
-    /// The header label: the title for one song, a count for many.
+    /// Opened only to make a playlist, with nothing to put in one.
+    private var onlyCreates: Bool { request.videoIds.isEmpty }
+
+    /// One song by its title, many by their number.
     private var addingLabel: String {
-        if request.videoIds.count > 1 {
-            return String(localized: "Adding \(request.videoIds.count) songs")
-        }
-        return String(localized: "Adding “\(request.title)”")
+        request.videoIds.count > 1 ? String(localized: "\(request.videoIds.count) songs") : request.title
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Label(addingLabel, systemImage: "music.note")
-                        .font(.callout)
+        VStack(spacing: 0) {
+            head
+            if onlyCreates {
+                newPlaylist.padding(.horizontal, 20)
+                problem
+                Spacer(minLength: 20)
+            } else {
+                search
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        newPlaylist
+                        list
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 16)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) { foot }
+            }
+        }
+        .interactiveDismissDisabled(adding)
+        .task {
+            guard !onlyCreates else { creating = true; naming = true; return }
+            playlists = await LibraryActions.userPlaylists()
+            loading = false
+        }
+        #if os(macOS)
+        .frame(width: 420, height: onlyCreates ? 250 : 600)
+        #else
+        .presentationDetents(onlyCreates ? [.medium] : [.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    private var head: some View {
+        HStack(spacing: 14) {
+            if !onlyCreates { CoverStack(covers: request.covers, side: 54) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(onlyCreates ? "New Playlist" : "Add to Playlist")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if !onlyCreates, !addingLabel.isEmpty {
+                    Text(addingLabel)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                Section("New playlist") {
-                    TextField("Title", text: $title)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            SheetCloseButton(label: String(localized: "Cancel")) { dismiss() }
+                .disabled(adding)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+    }
+
+    private var search: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Find a playlist", text: $query)
+                .textFieldStyle(.plain)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear playlist search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(.quaternary.opacity(0.6), in: Capsule())
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+    }
+
+    /// Opens in place, so naming one never leaves the list.
+    @ViewBuilder
+    private var newPlaylist: some View {
+        if creating {
+            VStack(spacing: 0) {
+                TextField("Title", text: $title)
+                    .textFieldStyle(.plain)
+                    .font(.body.weight(.medium))
+                    .focused($naming)
+                    .onSubmit(createPlaylist)
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                Divider().padding(.leading, 14)
+                HStack {
                     Picker("Privacy", selection: $privacy) {
                         Text("Private").tag("PRIVATE")
                         Text("Unlisted").tag("UNLISTED")
                         Text("Public").tag("PUBLIC")
                     }
-                    Button("Create") { createPlaylist() }
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
+                    Button("Create", action: createPlaylist)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                         .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || adding)
                 }
-                Section("Your playlists") {
-                    if !playlists.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundStyle(.secondary)
-                            TextField("Find a playlist", text: $query)
-                                .textFieldStyle(.plain)
-                            if !query.isEmpty {
-                                Button {
-                                    query = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Clear playlist search")
-                            }
-                        }
-                    }
-                    if shownPlaylists.isEmpty && !playlists.isEmpty {
-                        Text("No playlists match “\(query.trimmingCharacters(in: .whitespaces))”.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(shownPlaylists) { list in
-                        Button {
-                            if selected.contains(list.playlistId) {
-                                selected.remove(list.playlistId)
-                            } else {
-                                selected.insert(list.playlistId)
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(list.title)
-                                    if !list.subtitle.isEmpty {
-                                        Text(list.subtitle).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: selected.contains(list.playlistId) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected.contains(list.playlistId) ? Color.accentColor : .secondary)
-                                    .font(.title3)
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(adding)
-                        .accessibilityAddTraits(selected.contains(list.playlistId) ? .isSelected : [])
-                    }
-                }
-                if let error {
-                    Section { Text(error).foregroundStyle(.red) }
-                }
+                .padding(.horizontal, 14)
+                .frame(height: 52)
             }
-            .navigationTitle(request.videoIds.count > 1
-                ? String(localized: "Add \(request.videoIds.count) to Playlist")
-                : String(localized: "Add to Playlist"))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(adding)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(selected.count > 1 ? "Add to \(selected.count)" : "Add") { addToSelected() }
-                        .disabled(selected.isEmpty || adding)
-                }
+            .sheetCard()
+            .padding(.vertical, 6)
+            .transition(.opacity)
+        } else if query.isEmpty {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { creating = true }
+                naming = true
+            } label: {
+                row(title: String(localized: "New Playlist"), subtitle: "") {
+                    Image(systemName: "plus")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.tint)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.quaternary.opacity(0.7))
+                } mark: { EmptyView() }
             }
-            .interactiveDismissDisabled(adding)
-            .task { playlists = await LibraryActions.userPlaylists() }
+            .buttonStyle(.plain)
         }
-        #if os(macOS)
-        .frame(minWidth: 420, minHeight: 480)
-        #endif
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if loading {
+            ForEach(0..<6, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    SkeletonBlock(height: 48).frame(width: 48)
+                    SkeletonBlock(height: 14).frame(width: 160)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+        } else if shownPlaylists.isEmpty {
+            Text(playlists.isEmpty
+                ? String(localized: "No playlists yet")
+                : String(localized: "No playlists match “\(query.trimmingCharacters(in: .whitespaces))”."))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+        }
+        ForEach(shownPlaylists) { list in
+            let on = selected.contains(list.playlistId)
+            Button {
+                Haptics.play(.tap)
+                if on { selected.remove(list.playlistId) } else { selected.insert(list.playlistId) }
+            } label: {
+                row(title: list.title, subtitle: Self.size(list.subtitle)) {
+                    ArtworkView(url: list.thumbnailUrl, data: nil, side: 48, fill: true)
+                } mark: {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .symbolRenderingMode(on ? .palette : .monochrome)
+                        .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary), .tint)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(adding)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+    }
+
+    private func row<Art: View, Mark: View>(
+        title: String, subtitle: String, @ViewBuilder art: () -> Art, @ViewBuilder mark: () -> Mark
+    ) -> some View {
+        HStack(spacing: 12) {
+            art()
+                .frame(width: 48, height: 48)
+                .clipShape(.rect(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.medium))
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            mark()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .modifier(SheetRowHover())
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Comes up with the first tick.
+    @ViewBuilder
+    private var foot: some View {
+        VStack(spacing: 0) {
+            problem
+            if !selected.isEmpty {
+                Button(action: addToSelected) {
+                    Group {
+                        if adding { ProgressView().controlSize(.small) }
+                        else { Text(selected.count > 1 ? "Add to \(selected.count)" : "Add") }
+                    }
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 30)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(adding)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .background { if !selected.isEmpty || error != nil { Rectangle().fill(.bar).ignoresSafeArea() } }
+        .animation(.snappy(duration: 0.25), value: selected.isEmpty)
+    }
+
+    @ViewBuilder
+    private var problem: some View {
+        if let error {
+            Text(error)
+                .font(.callout)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+        }
+    }
+
+    /// The number of songs alone: every playlist here is the listener's own, so
+    /// their name on each row says nothing.
+    private static func size(_ subtitle: String) -> String {
+        subtitle.components(separatedBy: "•").last?.trimmingCharacters(in: .whitespaces) ?? subtitle
     }
 
     /// Creates the playlist with every song in order, then dismisses. A
@@ -1419,6 +1574,16 @@ struct PlaylistPickerView: View {
     private struct CreatedPlaylist: Decodable {
         let playlistId: String
         let failed: Int
+    }
+}
+
+/// The pointer's place on a list drawn without one of its own.
+private struct SheetRowHover: ViewModifier {
+    @State private var over = false
+    func body(content: Content) -> some View {
+        content
+            .background(.primary.opacity(over ? 0.06 : 0), in: .rect(cornerRadius: 10, style: .continuous))
+            .onHover { over = $0 }
     }
 }
 

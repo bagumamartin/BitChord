@@ -383,10 +383,24 @@ struct MacTheaterShell: ViewModifier {
 
 /// The empty part of the player's title row does what a titlebar does.
 struct MacTitleRow: ViewModifier {
+    /// The room at either end of controls in the middle of the row, which are
+    /// not a place to drag the window by.
+    var taken: (leading: CGFloat, trailing: CGFloat)?
+
+    private struct Free: Shape {
+        let taken: (leading: CGFloat, trailing: CGFloat)?
+        func path(in rect: CGRect) -> Path {
+            guard let taken else { return Path(rect) }
+            var path = Path(CGRect(x: rect.minX, y: rect.minY, width: taken.leading, height: rect.height))
+            path.addRect(CGRect(x: rect.maxX - taken.trailing, y: rect.minY, width: taken.trailing, height: rect.height))
+            return path
+        }
+    }
+
     func body(content: Content) -> some View {
         content.background {
             Color.clear
-                .contentShape(Rectangle())
+                .contentShape(Free(taken: taken))
                 .gesture(WindowDragGesture())
                 .simultaneousGesture(TapGesture(count: 2).onEnded {
                     let window = MacFullScreenButton.playerWindow
@@ -620,7 +634,8 @@ struct MacPlayerSwipe: NSViewRepresentable {
             if phase == .deciding, abs(down) + across > 6 {
                 phase = down > across && MacPlayerMorph.shared.beginPull() ? .pulling : .ignoring
             }
-            guard phase == .pulling else { return false }
+            // While it may still be a pull, the page under it is not to move.
+            guard phase == .pulling else { return phase == .deciding && down > 0 }
             MacPlayerMorph.shared.pull(down * 1.4)
             if event.phase == .ended || event.phase == .cancelled {
                 phase = .idle

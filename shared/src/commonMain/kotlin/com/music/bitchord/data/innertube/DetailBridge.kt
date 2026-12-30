@@ -100,6 +100,23 @@ object DetailBridge {
         }
     }
 
+    /** Who performed, wrote and produced a song; every list is empty where YouTube has none. */
+    fun credits(videoId: String, callback: DetailCallback) {
+        val generation = Innertube.sessionGeneration
+        bridgeScope.launch {
+            try {
+                Innertube.checkSession(generation)
+                val credits = SongCreditsParser.parse(
+                    Innertube.browse(SongCreditsParser.BROWSE_PREFIX + videoId, hl = "en"),
+                )
+                Innertube.checkSession(generation)
+                callback.onResult(json.encodeToString(SongCredits.serializer(), credits), null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: e.toString())
+            }
+        }
+    }
+
     fun more(token: String, callback: DetailCallback) {
         val generation = Innertube.sessionGeneration
         bridgeScope.launch {

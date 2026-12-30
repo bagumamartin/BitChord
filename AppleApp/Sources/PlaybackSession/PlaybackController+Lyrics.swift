@@ -45,7 +45,7 @@ extension PlaybackController {
             ? entry.source
             : nil
         let allowNetwork = PlatformSettings.shared.getBoolean(key: "synced_lyrics", default: true)
-        if !allowNetwork, localPath == nil {
+        if !allowNetwork || entry.isPodcast, localPath == nil {
             // Not a search that found nothing — a search that was never going to
             // be made, because the listener has lyrics off. "Unavailable" would
             // be a lie; the strip says nothing was looked for.

@@ -804,7 +804,8 @@ struct DetailView: View {
                         Task { await addWholeListToPlaylist(title: page.title) }
                     } else {
                         appModel.playlistPicker = PlaylistPickerRequest(
-                            videoIds: page.songs.map(\.videoId), title: page.title
+                            videoIds: page.songs.map(\.videoId), title: page.title,
+                            covers: [page.thumbnailUrl]
                         )
                     }
                 }
@@ -1840,7 +1841,7 @@ struct DetailView: View {
         toast.queueNotice(String(localized: "Loading all songs…"))
         do {
             let videoIds = try await LibraryActions.collectionVideoIds(browseId: browseId)
-            appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: title)
+            appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: title, covers: [page?.thumbnailUrl])
         } catch is CancellationError {
         } catch {
             toast.show(String(localized: "Couldn't load \(title)"), kind: .failure)

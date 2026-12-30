@@ -164,7 +164,6 @@ extension NowPlayingView {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .animation(.snappy(duration: 0.28), value: pane)
-            // Additive sleeve swipe; the pane buttons stay the primary control.
             .modifier(StageSwipe(pane: $pane))
         }
     }
@@ -486,7 +485,9 @@ extension NowPlayingView {
                     .init(color: .black.opacity(0.30), location: 0.5),
                     .init(color: .black.opacity(0.55), location: 1),
                 ], startPoint: .top, endPoint: .bottom)
-                .opacity(raw ? 0 : 1)
+                // Over the cards' page the backdrop is dark enough, and a
+                // wash that stops where they start would show its edge.
+                .opacity(raw || (pane == .main && hasFeed) ? 0 : 1)
                 // In step with the blur it sits over.
                 .animation(raw ? .easeInOut(duration: 0.25).delay(0.2) : .easeOut(duration: 0.1), value: raw)
             }

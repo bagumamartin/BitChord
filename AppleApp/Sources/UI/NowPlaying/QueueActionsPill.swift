@@ -22,7 +22,9 @@ enum QueueActions {
             return
         }
         let title = entries.count == 1 ? entries[0].title : ""
-        appModel.playlistPicker = PlaylistPickerRequest(videoIds: videoIds, title: title)
+        appModel.playlistPicker = PlaylistPickerRequest(
+            videoIds: videoIds, title: title, covers: entries.map(\.thumbnailUrl)
+        )
     }
 
     static func setHistory(_ shown: Bool, _ controller: PlaybackController) {

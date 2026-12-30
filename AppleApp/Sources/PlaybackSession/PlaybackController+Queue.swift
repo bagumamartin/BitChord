@@ -576,6 +576,14 @@ extension PlaybackController {
         syncEngineQueueNext()
     }
 
+    /// Plays one thing now and goes back to the queue after it, for what is
+    /// opened from beside the songs: an episode, or the song another samples.
+    func playNow(_ entry: QueueEntry) {
+        let idle = queue.isEmpty
+        playNext(entry)
+        if !idle { next() }
+    }
+
     /// Upstream `playRadio`: seed plus related mix via `next` + QueueBuilder.
     func playRadio(_ entry: QueueEntry, context: String? = nil) {
         play([entry], at: 0, context: context)

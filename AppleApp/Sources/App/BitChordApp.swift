@@ -479,6 +479,8 @@ func reloadAutomixModels(playbackStarted: Bool) async {
 @Observable
 final class AppModel {
     var scenePhase: ScenePhase = .active
+    /// The queue is raised over the phone's player, and takes over its sheets.
+    var playerQueueSheet = false
     var nowPlayingPresented = false {
         // Pages pushed over the player leave with it; reopening the player
         // shows the player, not the last page someone browsed from it.
@@ -664,6 +666,12 @@ final class AppModel {
         showPageFromPlayer(.detail(browseId: browseId, title: title))
     }
 
+    /// Every card of a shelf the player shows a few of.
+    @MainActor
+    func openShelf(_ shelf: FeedShelf, title: String) {
+        showPageFromPlayer(.shelf(shelf, title: title))
+    }
+
     /// A page opened from the player is one step forward from the player, so
     /// back returns to it — on every platform.
     ///
@@ -677,10 +685,8 @@ final class AppModel {
         #if os(macOS)
         pendingArtistPage = destination
         #else
-        if nowPlayingPresented, case .detail(let browseId, let title) = destination {
-            playerPath.append(PushRoute(id: UUID()) {
-                AnyView(DetailView(browseId: browseId, initialTitle: title))
-            })
+        if nowPlayingPresented {
+            playerPath.append(PushRoute(id: UUID()) { AnyView(destination.page) })
         } else {
             pendingDetail = destination
         }

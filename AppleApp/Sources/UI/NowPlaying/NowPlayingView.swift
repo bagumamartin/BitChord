@@ -35,6 +35,14 @@ struct NowPlayingView: View {
     // for a fresh install. Persisting this here also keeps rotation/reopening
     // from unexpectedly dropping a listener into lyrics.
     @State var pane: PlayerPane = PlayerPane.restored
+    /// The page the main pane scrolls, and what its cards show.
+    @State var pagePosition = ScrollPosition(edge: .top)
+    @State var pageScroll = PlayerScroll()
+    let feed = PlayerFeedModel.shared
+    /// Lyrics or the queue open beside the scrolled page, where there is room.
+    @State var side: PlayerPane?
+    /// How far up the wide player's pill has its middle.
+    @State var pillRise: CGFloat = 46
     #if os(macOS)
     /// A drag that began on the player itself, not on a list beside it.
     @State var pulls: Bool?
@@ -188,6 +196,14 @@ struct NowPlayingView: View {
         // Listen Together, presented over the player itself — the same
         // NavigationStack-wrapped presentation RootView mounts, raised here so
         // it works while Now Playing covers the root on iPhone.
+        #if os(iOS)
+        .sheet(isPresented: Bindable(appModel).playerQueueSheet) {
+            PlayerQueueSheet()
+                .songInfoSheetHost()
+                .playlistPickerHost()
+                .toastHost()
+        }
+        #endif
         .sheet(isPresented: $showListenTogether) {
             NavigationStack { ListenTogetherView() }.toastHost()
         }
@@ -384,6 +400,8 @@ struct NowPlayingView: View {
            let source = controller.playbackSourceName {
             return String(localized: "Playing from \(source)")
         }
+        // An episode is put between the songs of some other context.
+        if current.isPodcast { return nil }
         if let context = controller.playbackContext, !context.isEmpty {
             return String(localized: "Playing from \(context)")
         }

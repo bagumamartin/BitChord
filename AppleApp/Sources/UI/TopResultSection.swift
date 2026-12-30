@@ -172,7 +172,7 @@ struct TopResultSection: View {
                         entityType: "TRACK"
                     ))
                     appModel.playlistPicker = PlaylistPickerRequest(
-                        videoId: videoId, title: hit.title
+                        videoId: videoId, title: hit.title, cover: hit.thumbnailUrl
                     )
                 }
             } label: {

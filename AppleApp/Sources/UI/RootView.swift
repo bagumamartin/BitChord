@@ -169,14 +169,12 @@ struct RootView: View {
             set: { appModel.pendingDetail = $0 }
         )) { dest in
             NavigationStack {
-                if case .detail(let id, let title) = dest {
-                    DetailView(browseId: id, initialTitle: title)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Close") { appModel.pendingDetail = nil }
-                            }
+                dest.page
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { appModel.pendingDetail = nil }
                         }
-                }
+                    }
             }
             .toastHost()
             #if os(macOS)
@@ -253,11 +251,9 @@ struct RootView: View {
         // than landing on whatever page the player had covered. The player
         // closes in the same update as the push, so nothing in between shows.
         .onChange(of: appModel.pendingArtistPage) { _, destination in
-            guard case .detail(let browseId, let title) = destination else { return }
+            guard let destination else { return }
             appModel.pendingArtistPage = nil
-            let route = PushRoute(id: UUID()) {
-                AnyView(DetailView(browseId: browseId, initialTitle: title))
-            }
+            let route = PushRoute(id: UUID()) { AnyView(destination.page) }
             if appModel.nowPlayingPresented {
                 navigator.pushFromPlayer(route)
                 appModel.nowPlayingPresented = false
@@ -1520,7 +1516,7 @@ private struct PlayerNavigationStack: View {
         @Bindable var appModel = appModel
         NavigationStack(path: $appModel.playerPath) {
             NowPlayingView()
-                .songInfoSheetHost()
+                .songInfoSheetHost(active: !appModel.playerQueueSheet)
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: PushRoute.self) { route in
                     // Links on these pages push onto the same path, so a page
@@ -1529,7 +1525,7 @@ private struct PlayerNavigationStack: View {
                 }
         }
         // On the stack, so pages pushed over the player can raise it too.
-        .playlistPickerHost()
+        .playlistPickerHost(active: !appModel.playerQueueSheet)
         .toastHost(edge: .top)
     }
 }

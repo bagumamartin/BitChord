@@ -42,7 +42,7 @@ extension PlaybackController {
               // A catalogue track can have a local downloaded file while
               // retaining its catalogue id. A true library file uses its
               // path as both id and source and has no catalogue lookup.
-              !(entry.isLocal && entry.id == entry.source) else {
+              !entry.isPodcast, !(entry.isLocal && entry.id == entry.source) else {
             canvasURL = nil
             canvasFallbackURL = nil
             canvasSquareURL = nil

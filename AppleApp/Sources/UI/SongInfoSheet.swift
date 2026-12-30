@@ -33,10 +33,15 @@ struct SongInfo {
 final class SongInfoPresenter {
     static let shared = SongInfoPresenter()
     private(set) var entry: QueueEntry?
+    /// Asked for from the credits, so they come before the rest.
+    private(set) var creditsFirst = false
 
     private init() {}
 
-    func show(_ entry: QueueEntry) { self.entry = entry }
+    func show(_ entry: QueueEntry, creditsFirst: Bool = false) {
+        self.creditsFirst = creditsFirst
+        self.entry = entry
+    }
     func dismiss() { entry = nil }
 }
 
@@ -49,129 +54,222 @@ extension View {
             get: { active ? SongInfoPresenter.shared.entry : nil },
             set: { if active && $0 == nil { SongInfoPresenter.shared.dismiss() } }
         )) { entry in
-            SongInfoSheet(entry: entry).toastHost()
+            SongInfoSheet(entry: entry, creditsFirst: SongInfoPresenter.shared.creditsFirst).toastHost()
         }
     }
 }
 
-/// The "Song Info" sheet: the upload's own counts and its credits — who
-/// performed, wrote and produced it. Port of upstream `SongInfoDialog`, which
-/// draws the same UIAlertController-shaped card; here it is a plain sheet,
-/// the idiom every other info panel in the app already uses (`TrackLogSheet`).
+/// The "Song Info" sheet: the song as its cover, then the people who made it,
+/// its release and this upload's own counts.
 struct SongInfoSheet: View {
     let entry: QueueEntry
+    var creditsFirst = false
     @Environment(\.dismiss) private var dismiss
     @State private var info: SongInfo?
-    @State private var loading = true
+    @State private var people: SongPeople?
     @State private var attempt = 0
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if loading {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("Loading song info…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let info {
-                    content(info)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                head
+                if creditsFirst { credits }
+                if let info {
+                    counts(info)
+                    release(info)
+                    if info.failed { failure }
                 } else {
-                    ContentUnavailableView(
-                        "Couldn't load song info",
-                        systemImage: "info.circle",
-                        description: Text("YouTube did not answer for this track.")
-                    )
+                    SkeletonBlock(height: 72, cornerRadius: Theme.Metrics.cardRadius)
+                    SkeletonBlock(height: 88, cornerRadius: Theme.Metrics.cardRadius)
                 }
+                if !creditsFirst { credits }
             }
-            .navigationTitle("Song Info")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .accessibilityLabel("Close song info")
-                }
-                if !loading, info?.failed == true || info == nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Retry") { attempt &+= 1 }
-                            .accessibilityLabel("Retry loading song info")
+            .padding(20)
+            .padding(.bottom, 8)
+            .animation(.easeInOut(duration: 0.2), value: info == nil)
+            .animation(.easeInOut(duration: 0.2), value: people == nil)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .sheetGlow(entry)
+        .overlay(alignment: .topTrailing) {
+            SheetCloseButton(label: String(localized: "Close song info")) { dismiss() }
+                .padding(14)
+        }
+        .task(id: attempt) {
+            info = nil
+            async let found = SongPeople.of(entry)
+            info = await SongInfoLoader.load(entry: entry)
+            people = await found
+        }
+        #if os(macOS)
+        .frame(width: 440, height: 600)
+        #else
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    private var head: some View {
+        VStack(spacing: 4) {
+            ArtworkView(entry: entry, side: 148)
+                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+                .padding(.bottom, 12)
+            Text(entry.title)
+                .font(.title2.bold())
+            if !entry.artist.isEmpty {
+                Text(entry.artist)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 14)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: The people
+
+    @ViewBuilder
+    private var credits: some View {
+        let makers = people?.makers ?? []
+        // A performer alone is what the head already says.
+        let told = makers.contains { $0.roles != [.performer] }
+        if people == nil || told || !(info?.credits ?? []).isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SheetHeading("Credits")
+                VStack(spacing: 0) {
+                    if people == nil {
+                        ForEach(0..<3, id: \.self) { _ in
+                            HStack(spacing: 12) {
+                                SkeletonBlock(height: 40, cornerRadius: 20).frame(width: 40)
+                                SkeletonBlock(height: 14).frame(width: 150)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                        }
+                    } else if told {
+                        rows(makers, inset: 66) { maker in
+                            HStack(spacing: 12) {
+                                MakerPhoto(maker: maker, side: 40)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(maker.name).font(.body.weight(.medium))
+                                    Text(maker.roleText).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    } else {
+                        // Only the upload's own page knows, and only as text.
+                        rows(info?.credits ?? []) { credit in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(credit.role).font(.subheadline).foregroundStyle(.secondary)
+                                Text(credit.text).font(.body.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
+                }
+                .sheetCard()
+                if let source = people?.source {
+                    Text(source)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
                 }
             }
         }
-        .task(id: attempt) { await load() }
-        #if os(macOS)
-        .frame(minWidth: 420, minHeight: 380)
-        #endif
+    }
+
+    private func rows<Item: Identifiable, Row: View>(_ items: [Item], inset: CGFloat = 14, @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        ForEach(Array(items.enumerated()), id: \.element.id) { place, item in
+            if place > 0 { Divider().padding(.leading, inset) }
+            row(item)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .accessibilityElement(children: .combine)
+        }
+    }
+
+    // MARK: The upload
+
+    @ViewBuilder
+    private func counts(_ info: SongInfo) -> some View {
+        let all: [(LocalizedStringKey, String)] = [
+            ("Views", info.views.map(Self.short)), ("Likes", info.likes), ("Comments", info.comments.map(Self.short)),
+        ].compactMap { name, value in value.map { (name, $0) } }
+        if !all.isEmpty {
+            HStack(spacing: 0) {
+                ForEach(Array(all.enumerated()), id: \.offset) { place, count in
+                    if place > 0 { Divider().frame(height: 30) }
+                    VStack(spacing: 2) {
+                        Text(count.1).font(.title3.weight(.semibold)).monospacedDigit()
+                        Text(count.0).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.vertical, 14)
+            .sheetCard()
+        }
     }
 
     @ViewBuilder
-    private func content(_ info: SongInfo) -> some View {
-        List {
-            Section {
-                LabeledContent("Title") { Text(entry.title) }
-                if !entry.artist.isEmpty {
-                    LabeledContent("Artist") { Text(entry.artist) }
-                }
+    private func release(_ info: SongInfo) -> some View {
+        let album = info.album ?? entry.albumName
+        if album != nil || info.releaseDate != nil {
+            VStack(spacing: 0) {
+                if let album { fact("Album", album) }
+                if album != nil, info.releaseDate != nil { Divider().padding(.leading, 14) }
+                if let date = info.releaseDate { fact("Released", Self.day(date)) }
             }
-            Section("Release") {
-                LabeledContent("Album") { Text(info.album ?? entry.albumName ?? "—") }
-                if let date = info.releaseDate {
-                    LabeledContent("Released") { Text(date) }
-                }
-            }
-            if info.views != nil || info.likes != nil || info.comments != nil {
-                Section("This upload") {
-                    if let views = info.views {
-                        LabeledContent("Views") { Text(views) }
-                    }
-                    if let likes = info.likes {
-                        LabeledContent("Likes") { Text(likes) }
-                    }
-                    if let comments = info.comments {
-                        LabeledContent("Comments") { Text(comments) }
-                    }
-                }
-            }
-            if !info.credits.isEmpty {
-                Section("Credits") {
-                    ForEach(info.credits) { credit in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(credit.role)
-                                .font(.subheadline.weight(.semibold))
-                            Text(credit.text)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                        .padding(.vertical, 2)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(credit.role): \(credit.text)")
-                    }
-                }
-            }
-            if info.failed {
-                Section {
-                    Text("Some of this information could not be loaded.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            .sheetCard()
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
     }
 
-    private func load() async {
-        loading = true
-        info = nil
-        defer { loading = false }
-        info = await SongInfoLoader.load(entry: entry)
+    private func fact(_ name: LocalizedStringKey, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(name)
+            Spacer(minLength: 0)
+            Text(value)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private var failure: some View {
+        VStack(spacing: 10) {
+            Text("Some of this information could not be loaded.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Retry") { attempt &+= 1 }
+                .accessibilityLabel("Retry loading song info")
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// YouTube gives some counts to the last digit and shortens others.
+    private static func short(_ text: String) -> String {
+        guard let count = Int(text.filter { $0 != "," }) else { return text }
+        return count.formatted(.number.notation(.compactName))
+    }
+
+    /// "2024-03-22" as the reader writes dates; a bare year stays one.
+    private static func day(_ text: String) -> String {
+        guard let date = try? Date(text, strategy: .iso8601.year().month().day()) else { return text }
+        var style = Date.FormatStyle(date: .long, time: .omitted)
+        style.timeZone = .gmt
+        return date.formatted(style)
     }
 }
 

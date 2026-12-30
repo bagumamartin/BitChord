@@ -79,17 +79,18 @@ extension PlaybackController {
         racingLossless = QualityUpgrade.isRacing(entry.id)
         if !restoredStream {
             scrobbleArmed = false
-            scrobbleSent = false
-            resonanceScrobbleSent = false
+            // An episode is not a listen of a song.
+            scrobbleSent = entry.isPodcast
+            resonanceScrobbleSent = entry.isPodcast
             if let id = historyVideoID {
                 QueueBuilderBridge.shared.rememberPlayed(videoId: id)
                 PlaybackTrackerBridge.shared.onPlaying(videoId: id)
             }
             publishPresence()
-            ScrobbleBridge.shared.nowPlaying(
+            if !entry.isPodcast { ScrobbleBridge.shared.nowPlaying(
                 artist: scrobbleArtist(for: entry), title: entry.title, album: entry.albumName,
                 durationSec: Swift.Int32(info.durationSeconds), positionMs: Swift.Int64(0)
-            )
+            ) }
         }
         nowPlaying.update(
             id: entry.id, title: entry.title, artist: entry.artist,

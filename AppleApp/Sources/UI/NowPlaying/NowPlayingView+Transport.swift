@@ -280,6 +280,8 @@ extension NowPlayingView {
         }
         .leftToRightAlways()
         .foregroundStyle(.white)
+        // The glyphs end a little above the row's own edge.
+        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY <= 14 } action: { pageScroll.controls(gone: $0) }
     }
 
     @ViewBuilder

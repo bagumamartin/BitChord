@@ -61,6 +61,21 @@ struct QueueEntry: Identifiable, Hashable, Sendable, Codable {
         return videoId
     }
 
+    /// A podcast episode, played from its publisher's address. Nothing that is
+    /// about songs applies to it: lyrics, artwork clips, scrobbles or a blend.
+    var isPodcast: Bool { id.hasPrefix(Self.podcastPrefix) }
+    private static let podcastPrefix = "podcast:"
+
+    static func podcast(
+        id: String, title: String, show: String, audio: URL, thumbnailUrl: String?, durationText: String?
+    ) -> QueueEntry {
+        QueueEntry(
+            id: podcastPrefix + id, title: title, artist: show, source: audio.absoluteString,
+            thumbnailUrl: thumbnailUrl, durationText: durationText, albumName: nil,
+            artworkData: nil, isLocal: true
+        )
+    }
+
     /// Whether Open Album has somewhere to go, or a way to find out.
     var canOpenAlbum: Bool { albumId != nil || (youTubeLookupId != nil && !isVideo) }
 
@@ -68,13 +83,13 @@ struct QueueEntry: Identifiable, Hashable, Sendable, Codable {
     var canOpenArtist: Bool {
         if artistId != nil { return true }
         let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !name.isEmpty && !name.contains("•") && name.caseInsensitiveCompare("Unknown artist") != .orderedSame
+        return !isPodcast && !name.isEmpty && !name.contains("•") && name.caseInsensitiveCompare("Unknown artist") != .orderedSame
     }
 
     /// "title artist album" for the Automix speech/live guard (upstream
     /// `TransitionPlanner.itemText`).
     var itemText: String {
-        [title, artist, albumName ?? ""]
+        [title, artist, albumName ?? "", isPodcast ? "podcast" : ""]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
     }
